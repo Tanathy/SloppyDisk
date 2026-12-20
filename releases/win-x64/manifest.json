@@ -4,735 +4,118 @@
     "platform":  "win-x64",
     "exe":  {
                 "asset":  "sloppydisk-win-x64.zip",
-                "size":  3369742,
-                "sha256":  "48714b2972787a642564e8be4cb0e7d640edc0b0147a56eac2abfae8d52a180c"
+                "size":  3383844,
+                "sha256":  "ce30197810b13cc7ede5be4f7a70d41b03ae0622a108fc0e06bb50a4c118941e"
             },
-    "data":  [
-                 {
-                     "path":  "config/discover.json",
-                     "size":  9239,
-                     "sha256":  "addebe6d22c6b4edb456cae939b3eaebbfccc77ab596de653e4e1c27190d5c0e"
-                 },
-                 {
-                     "path":  "langs/de/core.lang",
-                     "size":  14413,
-                     "sha256":  "4e097dc3dbed7abcd9fa88684d8c88bca1d6a939f39614379d8dcc197991312d"
-                 },
-                 {
-                     "path":  "langs/en/core.lang",
-                     "size":  12925,
-                     "sha256":  "350ef88790fbfdb8efd48b380783c2d08c6a99833e902570be5b261adcab68ac"
-                 },
-                 {
-                     "path":  "langs/fr/core.lang",
-                     "size":  15033,
-                     "sha256":  "5b5a7f729877b8b79fd4a1639e2ae2a4f2abe2d87452a00b288e83de530097c4"
-                 },
-                 {
-                     "path":  "langs/hu/core.lang",
-                     "size":  14248,
-                     "sha256":  "c8c1c79a70b5ce6db7771cb0530223216eef72bb67308cd64f74536d141520e7"
-                 },
-                 {
-                     "path":  "langs/nl/core.lang",
-                     "size":  14078,
-                     "sha256":  "98ee01d236a1df3c9c2da5af85b54fa5bf53aca80a761040a0c185ab9370c3e2"
-                 },
-                 {
-                     "path":  "langs/pl/core.lang",
-                     "size":  14242,
-                     "sha256":  "c48f49910746c95234e6467660ba05ef824e4242d7160174dbe6fc79d16a9273"
-                 },
-                 {
-                     "path":  "langs/ro/core.lang",
-                     "size":  14273,
-                     "sha256":  "536a682c78aeaf4ac2a4c36bcb90f18dd2cc8e30c77a46e51f55a9424ff36659"
-                 },
-                 {
-                     "path":  "langs/sk/core.lang",
-                     "size":  14699,
-                     "sha256":  "56bfc842946306d9e31c1580dc82ece8a7196bad4aa0a25b5718b9206c7e2214"
-                 },
-                 {
-                     "path":  "styles/.default/filetypes.ini",
-                     "size":  707,
-                     "sha256":  "4b4af345b915546f3aa1eaaea6d4ae4247f35b6327b0dc0e7e51a3c7f1bb49b2"
-                 },
-                 {
-                     "path":  "styles/.default/style.ini",
-                     "size":  2648,
-                     "sha256":  "a2380f104efa2276fa193d832b9c302e2e78de3b0d43f2de829c6192daf1c95d"
-                 },
-                 {
-                     "path":  "styles/.default/icons/archive.png",
-                     "size":  479,
-                     "sha256":  "d4291738b2c7b49083d30740b9753840e6bd8f0d3f473d35950babd48d4a9361"
-                 },
-                 {
-                     "path":  "styles/.default/icons/audio.png",
-                     "size":  490,
-                     "sha256":  "e0e71dbfd56a9875b9ee93c3848036f96dd2b7dc286f39393b02799e6319f794"
-                 },
-                 {
-                     "path":  "styles/.default/icons/code.png",
-                     "size":  463,
-                     "sha256":  "498403ba0fd164bdb389a6d758bb329ede0065cb08796b639ba729f5535d3fae"
-                 },
-                 {
-                     "path":  "styles/.default/icons/doc.png",
-                     "size":  495,
-                     "sha256":  "dbea0a939e0db4ca384aed2c18ba68626911dccc859f4107911db6c70eebb48a"
-                 },
-                 {
-                     "path":  "styles/.default/icons/drive.png",
-                     "size":  513,
-                     "sha256":  "4d13613b5ff8cc862e91958bf8a17faca6c6e591062f692536e0b143ff8de31b"
-                 },
-                 {
-                     "path":  "styles/.default/icons/drive_card.png",
-                     "size":  488,
-                     "sha256":  "2d6425dd98cf5693733b8be9d565a2d6561548e2533efbd8e71749353dbca271"
-                 },
-                 {
-                     "path":  "styles/.default/icons/drive_floppy.png",
-                     "size":  605,
-                     "sha256":  "c1ac4f33ba8d0c4cd301908d73d49bd10dd3a1bc13aefff73e03f50b5ce22956"
-                 },
-                 {
-                     "path":  "styles/.default/icons/drive_hdd.png",
-                     "size":  513,
-                     "sha256":  "4d13613b5ff8cc862e91958bf8a17faca6c6e591062f692536e0b143ff8de31b"
-                 },
-                 {
-                     "path":  "styles/.default/icons/drive_network.png",
-                     "size":  409,
-                     "sha256":  "ea7f61570548a1c7ab5489e06a99048eda740685ed4ca2eb9c1324381506bf29"
-                 },
-                 {
-                     "path":  "styles/.default/icons/drive_nvme.png",
-                     "size":  621,
-                     "sha256":  "5c4f02eff5b5e2694cd426899b4566bacea701e7b5c3b0b1de62cfc31cc5a2ed"
-                 },
-                 {
-                     "path":  "styles/.default/icons/drive_optical.png",
-                     "size":  954,
-                     "sha256":  "9b4ea12bc5e3ae9e9b56e16f4fc6907047fa140dee780ad1e0e995a1c4c2df8f"
-                 },
-                 {
-                     "path":  "styles/.default/icons/drive_optical_writer.png",
-                     "size":  969,
-                     "sha256":  "66b518837c4264ceeb2994755141ccee9fde531b84cca8f1fe578d7e8ff5c0da"
-                 },
-                 {
-                     "path":  "styles/.default/icons/drive_ram.png",
-                     "size":  550,
-                     "sha256":  "b675372bf3ccd1e086acb4aaf9258ea9de437e1f2ebdd4b443066186ab80c13d"
-                 },
-                 {
-                     "path":  "styles/.default/icons/drive_ssd.png",
-                     "size":  433,
-                     "sha256":  "5e39e17f151d05aa9f6f0970e5aa172b7c039762447c3bff6d4e606b382d9f4b"
-                 },
-                 {
-                     "path":  "styles/.default/icons/drive_tape.png",
-                     "size":  769,
-                     "sha256":  "9541009f9fdb306c68b83c6dd3976e3bdfb8a5d2210b0648a1afb1eaa4ac3885"
-                 },
-                 {
-                     "path":  "styles/.default/icons/drive_usb.png",
-                     "size":  662,
-                     "sha256":  "1701069c43f9067e9929ec3f1c028be946b2dc258a002d2fa32bbd6c9f529fac"
-                 },
-                 {
-                     "path":  "styles/.default/icons/drive_virtual.png",
-                     "size":  457,
-                     "sha256":  "9e242f90ba266bc8350d9566b62348495b1b42af86ed6bdd702516b011ee457d"
-                 },
-                 {
-                     "path":  "styles/.default/icons/exec.png",
-                     "size":  467,
-                     "sha256":  "96150c7adca29fde2810911010a313e5b7c5f4375b6cbf9c7061b3d66ca814a9"
-                 },
-                 {
-                     "path":  "styles/.default/icons/file.png",
-                     "size":  291,
-                     "sha256":  "1b7ecb0737818e30981636fa4373cf9cd961c47bfcc8746f3b3b31c9744a8172"
-                 },
-                 {
-                     "path":  "styles/.default/icons/folder.png",
-                     "size":  373,
-                     "sha256":  "516c8b5ac0e761e9b3fc772f12c48d84aae6d1cef59db822049f9d479480a3ee"
-                 },
-                 {
-                     "path":  "styles/.default/icons/image.png",
-                     "size":  489,
-                     "sha256":  "97da78e2df4dc7efb5ed98d82e861a24ae1108fdf0bf5fbda9f246b860cfb4ca"
-                 },
-                 {
-                     "path":  "styles/.default/icons/material-symbols.LICENSE",
-                     "size":  11358,
-                     "sha256":  "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30"
-                 },
-                 {
-                     "path":  "styles/.default/icons/parent.png",
-                     "size":  557,
-                     "sha256":  "abca5dbb4ef4c9c91a4378b496c02253ab2385e9c2246f50dd344057b5a88310"
-                 },
-                 {
-                     "path":  "styles/.default/icons/pdf.png",
-                     "size":  464,
-                     "sha256":  "3d6613e3a18c96d0d39d6d0899a536beff6068a5796f4b8d3775215cf2bde50f"
-                 },
-                 {
-                     "path":  "styles/.default/icons/root_mtp.png",
-                     "size":  268,
-                     "sha256":  "3302ec1144fb8e3a3fc013821e04065b131ccdce2ddf704105c29b7b32533f61"
-                 },
-                 {
-                     "path":  "styles/.default/icons/root_net.png",
-                     "size":  409,
-                     "sha256":  "ea7f61570548a1c7ab5489e06a99048eda740685ed4ca2eb9c1324381506bf29"
-                 },
-                 {
-                     "path":  "styles/.default/icons/root_remote.png",
-                     "size":  563,
-                     "sha256":  "3e7349f9940bec16816d2acce10e3127054ee3bda618e785b05f07d4ff583464"
-                 },
-                 {
-                     "path":  "styles/.default/icons/sheet.png",
-                     "size":  492,
-                     "sha256":  "44a34ee49b9347b56e7b91f65e5791c92e42f2b7eacd856583cb81c3a39e337b"
-                 },
-                 {
-                     "path":  "styles/.default/icons/tb_back.png",
-                     "size":  327,
-                     "sha256":  "61206b2a1ac56a4292f87e0e6e81a959e0ae13f992d899b3cb66c54015b78803"
-                 },
-                 {
-                     "path":  "styles/.default/icons/tb_branch.png",
-                     "size":  711,
-                     "sha256":  "e2dc05137b20a039edfe97db6d7abeb0e3bed2c3673ea9d14ee197c9b6c14b9e"
-                 },
-                 {
-                     "path":  "styles/.default/icons/tb_branch_selected.png",
-                     "size":  475,
-                     "sha256":  "9029737068aae4763e5e9615122439f494f1742ff5b8dbdca98e0b078642a9bc"
-                 },
-                 {
-                     "path":  "styles/.default/icons/tb_brief.png",
-                     "size":  509,
-                     "sha256":  "b01ae1f26b9e696801cfb606131c25ed5dcef7e19927dc49eeccf536fb5cb226"
-                 },
-                 {
-                     "path":  "styles/.default/icons/tb_calc_space.png",
-                     "size":  1058,
-                     "sha256":  "56c44580edc2d14949317110a887e9df47426017411d0a8c27c6925c20e10dbe"
-                 },
-                 {
-                     "path":  "styles/.default/icons/tb_clip_copy.png",
-                     "size":  646,
-                     "sha256":  "686bd7fadb9aa3e180b07c91add75bbc87de6b1c8bb8a70821d7feeb994c3528"
-                 },
-                 {
-                     "path":  "styles/.default/icons/tb_clip_cut.png",
-                     "size":  1023,
-                     "sha256":  "179e4a3e8ab86e3da8c324d83524e234b9a7d2a6dac1df1552d2a27e3c789942"
-                 },
-                 {
-                     "path":  "styles/.default/icons/tb_clip_paste.png",
-                     "size":  627,
-                     "sha256":  "fffe343b80bdcc2da9e6d3308ee406a290a31075c09412c60e9e5c0739b83f0f"
-                 },
-                 {
-                     "path":  "styles/.default/icons/tb_close_other_tabs.png",
-                     "size":  536,
-                     "sha256":  "eec4daba29da19fae0d7b2c2334c984afd58c86a1bc6ffe028da973457016811"
-                 },
-                 {
-                     "path":  "styles/.default/icons/tb_close_tab.png",
-                     "size":  847,
-                     "sha256":  "ad4f9c46f5bd3c12ed35c78b414c735b81e574cf996957186e3e5f403806253b"
-                 },
-                 {
-                     "path":  "styles/.default/icons/tb_cmd_history.png",
-                     "size":  1042,
-                     "sha256":  "050123731717ac84a5dbbe5e628187f4e96aa38fb4f2cd51f345ba84fe87c128"
-                 },
-                 {
-                     "path":  "styles/.default/icons/tb_context_menu.png",
-                     "size":  207,
-                     "sha256":  "d57b3e18dee13d48bf360fef59a14e8b2c25cb977b79cf4b7bb9c088674d78b9"
-                 },
-                 {
-                     "path":  "styles/.default/icons/tb_copy.png",
-                     "size":  646,
-                     "sha256":  "686bd7fadb9aa3e180b07c91add75bbc87de6b1c8bb8a70821d7feeb994c3528"
-                 },
-                 {
-                     "path":  "styles/.default/icons/tb_copy_same.png",
-                     "size":  767,
-                     "sha256":  "75f1461695464d0afd4f074fbee7501239954efb8058d04465c153f63ad31f27"
-                 },
-                 {
-                     "path":  "styles/.default/icons/tb_delete.png",
-                     "size":  482,
-                     "sha256":  "82f45687a62499fc9ba4e3bac8203a7156bb3860cf531fcee0d9415e60ad7b5f"
-                 },
-                 {
-                     "path":  "styles/.default/icons/tb_delete_alt.png",
-                     "size":  695,
-                     "sha256":  "182251399b743b1c847f0a2b22ad0b7b072d78b89b3e3c576af28e7282d76fea"
-                 },
-                 {
-                     "path":  "styles/.default/icons/tb_dir_history.png",
-                     "size":  1210,
-                     "sha256":  "d73600b7033a85a428d9d563b6731667bac16bdca4d66ff7854902e86c148751"
-                 },
-                 {
-                     "path":  "styles/.default/icons/tb_dir_sizes.png",
-                     "size":  712,
-                     "sha256":  "3c027d6f2d25e7115f3fc0186a1e98e76a7cd17d7afdf4ad0a091c287f393a5d"
-                 },
-                 {
-                     "path":  "styles/.default/icons/tb_drive_left.png",
-                     "size":  513,
-                     "sha256":  "4d13613b5ff8cc862e91958bf8a17faca6c6e591062f692536e0b143ff8de31b"
-                 },
-                 {
-                     "path":  "styles/.default/icons/tb_drive_right.png",
-                     "size":  433,
-                     "sha256":  "5e39e17f151d05aa9f6f0970e5aa172b7c039762447c3bff6d4e606b382d9f4b"
-                 },
-                 {
-                     "path":  "styles/.default/icons/tb_edit.png",
-                     "size":  408,
-                     "sha256":  "143c644ef4fb4c6a0746f137e675c10d2f3b073d14d0317a21613d3192d1e3ea"
-                 },
-                 {
-                     "path":  "styles/.default/icons/tb_filter_all.png",
-                     "size":  217,
-                     "sha256":  "4ccdd90fc1449797ed293a27f92b9c9d12af4872e6ff90f0179029f7c13c04c6"
-                 },
-                 {
-                     "path":  "styles/.default/icons/tb_filter_custom.png",
-                     "size":  486,
-                     "sha256":  "53980cf5f814c36e004bbe3012b8f3f76adc7183f0f21ccbca5118fd6590fad3"
-                 },
-                 {
-                     "path":  "styles/.default/icons/tb_filter_programs.png",
-                     "size":  663,
-                     "sha256":  "53a522468f8eea7205e2a60a4af8d7bf5041d8cdf8bed4cf19a8c38b9a30b069"
-                 },
-                 {
-                     "path":  "styles/.default/icons/tb_forward.png",
-                     "size":  334,
-                     "sha256":  "3884d4ad37e49ad0f0110de6d4f8b253390addb46de7e5741959996ab040985f"
-                 },
-                 {
-                     "path":  "styles/.default/icons/tb_full.png",
-                     "size":  479,
-                     "sha256":  "49817391f1f63a4e3e5d764bb291c7192db67c62746d0ac7f38a0363852fe3c3"
-                 },
-                 {
-                     "path":  "styles/.default/icons/tb_goto.png",
-                     "size":  646,
-                     "sha256":  "9bfbc09a72fe57ff14f673ef895a5eb7a72277cbb3b51bc77738a4bd2c788b79"
-                 },
-                 {
-                     "path":  "styles/.default/icons/tb_hotlist.png",
-                     "size":  694,
-                     "sha256":  "c72a65d26236a7ae1471b1ceff48d4cf0e993ce9afec7e7d00f578b4b64e2060"
-                 },
-                 {
-                     "path":  "styles/.default/icons/tb_invert_marks.png",
-                     "size":  629,
-                     "sha256":  "aba82d142ff765b63997864f614f4a1c89e4a7d3c5a361c7406a10a2623ee5e8"
-                 },
-                 {
-                     "path":  "styles/.default/icons/tb_load_selection.png",
-                     "size":  682,
-                     "sha256":  "006ddd1cccf98c4e4c7868e622a18fe3bd14caca2a246494eac9d4e8edd6c3e7"
-                 },
-                 {
-                     "path":  "styles/.default/icons/tb_mark_all.png",
-                     "size":  615,
-                     "sha256":  "70187a4a6c564439121dcad074f0d627b3995dde14f9aa7af467c428aa206ccc"
-                 },
-                 {
-                     "path":  "styles/.default/icons/tb_mkdir_target.png",
-                     "size":  423,
-                     "sha256":  "3dd7bd4f32a5c5f1fe3ca04c523c0fffed50c99ff106eac074b96ba1d8f9b6c4"
-                 },
-                 {
-                     "path":  "styles/.default/icons/tb_move.png",
-                     "size":  573,
-                     "sha256":  "09734269f61135b93a7df3a7fa8715b1629cf5adad96b40170847f0da5fa3011"
-                 },
-                 {
-                     "path":  "styles/.default/icons/tb_multi_rename.png",
-                     "size":  844,
-                     "sha256":  "a97446aa56ea1004f144bffd9b2b3615409098ee8414c893a5b7d4f6ef907b71"
-                 },
-                 {
-                     "path":  "styles/.default/icons/tb_name_to_cmd.png",
-                     "size":  284,
-                     "sha256":  "a5ad2ceb638157e25421a7f5c5ce146852a9d193cb34525b51e12a4867b0cfad"
-                 },
-                 {
-                     "path":  "styles/.default/icons/tb_new_file.png",
-                     "size":  576,
-                     "sha256":  "bb231afc70002559c1952c3c78e0cc376d17979fd94014e2b00c9a7c8cd56e6e"
-                 },
-                 {
-                     "path":  "styles/.default/icons/tb_new_folder.png",
-                     "size":  423,
-                     "sha256":  "3dd7bd4f32a5c5f1fe3ca04c523c0fffed50c99ff106eac074b96ba1d8f9b6c4"
-                 },
-                 {
-                     "path":  "styles/.default/icons/tb_new_tab.png",
-                     "size":  375,
-                     "sha256":  "9bff0fb5c8953ddea225ee279a70600a6aa334c92bc61d324fa5e15e11c9c3f3"
-                 },
-                 {
-                     "path":  "styles/.default/icons/tb_new_tab_bg.png",
-                     "size":  451,
-                     "sha256":  "6c610411060aef157eccc320a2822b5f843df469e359e400e7442602a31410c4"
-                 },
-                 {
-                     "path":  "styles/.default/icons/tb_next_tab.png",
-                     "size":  293,
-                     "sha256":  "89c020d77ed2a6a1bc5c0b410262eaf00acbc0a2478703a52f776dbfc1914ed9"
-                 },
-                 {
-                     "path":  "styles/.default/icons/tb_open.png",
-                     "size":  785,
-                     "sha256":  "18f9ac6b5aa92a8bef7e11fa142fe916370c2bbffd267b637db5aa017e642e66"
-                 },
-                 {
-                     "path":  "styles/.default/icons/tb_open_dir.png",
-                     "size":  570,
-                     "sha256":  "5a116b7f5a3f52bfe2a6dd6c22754bda86208cf689bf6856669720439b7c2a50"
-                 },
-                 {
-                     "path":  "styles/.default/icons/tb_open_left.png",
-                     "size":  315,
-                     "sha256":  "9cbd2ae5d23d61adfb902d0f8afcc311409b4842d07ec824580a11b18ae8ea78"
-                 },
-                 {
-                     "path":  "styles/.default/icons/tb_open_right.png",
-                     "size":  326,
-                     "sha256":  "0659a43ae05dedf6c409bbc49eacc8cb84599e7f97534df50a375c65296f0d5a"
-                 },
-                 {
-                     "path":  "styles/.default/icons/tb_pack.png",
-                     "size":  692,
-                     "sha256":  "c00bff1f36dec53cf1cad0d36a610cb8067f829468d5286310db757c62183256"
-                 },
-                 {
-                     "path":  "styles/.default/icons/tb_pack_move.png",
-                     "size":  457,
-                     "sha256":  "9e242f90ba266bc8350d9566b62348495b1b42af86ed6bdd702516b011ee457d"
-                 },
-                 {
-                     "path":  "styles/.default/icons/tb_parent.png",
-                     "size":  450,
-                     "sha256":  "dfb8538106ed7055ecd96037cac3c691aecce8e7a133840619ff2c5520ea132d"
-                 },
-                 {
-                     "path":  "styles/.default/icons/tb_path_name_to_cmd.png",
-                     "size":  671,
-                     "sha256":  "8b91af7dbf8e72a815ad34314da057a672d5b0348a30fd25374a0c58a9206bcc"
-                 },
-                 {
-                     "path":  "styles/.default/icons/tb_path_to_cmd.png",
-                     "size":  860,
-                     "sha256":  "24ae5d262b7a00fa08f7f8ca22c59ab4648af1ac10a21bb141fe8c08da7e623c"
-                 },
-                 {
-                     "path":  "styles/.default/icons/tb_prev_cmd.png",
-                     "size":  423,
-                     "sha256":  "50ef85d69afa67e4525b43a472e10aa21653e130862bf06a3f58036f6df87ac5"
-                 },
-                 {
-                     "path":  "styles/.default/icons/tb_prev_tab.png",
-                     "size":  273,
-                     "sha256":  "334a994af385dbf4e2a0691499477a8eb40b89eada97949069ad03d73a310af4"
-                 },
-                 {
-                     "path":  "styles/.default/icons/tb_properties.png",
-                     "size":  783,
-                     "sha256":  "a6e115fe1820cf2ddcea09766e4d06a33672d2c65eb51b4cbaf7737e50140fbc"
-                 },
-                 {
-                     "path":  "styles/.default/icons/tb_quick_filter.png",
-                     "size":  709,
-                     "sha256":  "9d4295755eb6a8fa221b4a4a833f93fae6a31b8f1ebecb7cb2c129325bd068d4"
-                 },
-                 {
-                     "path":  "styles/.default/icons/tb_quick_filter_last.png",
-                     "size":  932,
-                     "sha256":  "b06994ec79f0dc5dfc37b450cd64b8265e32274c65e858334c733cbdcbdeef0d"
-                 },
-                 {
-                     "path":  "styles/.default/icons/tb_quick_view.png",
-                     "size":  832,
-                     "sha256":  "f7f41cd2e43f5a4f6ca1bb8a2e4bb8dd13398efaeaa2e027b4f8d1246708a8bb"
-                 },
-                 {
-                     "path":  "styles/.default/icons/tb_quit.png",
-                     "size":  565,
-                     "sha256":  "5cc4391fd28f49b5eb3ecd831a34f62e075cef6ddedcdb0bbbc75db9d61ffe83"
-                 },
-                 {
-                     "path":  "styles/.default/icons/tb_refresh.png",
-                     "size":  865,
-                     "sha256":  "01e456111a0655abd454a05e798a0bf6fdec1b28f78d9f4fe4dca444a6ddac69"
-                 },
-                 {
-                     "path":  "styles/.default/icons/tb_rename.png",
-                     "size":  423,
-                     "sha256":  "0774fece4e0e8b7fd25e299c37375d8e83887ef6567c196f05bbe95120798d0c"
-                 },
-                 {
-                     "path":  "styles/.default/icons/tb_save_selection.png",
-                     "size":  605,
-                     "sha256":  "c1ac4f33ba8d0c4cd301908d73d49bd10dd3a1bc13aefff73e03f50b5ce22956"
-                 },
-                 {
-                     "path":  "styles/.default/icons/tb_search.png",
-                     "size":  797,
-                     "sha256":  "e9d78e5e3b4c6727ab02f2c3c36bcc85b01a56ba16f7fb59a41d78aa8232c6b0"
-                 },
-                 {
-                     "path":  "styles/.default/icons/tb_settings.png",
-                     "size":  916,
-                     "sha256":  "d8fed147726f354d187c8ef01a5b2275e2fcc12d072e4533b14f16e8f37dc075"
-                 },
-                 {
-                     "path":  "styles/.default/icons/tb_sort_date.png",
-                     "size":  613,
-                     "sha256":  "8dc94b4acdbc5d44c4c22d199517480067c17ecd25d4489b5896310fcd4da634"
-                 },
-                 {
-                     "path":  "styles/.default/icons/tb_sort_ext.png",
-                     "size":  576,
-                     "sha256":  "aefa95d3ef28f432f9f1e67f7c1cf931fc79eda378176fb68b21abbb4edc1c98"
-                 },
-                 {
-                     "path":  "styles/.default/icons/tb_sort_name.png",
-                     "size":  875,
-                     "sha256":  "f37fe6f2848ccff37280d67e0b7de5c7d894590095acc20dacdb196f2c2b8278"
-                 },
-                 {
-                     "path":  "styles/.default/icons/tb_sort_size.png",
-                     "size":  446,
-                     "sha256":  "eca8db049795572dde7fd4d5a4c7f76adae53fd0a65714fbc281164e3c7b316c"
-                 },
-                 {
-                     "path":  "styles/.default/icons/tb_swap.png",
-                     "size":  489,
-                     "sha256":  "83fd0964cc7e4501916d3c7e57763957da736ec441676163be73dc033b5c5ddd"
-                 },
-                 {
-                     "path":  "styles/.default/icons/tb_swap_tabs.png",
-                     "size":  982,
-                     "sha256":  "21fc20c93f810214a72f3c74aceb31c75c2451c99ae17c9a3ded7bcd33946d0f"
-                 },
-                 {
-                     "path":  "styles/.default/icons/tb_tab_list.png",
-                     "size":  338,
-                     "sha256":  "f82d743b79273eb430d9e40d5bd3b503c89ec15aff31e9eb52c6e1b3a320a616"
-                 },
-                 {
-                     "path":  "styles/.default/icons/tb_tab_under.png",
-                     "size":  646,
-                     "sha256":  "0998c8c3c554526cf0ec1c02b5ba95b86d9c95b29e3a7cd525cd46aa4be0f2de"
-                 },
-                 {
-                     "path":  "styles/.default/icons/tb_tab_under_other.png",
-                     "size":  851,
-                     "sha256":  "3f42d04af31a802cd0629bb30368355e7fd7f1163fc65f071b39bb1c3de585c5"
-                 },
-                 {
-                     "path":  "styles/.default/icons/tb_target.png",
-                     "size":  465,
-                     "sha256":  "7d2f9613a4d9c06d50d262c7f881070e630ee84833da8b4acffae952e6544a2e"
-                 },
-                 {
-                     "path":  "styles/.default/icons/tb_terminal.png",
-                     "size":  663,
-                     "sha256":  "53a522468f8eea7205e2a60a4af8d7bf5041d8cdf8bed4cf19a8c38b9a30b069"
-                 },
-                 {
-                     "path":  "styles/.default/icons/tb_test.png",
-                     "size":  492,
-                     "sha256":  "817a7f030e2ddaa078cb78ddbc7fae87f0238c5044aae96faa19e54c236c1ce2"
-                 },
-                 {
-                     "path":  "styles/.default/icons/tb_thumbs.png",
-                     "size":  377,
-                     "sha256":  "4a8548df05661cbb18d859b486642ac355b444a2ec58dd70954b5dd39569ffc3"
-                 },
-                 {
-                     "path":  "styles/.default/icons/tb_toggle_hidden.png",
-                     "size":  971,
-                     "sha256":  "38f887950e71862e5ecd7fbf53ced9dd0ca879653788f6b69044caf2863ce6b3"
-                 },
-                 {
-                     "path":  "styles/.default/icons/tb_tree.png",
-                     "size":  445,
-                     "sha256":  "783e75e39ab3cc4deafad47bc8c012fc4ed18cce1254561605bc4bf95ecf1be0"
-                 },
-                 {
-                     "path":  "styles/.default/icons/tb_tree_panel.png",
-                     "size":  409,
-                     "sha256":  "ea7f61570548a1c7ab5489e06a99048eda740685ed4ca2eb9c1324381506bf29"
-                 },
-                 {
-                     "path":  "styles/.default/icons/tb_unmark_all.png",
-                     "size":  870,
-                     "sha256":  "bcc3e9cbef356976230b4375715ebebd170b82cf81d2d92db26f22de42b85fbf"
-                 },
-                 {
-                     "path":  "styles/.default/icons/tb_unpack.png",
-                     "size":  673,
-                     "sha256":  "8cd571d696666b53869b7abd0d324159ba33bc95e2a3c9748712cb9aec8c0692"
-                 },
-                 {
-                     "path":  "styles/.default/icons/tb_unsorted.png",
-                     "size":  763,
-                     "sha256":  "4e7b9bb8fa6022208c1304ba108539da5c31348113880d8d8ce5eff5b53041b0"
-                 },
-                 {
-                     "path":  "styles/.default/icons/tb_view.png",
-                     "size":  900,
-                     "sha256":  "66da528f15225dbc4430be48914c437288182e311493932c83421dc1d2819135"
-                 },
-                 {
-                     "path":  "styles/.default/icons/text.png",
-                     "size":  472,
-                     "sha256":  "63cd9c0b0036b0013c5113df5ec4f329dd7c0812563b78677818851d19cccca8"
-                 },
-                 {
-                     "path":  "styles/.default/icons/video.png",
-                     "size":  475,
-                     "sha256":  "c0fb74459fffb200dc957184231963c0a3e1ca02de078402efe41c48306587b4"
-                 },
-                 {
-                     "path":  "styles/dark/style.ini",
-                     "size":  2700,
-                     "sha256":  "e1c80e6bccb5f3cf043f0a9e792391c663ad01b96330445c48a84c156a9275be"
-                 },
-                 {
-                     "path":  "styles/light/style.ini",
-                     "size":  2555,
-                     "sha256":  "ade14d21c2fdddfe364aee60713c4ccf5576735a91320771efc33c116a3e162b"
-                 }
-             ],
+    "data":  {
+                 "asset":  "data.zip",
+                 "size":  135919,
+                 "sha256":  "bbb862d3ab7fa79bb6f1aa32d0ae8141c2e1759f8711992c5b2451ff4e445651"
+             },
     "extensions":  [
                        {
                            "id":  "apitest",
                            "name":  "API tester",
                            "description":  "HTTP requests, collections, environments, auth, checks, runner; for testing",
                            "asset":  "apitest-win-x64.zip",
-                           "size":  1535220,
-                           "sha256":  "9b50a7d7fc3c014a6e400ba696131e2af6bb170ae86db9435059b5f3cf279b1f"
+                           "size":  7669808,
+                           "sha256":  "37e53ac0dbc0237a4c77a40bec1f6577355bcbd2a9a101f791998b40a2d8585d"
                        },
                        {
                            "id":  "archive",
                            "name":  "Archives",
                            "description":  "zip, 7z, tar, gz, bz2, xz, zst: browse, extract, pack, modify",
                            "asset":  "archive-win-x64.zip",
-                           "size":  1494381,
-                           "sha256":  "950f83417bc85f669c692bb77f953e131f9a4a097dbde0206dde756dec9fb033"
+                           "size":  7460848,
+                           "sha256":  "dacd5e5f0d94934fad9832ef595a3c14f7f165fe3f1158cbcc2d33c164136d96"
                        },
                        {
                            "id":  "dupes",
                            "name":  "Duplicate images",
                            "description":  "Finds duplicate and near-duplicate pictures; tells real copies from look-alikes with different content",
                            "asset":  "dupes-win-x64.zip",
-                           "size":  898118,
-                           "sha256":  "94b005817fc2521584afa936c523ddbb8c100c98e5f8ca205d1d10ebd49959a3"
+                           "size":  4489274,
+                           "sha256":  "179f621476fb20c2e62f27d24cc991c167dbadd967ee2f9de0bbd5656475553a"
                        },
                        {
                            "id":  "hex",
                            "name":  "HEX editor",
                            "description":  "Binary / HEX editor in the third column",
                            "asset":  "hex-win-x64.zip",
-                           "size":  223204,
-                           "sha256":  "34c2b33dc14bab75eead1219b111203e9f339f0259ffd293ba17fcb86a307c83"
+                           "size":  1114856,
+                           "sha256":  "558ccfe1ab541cb925f7f6265ce5986f54c373134fa8564e6c7736b94df7a989"
                        },
                        {
                            "id":  "image_viewer",
                            "name":  "Image viewer",
                            "description":  "F3 preview for images; arrows browse the folder",
                            "asset":  "image_viewer-win-x64.zip",
-                           "size":  732200,
-                           "sha256":  "e2dd7731e77c501a8d13fa91545c47dd2fbf69fefca9ed7dcae43fc796c7cf88"
+                           "size":  3659222,
+                           "sha256":  "c5391883b02079eb6d3f3b79425255c5a5dc6cbee3e445eb486c8f76630909b4"
                        },
                        {
                            "id":  "metadata",
                            "name":  "File metadata",
                            "description":  "Reads GPS position, camera, author, title, artist and more from photos, PNG and audio files, for the list\u0027s columns",
                            "asset":  "metadata-win-x64.zip",
-                           "size":  100580,
-                           "sha256":  "ae56ff8624c03e59e8ec4ef12168a02b796daf10649172ba99a67c6554d71a6a"
+                           "size":  501128,
+                           "sha256":  "54a6cb909e9e13316bc988ed8d8e72f9494bce4b12bd0f7128669f7120da905d"
                        },
                        {
                            "id":  "mtp",
                            "name":  "Phones (MTP)",
                            "description":  "Phones, cameras and players connected over MTP, in the panels",
                            "asset":  "mtp-win-x64.zip",
-                           "size":  182471,
-                           "sha256":  "42e4da932fe7c6b3270a2873a82c1b2172225118c988126f75b8aca68d000388"
+                           "size":  910775,
+                           "sha256":  "9380d02914985cbf1ac77c792e0fbecf675a66e5f9f99fbd4c4669ccdfb1a2ba"
                        },
                        {
                            "id":  "netscan",
                            "name":  "Network scan",
                            "description":  "Map of the local network with each device\u0027s name, maker and services; ping and DNS lookup",
                            "asset":  "netscan-win-x64.zip",
-                           "size":  2205097,
-                           "sha256":  "57493de305c8d5d994aaf94daa8ae850092de4b3301ae2b1cde823d6a09223ae"
+                           "size":  11024158,
+                           "sha256":  "5b32d32e5877b6f6ffb3cef8b0f5b3452cc43229f332140db84578d6c71f6865"
                        },
                        {
                            "id":  "network",
                            "name":  "Network",
                            "description":  "Computers and shares of the local network in the drive bar",
                            "asset":  "network-win-x64.zip",
-                           "size":  102591,
-                           "sha256":  "f2c4e34e545291f3a92cb5d5aa08dbfbbf73efeadccc740919128c1f15a73d9d"
+                           "size":  511049,
+                           "sha256":  "af7cc9756c2d7b13d4ee6b16a23c92bf424ebc3937ee49276857096f16755a67"
                        },
                        {
                            "id":  "recovery",
                            "name":  "Recovery",
                            "description":  "Deleted files and lost partitions from a drive",
                            "asset":  "recovery-win-x64.zip",
-                           "size":  1231373,
-                           "sha256":  "058c445dd5634d14c7c236c0412023f107796a477217facc2eb4de80884ac4ae"
+                           "size":  6154980,
+                           "sha256":  "5b62570312d3441f620591f2345d95c3bd9d6399e06ad59093dbe849583dc973"
                        },
                        {
                            "id":  "remote",
                            "name":  "Remote connections",
                            "description":  "FTP, FTPS, SFTP, SCP, S3 and WebDAV in the panels; URL download",
                            "asset":  "remote-win-x64.zip",
-                           "size":  3411020,
-                           "sha256":  "c568c070de74fb5d6df9bf2f061d2df2ebbf41e40af64f83c1a26eba6e439e61"
+                           "size":  17021720,
+                           "sha256":  "87f5542bd844204eda1109df152b9c3f217be3a99c68459b183d2049c7e95111"
                        },
                        {
                            "id":  "sockets",
                            "name":  "Sockets",
                            "description":  "TCP/TLS, UDP, MQTT and DNS; for network testing",
                            "asset":  "sockets-win-x64.zip",
-                           "size":  983390,
-                           "sha256":  "6021e9340dff0921bb7d6256df117afcdf3b78bd7e32625454dfaf18bbbb283b"
+                           "size":  4913338,
+                           "sha256":  "46c21d1d9ea98112c031af7875e66d04962b1426444c78648fed0828ff68906e"
                        },
                        {
                            "id":  "websocket",
                            "name":  "WebSocket",
                            "description":  "WebSocket client and server, Socket.IO; for network testing",
                            "asset":  "websocket-win-x64.zip",
-                           "size":  1066474,
-                           "sha256":  "e5a8e00619ac177c7df7344ae7b33219809402913bc44e9b43cb4ed0eeaa04fe"
+                           "size":  5328782,
+                           "sha256":  "fde0afffb7d511ee612a922dd53970cc931f451b472619f71c9e21d5c6ec15eb"
                        }
                    ]
 }

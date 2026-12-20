@@ -447,3 +447,6 @@ ext_downloading = Bezig met downloaden…
 about_check = Zoeken naar updates
 about_latest = Je hebt de nieuwste versie
 about_new = Nieuwe versie: {0}
+about_update = Bijwerken
+about_updating = Bezig met bijwerken…
+about_restart = Opnieuw starten

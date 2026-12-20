@@ -447,3 +447,6 @@ ext_downloading = Downloading…
 about_check = Check for updates
 about_latest = You have the latest version
 about_new = New version: {0}
+about_update = Update
+about_updating = Updating…
+about_restart = Restart

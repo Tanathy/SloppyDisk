@@ -447,3 +447,6 @@ ext_downloading = Letöltés alatt…
 about_check = Frissítések keresése
 about_latest = A legfrissebb verzió van meg
 about_new = Új verzió: {0}
+about_update = Frissítés
+about_updating = Frissítés folyamatban…
+about_restart = Újraindítás

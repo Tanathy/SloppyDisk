@@ -447,3 +447,6 @@ ext_downloading = Sťahujem…
 about_check = Skontrolovať aktualizácie
 about_latest = Máš najnovšiu verziu
 about_new = Nová verzia: {0}
+about_update = Aktualizovať
+about_updating = Aktualizujem…
+about_restart = Reštartovať

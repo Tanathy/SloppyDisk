@@ -447,3 +447,6 @@ ext_downloading = Se descarcă…
 about_check = Caută actualizări
 about_latest = Ai cea mai nouă versiune
 about_new = Versiune nouă: {0}
+about_update = Actualizează
+about_updating = Se actualizează…
+about_restart = Repornește

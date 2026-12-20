@@ -6,3 +6,5 @@
 !/releases/
 /releases/*/*
 !/releases/*/manifest.json
+/extensions/*/releases/
+/data/releases/

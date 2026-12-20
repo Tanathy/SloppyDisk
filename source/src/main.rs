@@ -61,6 +61,7 @@ fn all_roots() -> Vec<(String, PathBuf)> {
 
 fn main() -> Result<(), guirust::Error> {
     util::create_app_dirs();
+    update::startup();
     // Headless screenshot of the first screen (tests, docs): SLOPPYDISK_SHOT=<file.png>.
     if let Some(out) = std::env::var_os("SLOPPYDISK_SHOT") {
         let mut h = guirust::testing::Harness::new(App::new(), shot_size());
@@ -3320,10 +3321,10 @@ impl App {
                         ui.add_space(8.0);
                         // Installed ones, then the ones the release offers that are not here yet.
                         let installed = plugin::all();
-                        let mut rows: Vec<(String, String, String, Option<update::RemoteExt>)> =
+                        let mut rows: Vec<(String, String, String, Option<update::Package>)> =
                             installed.iter().map(|x| (x.id().to_string(), x.name(), x.description(), None)).collect();
-                        if let update::Check::Done { exts, .. } = update::state() {
-                            for e in exts {
+                        if let update::Check::Done(m) = update::state() {
+                            for e in m.exts {
                                 if !rows.iter().any(|r| r.0 == e.id) {
                                     rows.push((e.id.clone(), e.name.clone(), e.description.clone(), Some(e)));
                                 }
@@ -3377,11 +3378,32 @@ impl App {
                                     update::Check::Running => {
                                         ui.label_dim(tr("ext_checking"));
                                     }
-                                    update::Check::Done { version, .. } if version == util::VERSION => {
+                                    update::Check::Done(m) if update::pending(&m).is_empty() => {
                                         ui.label_dim(tr("about_latest"));
                                     }
-                                    update::Check::Done { version, .. } => {
-                                        ui.label_wrapped_color(&trf("about_new", &[&version]), c.accent);
+                                    update::Check::Done(m) => {
+                                        if m.version != util::VERSION {
+                                            ui.label_wrapped_color(&trf("about_new", &[&m.version]), c.accent);
+                                        }
+                                        match update::applying() {
+                                            update::Apply::Running => {
+                                                ui.label_dim(tr("about_updating"));
+                                            }
+                                            update::Apply::Restart => {
+                                                if ui.button(tr("about_restart")).clicked {
+                                                    s.save();
+                                                    update::restart();
+                                                }
+                                            }
+                                            a => {
+                                                if ui.button(tr("about_update")).clicked {
+                                                    update::update((*m).clone());
+                                                }
+                                                if let update::Apply::Failed(e) = a {
+                                                    ui.label_wrapped_color(&e, c.error);
+                                                }
+                                            }
+                                        }
                                     }
                                     update::Check::Failed(e) => {
                                         ui.label_wrapped_color(&e, c.error);
