@@ -1,5 +1,5 @@
 //! Release manifest (`releases/win-x64/manifest.json` in the repo) and the packages listed
-//! in it (GitHub Release assets): the exe, data/ and each extension, one zip each.
+//! in it (zips in the repo, by their path): the exe, data/ and each extension, one zip each.
 //! Windows' own curl.exe and tar.exe do the transfer and the unzip; every package is
 //! checked against its SHA-256. What is installed is kept in `config/installed.ini`
 //! (package -> SHA-256), so an update fetches only what changed.
@@ -73,7 +73,8 @@ fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 fn source() -> Source {
     lock(&SOURCE).clone().unwrap_or_else(|| Source {
         manifest: format!("https://raw.githubusercontent.com/{REPO}/main/releases/{PLATFORM}/manifest.json"),
-        assets: format!("https://github.com/{REPO}/releases/latest/download/"),
+        // Assets are paths in the repo (releases/, data/releases/, extensions/<id>/releases/).
+        assets: format!("https://raw.githubusercontent.com/{REPO}/main/"),
         app: crate::util::app_dir(),
         exe: std::env::current_exe().unwrap_or_default(),
     })
