@@ -48,6 +48,7 @@ m_files = Fájl
 m_mark = Jelölés
 m_commands = Parancsok
 m_show = Nézet
+m_help = Súgó
 mark_all = Összes kijelölése
 unmark_all = Kijelölés törlése
 invert_marks = Kijelölés megfordítása

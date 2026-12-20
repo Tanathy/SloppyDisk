@@ -147,7 +147,7 @@ fn shots(dir: &std::path::Path) {
     }
     h.app.prefs_tab = 7;
     h.save_viewport_png("prefs", (760.0, 600.0), &dir.join("s12_rules.png"));
-    h.app.prefs_tab = 8;
+    h.app.prefs_tab = ABOUT_TAB;
     h.save_viewport_png("prefs", (760.0, 600.0), &dir.join("s12a_about.png"));
     // Extension pages follow the app's own (the archive extension has one).
     h.app.prefs_tab = 9;
@@ -539,6 +539,8 @@ enum Cmd {
     GoTo,
     Swap,
     Prefs,
+    About,
+    CheckUpdates,
     Terminal,
     NewTab,
     CloseTab,
@@ -614,7 +616,7 @@ enum Cmd {
 
 /// Rebindable actions: (settings id, label key, command, Total Commander default).
 /// Defaults follow TC's KEYBOARD.TXT.
-const ACTIONS: [(&str, &str, Cmd, &str); 81] = [
+const ACTIONS: [(&str, &str, Cmd, &str); 83] = [
     ("refresh", "refresh", Cmd::Refresh, "Ctrl+R; F2"),
     ("quick_view", "quick_view", Cmd::QuickView, "Ctrl+Q"),
     ("view", "view", Cmd::View, "F3"),
@@ -697,9 +699,14 @@ const ACTIONS: [(&str, &str, Cmd, &str); 81] = [
     ("goto", "go_to", Cmd::GoTo, "Ctrl+G"),
     ("terminal", "terminal", Cmd::Terminal, ""),
     ("prefs", "preferences", Cmd::Prefs, "F9"),
+    ("about", "pref_about", Cmd::About, ""),
+    ("check_updates", "about_check", Cmd::CheckUpdates, ""),
 ];
 /// Shortcut categories (Preferences → Shortcuts): title key and `ACTIONS` ids, in order.
 /// Every action is in exactly one (see the test).
+/// Index of the About page in the Preferences tabs.
+const ABOUT_TAB: usize = 8;
+
 const KEY_CATEGORIES: [(&str, &[&str]); 9] = [
     ("kc_files", &["open", "view", "edit", "copy", "copy_same", "move", "rename", "multi_rename", "new_file", "mkdir", "mkdir_target", "delete", "delete_alt", "properties"]),
     ("kc_archive", &["pack", "pack_move", "unpack", "test"]),
@@ -709,7 +716,7 @@ const KEY_CATEGORIES: [(&str, &[&str]); 9] = [
     ("kc_view", &["quick_view", "brief", "full", "thumbs", "tree_panel", "sort_name", "sort_ext", "sort_date", "sort_size", "unsorted", "filter_all", "filter_programs", "filter_custom", "quick_filter", "quick_filter_last", "toggle_hidden"]),
     ("kc_tabs", &["new_tab", "new_tab_bg", "close_tab", "close_other_tabs", "next_tab", "prev_tab", "tab_under", "tab_under_other", "tab_list", "swap_tabs"]),
     ("kc_cmdline", &["cmd_history", "prev_cmd", "path_to_cmd", "name_to_cmd", "path_name_to_cmd", "terminal"]),
-    ("kc_app", &["context_menu", "prefs", "quit"]),
+    ("kc_app", &["context_menu", "prefs", "about", "check_updates", "quit"]),
 ];
 
 /// Effective bindings per ACTIONS index: the user's override or the TC default.
@@ -1574,6 +1581,13 @@ impl App {
                 });
             }
             Cmd::Prefs => self.prefs_open = !self.prefs_open,
+            Cmd::About | Cmd::CheckUpdates => {
+                self.prefs_open = true;
+                self.prefs_tab = ABOUT_TAB;
+                if cmd == Cmd::CheckUpdates {
+                    update::check();
+                }
+            }
             Cmd::Mkdir => self.open_modal(Modal::Mkdir { name: String::new(), side: self.active }),
             Cmd::Rename => {
                 if let Some(e) = self.act().current().filter(|e| !e.is_parent) {
@@ -3547,6 +3561,10 @@ impl App {
                 item(ui, App::command("filter_custom"));
                 item(ui, App::command("quick_filter"));
             });
+            ui.menu_button(tr("m_help"), |ui| {
+                item(ui, App::command("check_updates"));
+                item(ui, App::command("about"));
+            });
         });
         cmd
     }
@@ -4592,6 +4610,37 @@ mod find_and_bar_tests {
         h.step();
         assert!(h.app.panels[0].tree_selected().is_none());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn ctrl_h_shows_hidden_entries_dimmed() {
+        let dir = tree("hidden");
+        std::fs::write(dir.join(".secret"), "x").unwrap();
+        INLINE.store(true, std::sync::atomic::Ordering::Relaxed);
+        let mut h = guirust::testing::Harness::new(App::new(), (1280.0, 820.0));
+        h.app.settings.show_hidden = false;
+        h.app.apply_settings();
+        h.app.active = 0;
+        h.app.panels[0].load(&dir, None).unwrap();
+        h.step();
+        assert!(!h.app.panels[0].entries.iter().any(|e| e.name == ".secret"));
+        h.key(Key::Character("h".into()), Mods { ctrl: true, ..Default::default() });
+        h.step();
+        let e = &h.app.panels[0].entries;
+        assert!(e.iter().any(|e| e.name == ".secret" && e.hidden), "listed and flagged");
+        assert!(e.iter().any(|e| e.name == "a.txt" && !e.hidden));
+        h.key(Key::Character("h".into()), Mods { ctrl: true, ..Default::default() });
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn help_menu_opens_the_about_page() {
+        let mut h = guirust::testing::Harness::new(App::new(), (1280.0, 820.0));
+        h.step();
+        h.click(guirust::geom::pos(312.0, 42.0)); // "Help" menu
+        h.click(guirust::geom::pos(340.0, 96.0)); // "About"
+        assert!(h.app.prefs_open, "About opens the preferences window");
+        assert_eq!(h.app.prefs_tab, ABOUT_TAB);
     }
 
     #[test]

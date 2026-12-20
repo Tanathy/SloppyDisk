@@ -48,6 +48,7 @@ m_files = Súbor
 m_mark = Označiť
 m_commands = Príkazy
 m_show = Zobrazenie
+m_help = Pomocník
 mark_all = Označiť všetko
 unmark_all = Zrušiť označenie
 invert_marks = Obrátiť označenie

@@ -48,6 +48,7 @@ m_files = Bestand
 m_mark = Markeren
 m_commands = Opdrachten
 m_show = Weergave
+m_help = Help
 mark_all = Alles selecteren
 unmark_all = Selectie opheffen
 invert_marks = Selectie omkeren

@@ -118,6 +118,9 @@ type MetaOut = Arc<Mutex<Option<(PathBuf, MetaMap)>>>;
 /// would keep a thread busy for minutes.
 const META_MAX: usize = 5000;
 
+/// Icon opacity of hidden entries.
+const HIDDEN_ALPHA: u8 = 110;
+
 pub struct Entry {
     pub name: String,
     lname: String,
@@ -137,6 +140,8 @@ pub struct Entry {
     /// An extension's column value (custom view).
     custom: String,
     pub marked: bool,
+    /// Hidden attribute or a dot name: drawn dimmed.
+    pub hidden: bool,
 }
 
 /// Custom column values from a thread: (folder, lowercase name → text).
@@ -340,7 +345,9 @@ fn read_listing(rd: fs::ReadDir, path: &Path, show_hidden: bool, key: (SortKey, 
         let is_dir = md.as_ref().is_some_and(|m| m.is_dir());
         let size = if is_dir { 0 } else { md.as_ref().map_or(0, |m| m.len()) };
         let modified = md.as_ref().and_then(|m| m.modified().ok());
-        v.push(make_entry(name, p, is_dir, size, modified, attr, &fm));
+        let mut e = make_entry(name, p, is_dir, size, modified, attr, &fm);
+        e.hidden = hidden;
+        v.push(e);
     }
     let space = match disk_space(path) {
         Some((free, total)) => {
@@ -393,6 +400,7 @@ fn parent_entry(parent: &Path, fm: &Fmt) -> Entry {
         attr: String::new(),
         custom: String::new(),
         marked: false,
+        hidden: false,
     }
 }
 
@@ -435,6 +443,7 @@ fn make_entry(name: String, path: PathBuf, is_dir: bool, size: u64, modified: Op
         attr,
         custom: String::new(),
         marked: false,
+        hidden: false,
         name,
     }
 }
@@ -2122,6 +2131,8 @@ impl Panel {
             c.marked
         } else if on_cursor {
             c.cursor_text
+        } else if e.hidden {
+            c.text_dim
         } else if e.is_dir {
             c.dir
         } else {
@@ -2134,7 +2145,7 @@ impl Panel {
         if let Some(img) = icon {
             // Thumbnails keep their aspect ratio inside the icon square.
             let k = isz / (img.w.max(img.h) as f32).max(1.0);
-            p.image(Rect::from_center_size(pos(x0 + isz * 0.5, cy), vec2(img.w as f32 * k, img.h as f32 * k)), &img, 255);
+            p.image(Rect::from_center_size(pos(x0 + isz * 0.5, cy), vec2(img.w as f32 * k, img.h as f32 * k)), &img, if e.hidden { HIDDEN_ALPHA } else { 255 });
         }
         let tx = x0 + isz + lay.icon_gap;
         if brief {
@@ -2348,16 +2359,16 @@ impl Panel {
                             // Fit inside the square, keep the aspect ratio.
                             let (w, h) = (img.w as f32, img.h as f32);
                             let s = (box_s / w.max(h)).min(1.0);
-                            p.image(Rect::from_center_size(frame.center(), vec2(w * s, h * s)), img, 255);
+                            p.image(Rect::from_center_size(frame.center(), vec2(w * s, h * s)), img, if e.hidden { HIDDEN_ALPHA } else { 255 });
                         }
                         None if pic => want.push(e.path.clone()),
                         _ => {
                             if let Some(img) = self.own_icon(ui, i).or_else(|| icons.for_entry(e.is_dir, e.is_parent, &e.lext)) {
-                                p.image(Rect::from_center_size(frame.center(), vec2(48.0, 48.0)), &img, 255);
+                                p.image(Rect::from_center_size(frame.center(), vec2(48.0, 48.0)), &img, if e.hidden { HIDDEN_ALPHA } else { 255 });
                             }
                         }
                     }
-                    let col = if e.marked { c.marked } else if i == self.cursor && active { c.cursor_text } else if e.is_dir { c.dir } else { c.text };
+                    let col = if e.marked { c.marked } else if i == self.cursor && active { c.cursor_text } else if e.hidden { c.text_dim } else if e.is_dir { c.dir } else { c.text };
                     let full = if e.is_dir || e.ext.is_empty() { e.disp.clone() } else { format!("{}.{}", e.disp, e.ext) };
                     let tr_ = Rect::from_min_max(pos(cell.left() + 4.0, frame.bottom() + 2.0), pos(cell.right() - 4.0, cell.bottom()));
                     let tw = gfx::width(&p, &full).min(tr_.width());

@@ -52,6 +52,8 @@ const EN: &[(&str, &str)] = &[
 ];
 
 static TABLE: RwLock<Option<HashMap<&'static str, &'static str>>> = RwLock::new(None);
+/// The loaded language.
+static CODE: RwLock<String> = RwLock::new(String::new());
 
 /// Translated string for `key`; unknown keys return the key itself.
 pub fn tr(key: &'static str) -> &'static str {
@@ -126,6 +128,19 @@ pub fn load(code: &str) {
     }
     if let Ok(mut t) = TABLE.write() {
         *t = Some(map);
+    }
+    if let Ok(mut c) = CODE.write() {
+        *c = code.to_string();
+    }
+}
+
+/// Adds the texts of an extension installed while the app runs (`<dir>/langs`).
+pub fn load_extension(dir: &std::path::Path) {
+    let code = CODE.read().map(|c| c.clone()).unwrap_or_default();
+    let Ok(mut t) = TABLE.write() else { return };
+    let map = t.get_or_insert_with(HashMap::new);
+    for c in ["en", code.as_str()] {
+        read_into(map, &dir.join("langs").join(format!("{c}.lang")));
     }
 }
 

@@ -66,6 +66,8 @@ pub fn add(dir: &Path) -> bool {
     if all.iter().any(|p| p.id() == x.id) {
         return true;
     }
+    // Its texts first: the extension's name and menu labels are looked up right away.
+    crate::i18n::load_extension(dir);
     let Some(p) = instantiate(x) else { return false };
     all.push(p);
     drop(all);

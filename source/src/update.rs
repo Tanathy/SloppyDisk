@@ -420,7 +420,7 @@ mod tests {
     fn check_install_and_update() {
         let root = std::env::temp_dir().join(format!("sd_update_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
-        let ext = files(&root, "pkg_ext", &[("extension.ini", "name = Demo\ndescription = Test\ntype = tool\ncommand = cmd /c echo %F\n")]);
+        let ext = files(&root, "pkg_ext", &[("extension.ini", "name = Demo\ndescription = Test\ntype = tool\ncommand = cmd /c echo %F\n"), ("langs/en.lang", "sddemo_text = Hello\n")]);
         let data = files(&root, "pkg_data", &[("langs/en/core.lang", "x = y\n"), ("config/discover.json", "[]")]);
         let exe = files(&root, "pkg_exe", &[("sloppydisk.exe", "new exe")]);
         let up = root.join("up");
@@ -456,6 +456,7 @@ mod tests {
         wait(|| !downloading("sddemo") && !downloading("sdbad"));
         assert_eq!(failure("sddemo"), None);
         assert!(crate::plugin::all().iter().any(|p| p.id() == "sddemo"), "active without a restart");
+        assert_eq!(crate::i18n::tr("sddemo_text"), "Hello", "its texts are loaded with it");
         assert!(failure("sdbad").is_some_and(|e| e.contains("checksum")));
         assert!(!app.join("extensions").join("sdbad").exists() && !app.join("extensions").join(".sdbad.part").exists());
 

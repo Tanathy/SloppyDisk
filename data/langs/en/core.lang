@@ -48,6 +48,7 @@ m_files = File
 m_mark = Mark
 m_commands = Commands
 m_show = Show
+m_help = Help
 mark_all = Select all
 unmark_all = Unselect all
 invert_marks = Invert selection

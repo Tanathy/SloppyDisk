@@ -48,6 +48,7 @@ m_files = Fișier
 m_mark = Marcare
 m_commands = Comenzi
 m_show = Afișare
+m_help = Ajutor
 mark_all = Selectează tot
 unmark_all = Deselectează tot
 invert_marks = Inversează selecția

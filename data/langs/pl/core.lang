@@ -48,6 +48,7 @@ m_files = Plik
 m_mark = Zaznacz
 m_commands = Polecenia
 m_show = Widok
+m_help = Pomoc
 mark_all = Zaznacz wszystko
 unmark_all = Odznacz wszystko
 invert_marks = Odwróć zaznaczenie
