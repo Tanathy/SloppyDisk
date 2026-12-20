@@ -9,7 +9,7 @@ use std::sync::{Arc, Mutex};
 use std::time::SystemTime;
 
 pub const EXTS: [&str; 11] = ["jpg", "jpeg", "png", "gif", "bmp", "webp", "tif", "tiff", "ico", "tga", "jfif"];
-const THUMB: u32 = 96;
+const THUMB: u32 = 144;
 
 pub struct Opts {
     pub roots: Vec<PathBuf>,
@@ -121,7 +121,7 @@ fn parallel<T: Send>(n: usize, st: &State, f: impl Fn(usize) -> T + Sync) -> Vec
     out.into_inner().unwrap_or_else(|e| e.into_inner())
 }
 
-fn open(p: &Path) -> Option<image::DynamicImage> {
+pub fn open(p: &Path) -> Option<image::DynamicImage> {
     image::ImageReader::open(p).ok()?.with_guessed_format().ok()?.decode().ok()
 }
 

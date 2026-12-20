@@ -866,6 +866,7 @@ dependencies = [
  "guirust",
  "image",
  "sc_api",
+ "sc_net",
 ]
 
 [[package]]

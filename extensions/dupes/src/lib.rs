@@ -6,8 +6,9 @@ mod compare;
 mod scan;
 
 use compare::Verdict;
-use guirust::geom::{pos, vec2, Rect};
+use guirust::geom::{pos, vec2, Color, Rect};
 use guirust::image::Image;
+use guirust::paint::Painter;
 use guirust::ui::{RichText, ScrollArea, Sense, Ui};
 use sc_api::{tr, trf, Command, Ctx, JobProgress, Outcome, Pane, Plugin};
 use scan::{Phase, State};
@@ -47,6 +48,16 @@ impl Plugin for Dupes {
 /// Grouping strictness: largest hash distance, label.
 const LEVELS: [(u32, &str); 3] = [(3, "dup_level_exact"), (8, "dup_level_close"), (14, "dup_level_loose")];
 
+/// Gallery: a tile is a picture square with a caption strip under it.
+const TILE: f32 = 152.0;
+const CAPTION: f32 = 24.0;
+const GAP: f32 = 8.0;
+const HEADER: f32 = 30.0;
+/// Height kept under the large picture for its details.
+const INFO: f32 = 150.0;
+/// Longest side of the large picture's decode.
+const BIG: u32 = 1600;
+
 struct Row {
     m: scan::Member,
     img: Option<Arc<Image>>,
@@ -54,7 +65,12 @@ struct Row {
 }
 
 struct View {
-    roots: Vec<PathBuf>,
+    /// 0: where to search, 1: results.
+    tab: usize,
+    /// Folders to search, editable; starts with the panel's.
+    roots: Vec<String>,
+    /// A search has finished: the results tab has something to say.
+    searched: bool,
     recursive: bool,
     crops: bool,
     level: usize,
@@ -68,7 +84,16 @@ struct View {
     target: String,
     /// The answer of the open question window: include the renamed copies?
     asked: Option<Arc<Mutex<Option<bool>>>>,
+    /// The picture shown large beside the gallery.
+    sel: Option<PathBuf>,
+    /// Its full decode: asked for, arrived from the thread, shown.
+    big_for: Option<PathBuf>,
+    big_in: Arc<Mutex<Option<Decoded>>>,
+    big: Option<(PathBuf, Arc<Image>)>,
 }
+
+/// A decoded picture from a thread: path, width, height, RGBA.
+type Decoded = (PathBuf, u32, u32, Vec<u8>);
 
 /// What is marked on its own.
 #[derive(Clone, Copy, PartialEq)]
@@ -82,7 +107,8 @@ impl View {
     fn new(roots: Vec<PathBuf>) -> Self {
         let target = roots.first().map(|r| r.join("Duplicates").to_string_lossy().into_owned()).unwrap_or_default();
         let rules = Rules { smaller: true, same: true, ask_renamed: true };
-        View { roots, recursive: true, crops: false, level: 1, st: None, groups: Vec::new(), out: None, failed: 0, rules, action: 0, target, asked: None }
+        let roots = roots.iter().map(|r| r.to_string_lossy().into_owned()).collect();
+        View { tab: 0, roots, searched: false, recursive: true, crops: false, level: 1, st: None, groups: Vec::new(), out: None, failed: 0, rules, action: 0, target, asked: None, sel: None, big_for: None, big_in: Arc::default(), big: None }
     }
 
     fn phase(&self) -> Option<Phase> {
@@ -93,9 +119,14 @@ impl View {
         self.st.is_some() && self.phase() != Some(Phase::Done)
     }
 
+    /// The listed folders that exist.
+    fn dirs(&self) -> Vec<PathBuf> {
+        self.roots.iter().map(|r| PathBuf::from(r.trim())).filter(|p| p.is_dir()).collect()
+    }
+
     fn start(&mut self) {
         let st = Arc::new(State::default());
-        let o = scan::Opts { roots: self.roots.clone(), recursive: self.recursive, max_dist: LEVELS[self.level].0, crops: self.crops };
+        let o = scan::Opts { roots: self.dirs(), recursive: self.recursive, max_dist: LEVELS[self.level].0, crops: self.crops };
         let s2 = st.clone();
         std::thread::spawn(move || scan::run(o, s2));
         self.st = Some(st);
@@ -112,15 +143,49 @@ impl View {
             .map(|g| {
                 g.members
                     .into_iter()
-                    .map(|m| {
-                        let img = m.thumb.as_ref().map(|(w, h, px)| Arc::new(Image::from_rgba(*w as usize, *h as usize, px)));
+                    .map(|mut m| {
+                        // Taken: the pixels live in the image only.
+                        let img = m.thumb.take().map(|(w, h, px)| Arc::new(Image::from_rgba(w as usize, h as usize, &px)));
                         Row { m, img, marked: false }
                     })
                     .collect()
             })
             .collect();
         self.st = None;
+        self.searched = true;
+        self.tab = 1;
         self.remark();
+        self.keep_selection();
+    }
+
+    /// The selection follows the list: the first picture when its own is gone.
+    fn keep_selection(&mut self) {
+        let here = self.sel.as_ref().is_some_and(|s| self.groups.iter().flatten().any(|r| &r.m.path == s));
+        if !here {
+            self.sel = self.groups.first().map(|g| g[0].m.path.clone());
+        }
+    }
+
+    /// Decodes the selected picture large on a thread; the thumbnail stands in until it arrives.
+    fn load_big(&mut self) {
+        if let Some((p, w, h, px)) = self.big_in.lock().unwrap_or_else(|e| e.into_inner()).take() {
+            if self.sel.as_ref() == Some(&p) {
+                self.big = Some((p, Arc::new(Image::from_rgba(w as usize, h as usize, &px))));
+            }
+        }
+        if self.big_for == self.sel {
+            return;
+        }
+        self.big_for = self.sel.clone();
+        self.big = None;
+        let Some(p) = self.sel.clone() else { return };
+        let slot = self.big_in.clone();
+        std::thread::spawn(move || {
+            let Some(img) = scan::open(&p) else { return };
+            let t = img.thumbnail(BIG, BIG).to_rgba8();
+            *slot.lock().unwrap_or_else(|e| e.into_inner()) = Some((p, t.width(), t.height(), t.into_raw()));
+            (sc_api::host().request_repaint)();
+        });
     }
 
     fn remark(&mut self) {
@@ -166,6 +231,7 @@ impl View {
             g.retain(|r| !r.marked);
         }
         self.groups.retain(|g| g.len() > 1);
+        self.keep_selection();
     }
 
     /// Runs the action, first asking about renamed copies when the rules say so.
@@ -195,12 +261,28 @@ impl View {
         self.groups.iter().flatten().filter(|r| r.marked).map(|r| r.m.path.clone()).collect()
     }
 
-    fn controls(&mut self, ui: &mut Ui) {
+    fn search_tab(&mut self, ui: &mut Ui) {
         let running = self.running();
-        ui.form_section(tr("dup_where"));
-        for r in &self.roots {
-            ui.label_wrapped(&r.to_string_lossy());
+        let mut drop = None;
+        for (i, r) in self.roots.iter_mut().enumerate() {
+            ui.horizontal(|ui| {
+                ui.set_enabled(!running);
+                if ui.small_button("×").clicked {
+                    drop = Some(i);
+                }
+                ui.text_edit(r);
+            });
         }
+        if let Some(i) = drop {
+            self.roots.remove(i);
+        }
+        ui.horizontal(|ui| {
+            ui.set_enabled(!running);
+            if ui.button(tr("dup_add_folder")).clicked {
+                self.roots.push(String::new());
+            }
+        });
+        ui.add_space(8.0);
         ui.horizontal(|ui| {
             ui.set_enabled(!running);
             ui.checkbox(&mut self.recursive, tr("dup_subfolders"));
@@ -213,6 +295,7 @@ impl View {
             });
             self.level = lv;
         });
+        ui.add_space(8.0);
         ui.horizontal(|ui| {
             if running {
                 if ui.button(tr("dup_stop")).clicked {
@@ -221,10 +304,16 @@ impl View {
                     }
                     self.st = None;
                 }
-            } else if ui.button(tr("dup_start")).clicked {
-                self.start();
+            } else {
+                ui.set_enabled(!self.dirs().is_empty());
+                if ui.button(tr("dup_start")).clicked {
+                    self.start();
+                }
             }
         });
+        if running {
+            self.progress(ui);
+        }
     }
 
     fn progress(&self, ui: &mut Ui) {
@@ -246,10 +335,11 @@ impl View {
     }
 
     fn results(&mut self, ui: &mut Ui) {
-        let c = sc_api::palette();
         let marked = self.marked();
         let bytes: u64 = self.groups.iter().flatten().filter(|r| r.marked).map(|r| r.m.bytes).sum();
-        ui.form_section(tr("dup_results"));
+        if !self.searched {
+            return;
+        }
         if self.groups.is_empty() {
             ui.label(tr("dup_none"));
         } else {
@@ -258,7 +348,9 @@ impl View {
         if self.failed > 0 {
             ui.label_dim(trf("dup_failed", &[&self.failed.to_string()]));
         }
-        ui.form_section(tr("dup_actions"));
+        if self.groups.is_empty() {
+            return;
+        }
         let before = self.rules;
         ui.horizontal(|ui| {
             ui.checkbox(&mut self.rules.smaller, tr("dup_rule_smaller"));
@@ -280,8 +372,6 @@ impl View {
             if a == 1 {
                 ui.text_edit(&mut self.target);
             }
-        });
-        ui.horizontal(|ui| {
             ui.set_enabled(!marked.is_empty() && self.asked.is_none() && (self.action == 0 || !self.target.trim().is_empty()));
             if ui.button(tr("dup_run")).clicked {
                 self.act();
@@ -290,70 +380,157 @@ impl View {
                 self.groups.iter_mut().flatten().for_each(|r| r.marked = false);
             }
         });
-        let mut go = None;
+        // The rest of the window: the gallery, and beside it the selected picture large.
+        let area = ui.available_rect();
+        if area.height() < TILE {
+            return;
+        }
+        ui.allocate(area.size());
+        let side = if area.width() >= 720.0 { (area.width() * 0.42).clamp(300.0, 900.0) } else { 0.0 };
+        let split = if side > 0.0 { area.right() - side - GAP } else { area.right() };
+        ui.scope_at(Rect::from_min_max(area.min, pos(split, area.bottom())), "dup_gallery", |ui| self.gallery(ui));
+        if side > 0.0 {
+            self.load_big();
+            ui.scope_at(Rect::from_min_max(pos(area.right() - side, area.top()), area.max), "dup_preview", |ui| self.preview(ui));
+        }
+    }
+
+    /// Every group as a row of tiles; a click picks the picture shown large.
+    fn gallery(&mut self, ui: &mut Ui) {
+        let (c, lay) = (sc_api::palette(), sc_api::layout());
+        let sel = self.sel.clone();
+        let mut pick = None;
         ScrollArea::vertical().id("dup_list").show(ui, |ui| {
+            let w = ui.available_width();
+            let cols = (((w + GAP) / (TILE + GAP)) as usize).max(1);
+            let clip = ui.clip_rect();
+            // Only what is in view is drawn; the rest just takes its room.
+            let seen = |ui: &Ui, h: f32| ui.cursor().y + h >= clip.top() && ui.cursor().y <= clip.bottom();
             for (gi, g) in self.groups.iter_mut().enumerate() {
-                ui.separator();
-                let keep = &g[0].m;
-                ui.label(RichText::new(trf("dup_group", &[&(gi + 1).to_string(), &format!("{} × {}", keep.w, keep.h)])).strong());
-                // Cut-outs show where they come from on the kept picture.
-                let crops: Vec<[f32; 4]> = g.iter().filter_map(|r| match r.m.verdict { Some(Verdict::Crop(a)) if a != [0.0, 0.0, 1.0, 1.0] => Some(a), _ => None }).collect();
-                let names: Vec<String> = g.iter().map(|r| r.m.path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()).collect();
-                for (ri, r) in g.iter_mut().enumerate() {
-                    ui.horizontal(|ui| {
-                        if ri == 0 {
-                            ui.add_space(22.0);
-                        } else {
-                            ui.checkbox(&mut r.marked, "");
-                        }
-                        let frames: Vec<[f32; 4]> = match &r.m.verdict {
-                            None => crops.clone(),
-                            Some(Verdict::Differs(a)) => vec![*a],
-                            _ => Vec::new(),
-                        };
-                        thumb(ui, r.img.as_ref(), &frames, c.error);
-                        ui.vertical(|ui| {
-                            let name = r.m.path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-                            ui.label(name.as_str());
-                            let dir = r.m.path.parent().map(|d| d.to_string_lossy().into_owned()).unwrap_or_default();
-                            ui.label_dim(dir.as_str());
-                            ui.label(format!("{} × {}   {}", r.m.w, r.m.h, (sc_api::host().fmt_size)(r.m.bytes)));
-                            let (text, col) = match &r.m.verdict {
-                                None => (tr("dup_keep").to_string(), c.accent),
-                                Some(Verdict::Same | Verdict::Worse) if r.m.dup_of.is_some_and(|k| k > 0) => {
-                                    let of = names.get(r.m.dup_of.unwrap_or(0)).cloned().unwrap_or_default();
-                                    (trf("dup_copy_of", &[&of]), c.text_dim)
-                                }
-                                Some(Verdict::Same) => (tr("dup_same").to_string(), c.text_dim),
-                                Some(Verdict::Worse) => (tr("dup_worse").to_string(), c.text_dim),
-                                Some(Verdict::Differs(_)) => (tr("dup_differs").to_string(), c.error),
-                                Some(Verdict::Crop(_)) => (tr("dup_crop").to_string(), c.warn),
-                            };
-                            ui.label(RichText::new(text).color(col));
-                            if ui.small_button(tr("dup_show")).clicked {
-                                go = r.m.path.parent().map(Path::to_path_buf);
-                            }
-                        });
+                let head = seen(ui, HEADER);
+                let hr = ui.allocate(vec2(w, HEADER));
+                if head {
+                    let keep = &g[0].m;
+                    let text = trf("dup_group", &[&(gi + 1).to_string(), &format!("{} × {}", keep.w, keep.h)]);
+                    ui.scope_at(hr, ("dup_head", gi), |ui| {
+                        ui.separator();
+                        ui.label(RichText::new(text).strong());
                     });
+                }
+                let crops = crop_frames(g);
+                for start in (0..g.len()).step_by(cols) {
+                    let vis = seen(ui, TILE + CAPTION + GAP);
+                    let row = ui.allocate(vec2(w, TILE + CAPTION + GAP));
+                    if !vis {
+                        continue;
+                    }
+                    for ri in start..(start + cols).min(g.len()) {
+                        let r = &mut g[ri];
+                        let x = row.left() + (ri - start) as f32 * (TILE + GAP);
+                        let sq = Rect::from_min_size(pos(x, row.top()), vec2(TILE, TILE));
+                        let resp = ui.interact(sq, ui.make_id(("dup_tile", gi, ri)), Sense::CLICK);
+                        let p = ui.painter().clone();
+                        if sel.as_ref() == Some(&r.m.path) {
+                            p.rect(sq, lay.radius, c.cursor_inactive);
+                        } else if resp.hovered {
+                            p.rect(sq, lay.radius, c.button);
+                        }
+                        if let Some(img) = &r.img {
+                            picture(&p, sq.shrink(6.0), img, &frames(r, &crops), c.error);
+                        }
+                        if resp.clicked {
+                            pick = Some(r.m.path.clone());
+                        }
+                        let col = verdict_color(&r.m.verdict, &c);
+                        let dims = format!("{} × {}", r.m.w, r.m.h);
+                        ui.scope_at(Rect::from_min_size(pos(x, sq.bottom()), vec2(TILE, CAPTION)), ("dup_cap", gi, ri), |ui| {
+                            ui.horizontal(|ui| {
+                                if ri > 0 {
+                                    ui.checkbox(&mut r.marked, "");
+                                }
+                                ui.label(RichText::new(dims).color(col));
+                            });
+                        });
+                    }
                 }
             }
         });
-        if let Some(d) = go {
-            self.out = Some(Outcome::Navigate(d));
+        if pick.is_some() {
+            self.sel = pick;
+        }
+    }
+
+    /// The selected picture large, with what the gallery has no room for.
+    fn preview(&mut self, ui: &mut Ui) {
+        let c = sc_api::palette();
+        let Some(sel) = self.sel.clone() else { return };
+        let Some((gi, ri)) = self.groups.iter().enumerate().find_map(|(gi, g)| g.iter().position(|r| r.m.path == sel).map(|ri| (gi, ri))) else { return };
+        let g = &self.groups[gi];
+        let of = g[ri].m.dup_of.filter(|k| *k > 0).and_then(|k| g.get(k)).map(|o| file_name(&o.m.path));
+        let fr = frames(&g[ri], &crop_frames(g));
+        let img = self.big.as_ref().filter(|(p, _)| *p == sel).map(|(_, i)| i.clone()).or_else(|| g[ri].img.clone());
+        let r = ui.allocate(vec2(ui.available_width(), (ui.available_height() - INFO).max(TILE)));
+        if let Some(img) = &img {
+            picture(ui.painter(), r, img, &fr, c.error);
+        }
+        let row = &mut self.groups[gi][ri];
+        ui.label_wrapped_color(&file_name(&row.m.path), c.text);
+        ui.label_wrapped_color(&row.m.path.parent().map(|d| d.to_string_lossy().into_owned()).unwrap_or_default(), c.text_dim);
+        ui.label(format!("{} × {}   {}", row.m.w, row.m.h, (sc_api::host().fmt_size)(row.m.bytes)));
+        let text = match (&row.m.verdict, of) {
+            (None, _) => tr("dup_keep").to_string(),
+            (Some(Verdict::Same | Verdict::Worse), Some(of)) => trf("dup_copy_of", &[&of]),
+            (Some(Verdict::Same), _) => tr("dup_same").to_string(),
+            (Some(Verdict::Worse), _) => tr("dup_worse").to_string(),
+            (Some(Verdict::Differs(_)), _) => tr("dup_differs").to_string(),
+            (Some(Verdict::Crop(_)), _) => tr("dup_crop").to_string(),
+        };
+        ui.label_wrapped_color(&text, verdict_color(&row.m.verdict, &c));
+        let mut go = false;
+        ui.horizontal(|ui| {
+            if ri > 0 {
+                ui.checkbox(&mut row.marked, tr("dup_mark"));
+            }
+            go = ui.button(tr("dup_show")).clicked;
+        });
+        if go {
+            self.out = row.m.path.parent().map(|d| Outcome::Navigate(d.to_path_buf()));
         }
     }
 }
 
-/// A thumbnail in a fixed square, with hairline frames around regions (0..1).
-fn thumb(ui: &mut Ui, img: Option<&Arc<Image>>, frames: &[[f32; 4]], col: guirust::geom::Color) {
-    const S: f32 = 96.0;
-    let r = ui.allocate(vec2(S, S));
-    let _ = ui.interact(r, ui.make_id(("dup_thumb", r.min.x as i32, r.min.y as i32)), Sense::HOVER);
-    let Some(img) = img else { return };
-    let k = S / img.w.max(img.h) as f32;
+fn file_name(p: &Path) -> String {
+    p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()
+}
+
+fn verdict_color(v: &Option<Verdict>, c: &sc_api::Palette) -> Color {
+    match v {
+        None => c.accent,
+        Some(Verdict::Same | Verdict::Worse) => c.text_dim,
+        Some(Verdict::Differs(_)) => c.error,
+        Some(Verdict::Crop(_)) => c.warn,
+    }
+}
+
+/// Where the group's cut-outs come from on the kept picture (0..1).
+fn crop_frames(g: &[Row]) -> Vec<[f32; 4]> {
+    g.iter().filter_map(|r| match r.m.verdict { Some(Verdict::Crop(a)) if a != [0.0, 0.0, 1.0, 1.0] => Some(a), _ => None }).collect()
+}
+
+/// The regions framed on a picture: the cut-outs on the kept one, the changed part on a look-alike.
+fn frames(r: &Row, crops: &[[f32; 4]]) -> Vec<[f32; 4]> {
+    match &r.m.verdict {
+        None => crops.to_vec(),
+        Some(Verdict::Differs(a)) => vec![*a],
+        _ => Vec::new(),
+    }
+}
+
+/// A picture fitted into `r`, with hairline frames around regions (0..1).
+fn picture(p: &Painter, r: Rect, img: &Arc<Image>, frames: &[[f32; 4]], col: Color) {
+    let k = (r.width() / img.w as f32).min(r.height() / img.h as f32);
     let (w, h) = (img.w as f32 * k, img.h as f32 * k);
     let ir = Rect::from_min_size(pos(r.center().x - w / 2.0, r.center().y - h / 2.0), vec2(w, h));
-    let p = ui.painter();
     p.image(ir, img, 255);
     for f in frames {
         let fr = Rect::from_min_max(pos(ir.left() + f[0] * w, ir.top() + f[1] * h), pos(ir.left() + f[2] * w, ir.top() + f[3] * h));
@@ -370,9 +547,9 @@ impl Pane for View {
             self.collect();
         }
         self.poll_answer();
-        self.controls(ui);
-        if self.running() {
-            self.progress(ui);
+        ui.tabs("dup_tabs", &mut self.tab, &[tr("dup_where"), tr("dup_results")]);
+        if self.tab == 0 {
+            self.search_tab(ui);
         } else {
             self.results(ui);
         }
@@ -494,6 +671,10 @@ fn trash(paths: &[PathBuf], p: &(dyn JobProgress + 'static)) -> std::io::Result<
 mod tests {
     use super::*;
 
+    /// Top-left of the first tile in a 1400 × 800 window.
+    const TILE_X: f32 = 4.0;
+    const TILE_Y: f32 = 150.0;
+
     fn test_host() {
         static HOST: sc_api::Host = sc_api::Host {
             tr: |k| k,
@@ -539,6 +720,70 @@ mod tests {
     fn row(name: &str, w: u32, verdict: Option<Verdict>, dup_of: Option<usize>) -> Row {
         let m = scan::Member { path: PathBuf::from(name), w, h: w, bytes: 1, thumb: None, verdict, dup_of };
         Row { m, img: None, marked: false }
+    }
+
+    struct A(View);
+    impl guirust::App for A {
+        fn update(&mut self, fr: &mut guirust::Frame) {
+            fr.central_panel(4.0, |ui| self.0.ui(ui));
+        }
+    }
+
+    /// Three groups of flat-colour pictures, results shown.
+    fn gallery_view() -> View {
+        let pic = |w: usize, h: usize, rgb: [u8; 3]| Some(Arc::new(Image::from_rgba(w, h, &[rgb[0], rgb[1], rgb[2], 255].repeat(w * h))));
+        let mut v = View::new(vec![PathBuf::from("C:/p")]);
+        v.groups = (0..3u8)
+            .map(|g| {
+                let mut rows = vec![row(&format!("C:/p/keep{g}.png"), 3347, None, None)];
+                for i in 0..4 {
+                    let verdict = if i == 3 { Verdict::Differs([0.2, 0.2, 0.6, 0.7]) } else { Verdict::Worse };
+                    rows.push(row(&format!("C:/p/sub/copy{g}_{i}.png"), 1452, Some(verdict), (i < 3).then_some(0)));
+                }
+                rows.iter_mut().enumerate().for_each(|(i, r)| r.img = pic(144, 96 + 12 * i, [60 + 60 * g, 90, 40 + 40 * i as u8]));
+                rows
+            })
+            .collect();
+        v.searched = true;
+        v.tab = 1;
+        v.remark();
+        v.keep_selection();
+        v
+    }
+
+    #[test]
+    fn a_tile_click_shows_that_picture_large_and_its_box_marks_it() {
+        sc_net::testing::host();
+        let mut h = guirust::testing::Harness::new(A(gallery_view()), (1400.0, 800.0));
+        h.step();
+        assert_eq!(h.app.0.sel, Some(PathBuf::from("C:/p/keep0.png")), "the first picture is selected");
+        // Second tile of the first group, then its checkbox in the caption strip.
+        h.click(pos(TILE_X + TILE + GAP + TILE / 2.0, TILE_Y + TILE / 2.0));
+        assert_eq!(h.app.0.sel, Some(PathBuf::from("C:/p/sub/copy0_0.png")));
+        assert!(h.app.0.groups[0][1].marked);
+        h.click(pos(TILE_X + TILE + GAP + 10.0, TILE_Y + TILE + CAPTION / 2.0));
+        assert!(!h.app.0.groups[0][1].marked, "the caption's box unmarks it");
+        // The tabs: back to the folders.
+        h.click(pos(40.0, 16.0));
+        assert_eq!(h.app.0.tab, 0);
+    }
+
+    /// Pictures of the window: SC_PICS=<folder> cargo test -p ext_dupes pictures -- --ignored
+    #[test]
+    #[ignore]
+    fn pictures() {
+        let Some(dir) = std::env::var_os("SC_PICS") else { return };
+        let dir = PathBuf::from(dir);
+        sc_net::testing::host();
+        for (w, hh) in [(1400.0, 800.0), (640.0, 700.0)] {
+            let mut h = guirust::testing::Harness::new(A(gallery_view()), (w, hh));
+            h.step();
+            h.save_png(&dir.join(format!("dupes_results_{w}.png")));
+            h.app.0.tab = 0;
+            h.app.0.roots.push(String::new());
+            h.step();
+            h.save_png(&dir.join(format!("dupes_search_{w}.png")));
+        }
     }
 
     #[test]

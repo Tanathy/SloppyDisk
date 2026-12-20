@@ -14,3 +14,6 @@ sc_api = { path = "../../source/crates/sc_api" }
 guirust = { path = "../../../GUIRUST" }
 # Pure-Rust decoders (the same set as the image viewer).
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "bmp", "webp", "ico", "tga", "tiff"] }
+
+[dev-dependencies]
+sc_net = { path = "../../source/crates/sc_net" }
