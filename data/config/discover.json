@@ -1,0 +1,569 @@
+[
+ {
+  "name": "IrfanView",
+  "kind": [
+   "image"
+  ],
+  "edit": false,
+  "tags": [
+   "viewer"
+  ],
+  "windows": {
+   "exe": [
+    "i_view64.exe",
+    "i_view32.exe"
+   ],
+   "dirs": [
+    "%ProgramFiles%\\IrfanView",
+    "%ProgramFiles(x86)%\\IrfanView",
+    "%LOCALAPPDATA%\\Programs\\IrfanView"
+   ],
+   "app_paths": "i_view64.exe"
+  }
+ },
+ {
+  "name": "XnView MP",
+  "kind": [
+   "image"
+  ],
+  "edit": false,
+  "windows": {
+   "exe": [
+    "xnviewmp.exe"
+   ],
+   "dirs": [
+    "%ProgramFiles%\\XnViewMP",
+    "%ProgramFiles(x86)%\\XnViewMP",
+    "%LOCALAPPDATA%\\Programs\\XnViewMP"
+   ],
+   "app_paths": "xnviewmp.exe"
+  }
+ },
+ {
+  "name": "XnView Classic",
+  "kind": [
+   "image"
+  ],
+  "edit": false,
+  "windows": {
+   "exe": [
+    "xnview.exe"
+   ],
+   "dirs": [
+    "%ProgramFiles%\\XnView",
+    "%ProgramFiles(x86)%\\XnView",
+    "%LOCALAPPDATA%\\Programs\\XnView"
+   ]
+  }
+ },
+ {
+  "name": "FastStone Image Viewer",
+  "kind": [
+   "image"
+  ],
+  "edit": false,
+  "windows": {
+   "exe": [
+    "FSViewer.exe"
+   ],
+   "dirs": [
+    "%ProgramFiles%\\FastStone Image Viewer",
+    "%ProgramFiles(x86)%\\FastStone Image Viewer",
+    "%LOCALAPPDATA%\\Programs\\FastStone Image Viewer"
+   ]
+  }
+ },
+ {
+  "name": "ImageGlass",
+  "kind": [
+   "image"
+  ],
+  "edit": false,
+  "windows": {
+   "exe": [
+    "ImageGlass.exe"
+   ],
+   "dirs": [
+    "%ProgramFiles%\\ImageGlass",
+    "%ProgramFiles(x86)%\\ImageGlass",
+    "%LOCALAPPDATA%\\Programs\\ImageGlass"
+   ]
+  }
+ },
+ {
+  "name": "nomacs",
+  "kind": [
+   "image"
+  ],
+  "edit": false,
+  "windows": {
+   "exe": [
+    "nomacs.exe"
+   ],
+   "dirs": [
+    "%ProgramFiles%\\nomacs\\bin",
+    "%ProgramFiles(x86)%\\nomacs\\bin",
+    "%LOCALAPPDATA%\\Programs\\nomacs\\bin"
+   ]
+  }
+ },
+ {
+  "name": "JPEGView",
+  "kind": [
+   "image"
+  ],
+  "edit": false,
+  "windows": {
+   "exe": [
+    "JPEGView.exe"
+   ],
+   "dirs": [
+    "%ProgramFiles%\\JPEGView",
+    "%ProgramFiles(x86)%\\JPEGView",
+    "%LOCALAPPDATA%\\Programs\\JPEGView"
+   ]
+  }
+ },
+ {
+  "name": "qimgv",
+  "kind": [
+   "image"
+  ],
+  "edit": false,
+  "windows": {
+   "exe": [
+    "qimgv.exe"
+   ],
+   "dirs": [
+    "%ProgramFiles%\\qimgv",
+    "%ProgramFiles(x86)%\\qimgv",
+    "%LOCALAPPDATA%\\Programs\\qimgv"
+   ]
+  }
+ },
+ {
+  "name": "Honeyview",
+  "kind": [
+   "image"
+  ],
+  "edit": false,
+  "windows": {
+   "exe": [
+    "Honeyview.exe"
+   ],
+   "dirs": [
+    "%ProgramFiles%\\Honeyview",
+    "%ProgramFiles(x86)%\\Honeyview",
+    "%LOCALAPPDATA%\\Programs\\Honeyview"
+   ]
+  }
+ },
+ {
+  "name": "digiKam",
+  "kind": [
+   "image"
+  ],
+  "edit": false,
+  "windows": {
+   "exe": [
+    "digikam.exe"
+   ],
+   "dirs": [
+    "%ProgramFiles%\\digiKam",
+    "%ProgramFiles(x86)%\\digiKam",
+    "%LOCALAPPDATA%\\Programs\\digiKam"
+   ]
+  }
+ },
+ {
+  "name": "GIMP",
+  "kind": [
+   "image"
+  ],
+  "edit": true,
+  "tags": [
+   "editor"
+  ],
+  "windows": {
+   "exe": [
+    "gimp-3.0.exe",
+    "gimp-2.10.exe",
+    "gimp.exe"
+   ],
+   "dirs": [
+    "%ProgramFiles%\\GIMP 3\\bin",
+    "%ProgramFiles(x86)%\\GIMP 3\\bin",
+    "%LOCALAPPDATA%\\Programs\\GIMP 3\\bin",
+    "%ProgramFiles%\\GIMP 2\\bin",
+    "%ProgramFiles(x86)%\\GIMP 2\\bin",
+    "%LOCALAPPDATA%\\Programs\\GIMP 2\\bin"
+   ]
+  }
+ },
+ {
+  "name": "Krita",
+  "kind": [
+   "image"
+  ],
+  "edit": true,
+  "tags": [
+   "editor"
+  ],
+  "windows": {
+   "exe": [
+    "krita.exe"
+   ],
+   "dirs": [
+    "%ProgramFiles%\\Krita (x64)\\bin",
+    "%ProgramFiles(x86)%\\Krita (x64)\\bin",
+    "%LOCALAPPDATA%\\Programs\\Krita (x64)\\bin",
+    "%ProgramFiles%\\Krita\\bin",
+    "%ProgramFiles(x86)%\\Krita\\bin",
+    "%LOCALAPPDATA%\\Programs\\Krita\\bin"
+   ]
+  }
+ },
+ {
+  "name": "VLC",
+  "kind": [
+   "video"
+  ],
+  "edit": false,
+  "windows": {
+   "exe": [
+    "vlc.exe"
+   ],
+   "dirs": [
+    "%ProgramFiles%\\VideoLAN\\VLC",
+    "%ProgramFiles(x86)%\\VideoLAN\\VLC",
+    "%LOCALAPPDATA%\\Programs\\VideoLAN\\VLC"
+   ],
+   "app_paths": "vlc.exe"
+  }
+ },
+ {
+  "name": "mpv",
+  "kind": [
+   "video"
+  ],
+  "edit": false,
+  "windows": {
+   "exe": [
+    "mpv.exe"
+   ],
+   "dirs": [
+    "%ProgramFiles%\\mpv",
+    "%ProgramFiles(x86)%\\mpv",
+    "%LOCALAPPDATA%\\Programs\\mpv"
+   ]
+  }
+ },
+ {
+  "name": "MPC-HC",
+  "kind": [
+   "video"
+  ],
+  "edit": false,
+  "windows": {
+   "exe": [
+    "mpc-hc64.exe",
+    "mpc-hc.exe"
+   ],
+   "dirs": [
+    "%ProgramFiles%\\MPC-HC",
+    "%ProgramFiles(x86)%\\MPC-HC",
+    "%LOCALAPPDATA%\\Programs\\MPC-HC",
+    "%ProgramFiles%\\K-Lite Codec Pack\\MPC-HC64",
+    "%ProgramFiles(x86)%\\K-Lite Codec Pack\\MPC-HC64",
+    "%LOCALAPPDATA%\\Programs\\K-Lite Codec Pack\\MPC-HC64"
+   ]
+  }
+ },
+ {
+  "name": "MPC-BE",
+  "kind": [
+   "video"
+  ],
+  "edit": false,
+  "windows": {
+   "exe": [
+    "mpc-be64.exe",
+    "mpc-be.exe"
+   ],
+   "dirs": [
+    "%ProgramFiles%\\MPC-BE x64",
+    "%ProgramFiles(x86)%\\MPC-BE x64",
+    "%LOCALAPPDATA%\\Programs\\MPC-BE x64",
+    "%ProgramFiles%\\MPC-BE",
+    "%ProgramFiles(x86)%\\MPC-BE",
+    "%LOCALAPPDATA%\\Programs\\MPC-BE"
+   ]
+  }
+ },
+ {
+  "name": "PotPlayer",
+  "kind": [
+   "video"
+  ],
+  "edit": false,
+  "windows": {
+   "exe": [
+    "PotPlayerMini64.exe",
+    "PotPlayerMini.exe"
+   ],
+   "dirs": [
+    "%ProgramFiles%\\DAUM\\PotPlayer",
+    "%ProgramFiles(x86)%\\DAUM\\PotPlayer",
+    "%LOCALAPPDATA%\\Programs\\DAUM\\PotPlayer"
+   ]
+  }
+ },
+ {
+  "name": "SMPlayer",
+  "kind": [
+   "video"
+  ],
+  "edit": false,
+  "windows": {
+   "exe": [
+    "smplayer.exe"
+   ],
+   "dirs": [
+    "%ProgramFiles%\\SMPlayer",
+    "%ProgramFiles(x86)%\\SMPlayer",
+    "%LOCALAPPDATA%\\Programs\\SMPlayer"
+   ]
+  }
+ },
+ {
+  "name": "Kodi",
+  "kind": [
+   "video"
+  ],
+  "edit": false,
+  "windows": {
+   "exe": [
+    "kodi.exe"
+   ],
+   "dirs": [
+    "%ProgramFiles%\\Kodi",
+    "%ProgramFiles(x86)%\\Kodi",
+    "%LOCALAPPDATA%\\Programs\\Kodi"
+   ]
+  }
+ },
+ {
+  "name": "KMPlayer",
+  "kind": [
+   "video"
+  ],
+  "edit": false,
+  "windows": {
+   "exe": [
+    "KMPlayer64X.exe",
+    "KMPlayer.exe"
+   ],
+   "dirs": [
+    "%ProgramFiles%\\KMPlayer 64X",
+    "%ProgramFiles(x86)%\\KMPlayer 64X",
+    "%LOCALAPPDATA%\\Programs\\KMPlayer 64X",
+    "%ProgramFiles%\\The KMPlayer",
+    "%ProgramFiles(x86)%\\The KMPlayer",
+    "%LOCALAPPDATA%\\Programs\\The KMPlayer"
+   ]
+  }
+ },
+ {
+  "name": "Notepad",
+  "kind": [
+   "text"
+  ],
+  "edit": true,
+  "windows": {
+   "exe": [
+    "notepad.exe"
+   ],
+   "dirs": [
+    "%SystemRoot%\\System32"
+   ]
+  }
+ },
+ {
+  "name": "Notepad++",
+  "kind": [
+   "text"
+  ],
+  "edit": true,
+  "windows": {
+   "exe": [
+    "notepad++.exe"
+   ],
+   "dirs": [
+    "%ProgramFiles%\\Notepad++",
+    "%ProgramFiles(x86)%\\Notepad++",
+    "%LOCALAPPDATA%\\Programs\\Notepad++"
+   ],
+   "app_paths": "notepad++.exe"
+  }
+ },
+ {
+  "name": "VS Code",
+  "kind": [
+   "text"
+  ],
+  "edit": true,
+  "windows": {
+   "exe": [
+    "Code.exe"
+   ],
+   "dirs": [
+    "%LOCALAPPDATA%\\Programs\\Microsoft VS Code",
+    "%ProgramFiles%\\Microsoft VS Code"
+   ]
+  }
+ },
+ {
+  "name": "VSCodium",
+  "kind": [
+   "text"
+  ],
+  "edit": true,
+  "windows": {
+   "exe": [
+    "VSCodium.exe"
+   ],
+   "dirs": [
+    "%ProgramFiles%\\VSCodium",
+    "%ProgramFiles(x86)%\\VSCodium",
+    "%LOCALAPPDATA%\\Programs\\VSCodium"
+   ]
+  }
+ },
+ {
+  "name": "Sublime Text",
+  "kind": [
+   "text"
+  ],
+  "edit": true,
+  "windows": {
+   "exe": [
+    "sublime_text.exe"
+   ],
+   "dirs": [
+    "%ProgramFiles%\\Sublime Text",
+    "%ProgramFiles(x86)%\\Sublime Text",
+    "%LOCALAPPDATA%\\Programs\\Sublime Text",
+    "%ProgramFiles%\\Sublime Text 3",
+    "%ProgramFiles(x86)%\\Sublime Text 3",
+    "%LOCALAPPDATA%\\Programs\\Sublime Text 3"
+   ]
+  }
+ },
+ {
+  "name": "Notepad3",
+  "kind": [
+   "text"
+  ],
+  "edit": true,
+  "windows": {
+   "exe": [
+    "Notepad3.exe"
+   ],
+   "dirs": [
+    "%ProgramFiles%\\Notepad3",
+    "%ProgramFiles(x86)%\\Notepad3",
+    "%LOCALAPPDATA%\\Programs\\Notepad3"
+   ]
+  }
+ },
+ {
+  "name": "Notepad2",
+  "kind": [
+   "text"
+  ],
+  "edit": true,
+  "windows": {
+   "exe": [
+    "Notepad2.exe"
+   ],
+   "dirs": [
+    "%ProgramFiles%\\Notepad2",
+    "%ProgramFiles(x86)%\\Notepad2",
+    "%LOCALAPPDATA%\\Programs\\Notepad2"
+   ]
+  }
+ },
+ {
+  "name": "Kate",
+  "kind": [
+   "text"
+  ],
+  "edit": true,
+  "windows": {
+   "exe": [
+    "kate.exe"
+   ],
+   "dirs": [
+    "%ProgramFiles%\\Kate\\bin",
+    "%ProgramFiles(x86)%\\Kate\\bin",
+    "%LOCALAPPDATA%\\Programs\\Kate\\bin"
+   ]
+  }
+ },
+ {
+  "name": "Geany",
+  "kind": [
+   "text"
+  ],
+  "edit": true,
+  "windows": {
+   "exe": [
+    "geany.exe"
+   ],
+   "dirs": [
+    "%ProgramFiles%\\Geany\\bin",
+    "%ProgramFiles(x86)%\\Geany\\bin",
+    "%LOCALAPPDATA%\\Programs\\Geany\\bin"
+   ]
+  }
+ },
+ {
+  "name": "Neovim",
+  "kind": [
+   "text"
+  ],
+  "edit": true,
+  "terminal": true,
+  "windows": {
+   "exe": [
+    "nvim.exe"
+   ],
+   "dirs": [
+    "%ProgramFiles%\\Neovim\\bin",
+    "%ProgramFiles(x86)%\\Neovim\\bin",
+    "%LOCALAPPDATA%\\Programs\\Neovim\\bin"
+   ]
+  }
+ },
+ {
+  "name": "Vim",
+  "kind": [
+   "text"
+  ],
+  "edit": true,
+  "terminal": true,
+  "windows": {
+   "exe": [
+    "vim.exe"
+   ],
+   "dirs": [
+    "%ProgramFiles%\\Vim\\vim91",
+    "%ProgramFiles(x86)%\\Vim\\vim91",
+    "%LOCALAPPDATA%\\Programs\\Vim\\vim91",
+    "%ProgramFiles%\\Vim\\vim90",
+    "%ProgramFiles(x86)%\\Vim\\vim90",
+    "%LOCALAPPDATA%\\Programs\\Vim\\vim90"
+   ]
+  }
+ }
+]

@@ -1,0 +1,13 @@
+[package]
+workspace = "../../source"
+name = "ext_network"
+version = "0.1.0"
+edition = "2021"
+description = "Sloppy Disk extension: network computers and shares"
+
+[lib]
+name = "network"
+crate-type = ["cdylib"]
+
+[dependencies]
+sc_api = { path = "../../source/crates/sc_api" }

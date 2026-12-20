@@ -1,0 +1,5 @@
+mtp_name = Telefonok (MTP)
+mtp_desc = MTP-n csatlakozó telefonok, fényképezőgépek és lejátszók a panelekben
+mtp_gone = Az eszköz már nincs csatlakoztatva
+mtp_not_found = Nem található az eszközön
+mtp_move = Ez az eszköz nem tud mappák között áthelyezni

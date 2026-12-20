@@ -1,0 +1,4 @@
+net_name = Netwerk
+net_desc = Bladert door verbonden stations, netwerklocaties, computers en hun shares.
+net_open = Netwerkomgeving
+net_root_label = Netwerk

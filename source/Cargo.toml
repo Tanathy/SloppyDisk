@@ -1,0 +1,59 @@
+[package]
+name = "sloppydisk"
+version = "0.89.0"
+authors = ["Tanathy"]
+edition = "2021"
+description = "Fast, energy-efficient two-panel file manager for Windows"
+
+[workspace]
+# Native extensions: each in ../extensions/<id>/ (sources + extension.ini), loaded at run time, built with the app.
+members = ["crates/sc_api", "crates/sc_vault", "crates/sc_net", "../extensions/hex", "../extensions/network", "../extensions/image_viewer", "../extensions/archive", "../extensions/remote", "../extensions/apitest", "../extensions/websocket", "../extensions/sockets", "../extensions/recovery", "../extensions/mtp", "../extensions/dupes", "../extensions/metadata", "../extensions/netscan"]
+
+[dependencies]
+# Interface for native extensions (shared with the libraries in extensions/).
+sc_api = { path = "crates/sc_api" }
+# The one encrypted vault of the extensions' secrets (DPAPI or a master password).
+sc_vault = { path = "crates/sc_vault" }
+# Loads native extensions (LoadLibrary / dlopen); small, no dependencies of its own.
+libloading = "0.8"
+# Own CPU-only UI toolkit (no GPU): redraws only what changed.
+guirust = { path = "../../GUIRUST" }
+# Pure-Rust decoders for icons and the image viewer extension.
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "bmp", "webp", "ico", "tga", "tiff"] }
+# Free/total disk space, cross-platform (tiny, no transitive deps beyond libc/winapi).
+fs2 = "0.4"
+# Regular expressions in masks ("<regex") and Multi-Rename; tiny, no dependencies.
+regex-lite = "0.1"
+# Content search (Alt+F7): SIMD substring search, ~5x the plain loop (measured); already in the build through GUIRUST.
+memchr = "2.8"
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
+# Deflate for the icon cache (archives are the `archive` extension's, extensions/archive).
+flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
+# SHA-256 of downloaded extension packages (already in the build through sc_net).
+sha2 = "0.10"
+
+# Dragging files out of the window (OLE DoDragDrop).
+[target.'cfg(windows)'.dependencies]
+drag = "2.2"
+raw-window-handle = "0.6"
+
+# Exe icon resource (build time only); image decodes src/icon.png.
+[build-dependencies]
+image = { version = "0.25", default-features = false, features = ["png"] }
+
+[target.'cfg(windows)'.build-dependencies]
+winresource = "0.1"
+
+# Tests and clippy only: no debug info and no incremental cache (it grew to GBs).
+[profile.dev]
+debug = 0
+incremental = false
+
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+# Unwind, not abort: a panic in a worker thread (a decoder hitting a crafted file,
+# a network parser) then ends only that thread instead of the whole app.
+panic = "unwind"
+strip = true

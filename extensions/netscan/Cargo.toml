@@ -1,0 +1,20 @@
+[package]
+workspace = "../../source"
+name = "ext_netscan"
+version = "0.1.0"
+edition = "2021"
+description = "Sloppy Disk extension: local network map, ping and lookup"
+
+[lib]
+name = "netscan"
+crate-type = ["cdylib"]
+
+[dependencies]
+sc_api = { path = "../../source/crates/sc_api" }
+guirust = { path = "../../../GUIRUST" }
+# HTTPS front pages of devices (self-signed certificates accepted: only their title is read).
+sc_net = { path = "../../source/crates/sc_net" }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12", "logging"] }
+
+[dev-dependencies]
+serde_json = "1"

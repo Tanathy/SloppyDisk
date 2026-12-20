@@ -1,0 +1,10 @@
+err_password = Wrong or missing password
+err_not_archive = Not a supported archive
+err_readonly_archive = This format holds a single file and cannot be changed
+err_single_file = This format can hold one file only (use tar.* for folders)
+archive_name = Archives
+archive_desc = zip, 7z, tar, gz, bz2, xz, zst as folders: browse, extract, pack, modify
+archive_default_format = Default pack format
+err_split_readonly = A split archive cannot be changed
+err_volume_fit = {0} does not fit the size limit: {1} compressed, limit {2}
+err_volume_many = Too many volumes: the volume size is too small

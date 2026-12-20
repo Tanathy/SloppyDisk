@@ -1,0 +1,10 @@
+err_password = Mot de passe incorrect ou manquant
+err_not_archive = Archive non prise en charge
+err_readonly_archive = Ce format contient un seul fichier et ne peut pas être modifié
+err_single_file = Ce format ne peut contenir qu’un fichier (utilise tar.* pour les dossiers)
+archive_name = Archives
+archive_desc = zip, 7z, tar, gz, bz2, xz, zst comme des dossiers : parcourir, extraire, compresser, modifier
+archive_default_format = Format de compression par défaut
+err_split_readonly = Une archive découpée ne peut pas être modifiée
+err_volume_fit = {0} ne tient pas dans la limite : {1} compressé, limite {2}
+err_volume_many = Trop de volumes : la taille de volume est trop petite

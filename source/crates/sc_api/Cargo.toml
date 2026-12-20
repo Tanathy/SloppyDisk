@@ -1,0 +1,8 @@
+[package]
+name = "sc_api"
+version = "0.10.0"
+edition = "2021"
+description = "Interface between Sloppy Disk and its native extensions (DLL)"
+
+[dependencies]
+guirust = { path = "../../../../GUIRUST" }

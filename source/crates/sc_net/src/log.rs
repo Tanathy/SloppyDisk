@@ -1,0 +1,258 @@
+//! Message log shared by a connection's threads and its view. Threads push; the view
+//! draws only the visible rows. A frame is asked for at most every 100 ms while
+//! messages flow, so a flood of messages does not mean a flood of frames.
+
+use guirust::geom::{pos, vec2};
+use guirust::text::Family;
+use guirust::ui::{ScrollArea, Sense, TextArea, Ui};
+use guirust::RepaintHandle;
+use std::collections::VecDeque;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+/// Kept at most; older entries go.
+const MAX: usize = 20_000;
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Dir {
+    /// Received.
+    In,
+    /// Sent.
+    Out,
+    Info,
+    Error,
+}
+
+#[derive(Clone)]
+pub struct Entry {
+    pub time: String,
+    pub dir: Dir,
+    /// Remote end, when there are several (a listener's clients).
+    pub peer: String,
+    pub text: String,
+    /// Shown in the size column.
+    pub len: usize,
+}
+
+#[derive(Default)]
+struct Inner {
+    v: VecDeque<Entry>,
+    /// Bumped on every change (views re-read only then).
+    gen: u64,
+    repaint: Option<RepaintHandle>,
+}
+
+#[derive(Clone, Default)]
+pub struct Log(Arc<Mutex<Inner>>);
+
+fn lock(l: &Log) -> std::sync::MutexGuard<'_, Inner> {
+    l.0.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+impl Log {
+    pub fn push(&self, dir: Dir, peer: &str, text: impl Into<String>) {
+        let text = text.into();
+        let len = text.len();
+        self.add(Entry { time: crate::now(), dir, peer: peer.to_string(), text, len });
+    }
+
+    /// Bytes as text when readable, else as a hex dump (or always hex).
+    pub fn bytes(&self, dir: Dir, peer: &str, b: &[u8], hex: bool) {
+        let text = if hex { crate::bytes::hex_dump(b) } else { crate::bytes::show(b) };
+        self.add(Entry { time: crate::now(), dir, peer: peer.to_string(), text, len: b.len() });
+    }
+
+    fn add(&self, e: Entry) {
+        let rp = {
+            let mut g = lock(self);
+            if g.v.len() >= MAX {
+                g.v.pop_front();
+            }
+            g.v.push_back(e);
+            g.gen += 1;
+            g.repaint.clone()
+        };
+        match rp {
+            Some(h) => h.request_after(Duration::from_millis(100)),
+            None => (sc_api::host().request_repaint)(),
+        }
+    }
+
+    pub fn clear(&self) {
+        let mut g = lock(self);
+        g.v.clear();
+        g.gen += 1;
+    }
+
+    pub fn len(&self) -> usize {
+        lock(self).v.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    /// Everything as text (Copy all).
+    pub fn text(&self) -> String {
+        lock(self).v.iter().map(|e| format!("{} {} {} {}\n", e.time, arrow(e.dir), e.peer, e.text)).collect()
+    }
+}
+
+fn arrow(d: Dir) -> &'static str {
+    match d {
+        Dir::In => "←",
+        Dir::Out => "→",
+        Dir::Info => "·",
+        Dir::Error => "!",
+    }
+}
+
+/// View state of one log (selection, filter, follow).
+pub struct LogView {
+    pub filter: String,
+    sel: Option<usize>,
+    detail: String,
+    follow: bool,
+    seen: u64,
+    rows: Vec<usize>,
+    /// Sideways scroll of the rows, and their widest content at the last frame:
+    /// long lines scroll with a bar, they are never cut.
+    hoff: f32,
+    content_w: f32,
+    hgrab: Option<f32>,
+}
+
+impl Default for LogView {
+    fn default() -> Self {
+        LogView { filter: String::new(), sel: None, detail: String::new(), follow: true, seen: u64::MAX, rows: Vec::new(), hoff: 0.0, content_w: 0.0, hgrab: None }
+    }
+}
+
+impl LogView {
+    /// The log in `height` points: filter row, list, and the selected entry in full.
+    pub fn ui(&mut self, ui: &mut Ui, log: &Log, salt: &str, height: f32) {
+        let p = sc_api::palette();
+        let l = sc_api::layout();
+        {
+            let mut g = lock(log);
+            if g.repaint.is_none() {
+                g.repaint = Some(ui.repaint_handle());
+            }
+        }
+        let tr = sc_api::tr;
+        ui.horizontal(|ui| {
+            let w = (ui.available_width() - 260.0).max(80.0);
+            guirust::ui::TextEdit::new(&mut self.filter).hint(tr("nt_filter")).width(w).show(ui);
+            ui.checkbox(&mut self.follow, tr("nt_follow"));
+            if ui.small_button(tr("nt_copy_all")).clicked {
+                let t = log.text();
+                ui.memory().clipboard_set(&t);
+            }
+            if ui.small_button(tr("nt_clear")).clicked {
+                log.clear();
+                self.sel = None;
+                self.detail.clear();
+            }
+        });
+        // Re-filter only when the log or the filter changed.
+        let g = lock(log);
+        let key = g.gen ^ (self.filter.len() as u64) << 48;
+        if key != self.seen {
+            self.seen = key;
+            let f = self.filter.to_lowercase();
+            self.rows = g.v.iter().enumerate().filter(|(_, e)| f.is_empty() || e.text.to_lowercase().contains(&f) || e.peer.to_lowercase().contains(&f)).map(|(i, _)| i).collect();
+        }
+        let rh = l.row_height;
+        let list_h = (height - rh * 1.5 - 120.0).max(rh * 4.0);
+        let n = self.rows.len();
+        let mut sa = ScrollArea::vertical().id(&format!("{salt}-log")).max_height(list_h);
+        if self.follow {
+            sa = sa.offset(f32::MAX / 4.0);
+        }
+        let mut clicked = None;
+        let hoff = self.hoff;
+        let mut widest = 0.0f32;
+        let mut view_w = 0.0f32;
+        let shift_wheel = ui.input().mods.shift;
+        sa.show_rows(ui, rh, n, |ui, range| {
+            for ri in range {
+                let Some(e) = self.rows.get(ri).and_then(|&i| g.v.get(i)) else { continue };
+                let w = ui.available_width();
+                let r = ui.allocate(vec2(w, rh));
+                let resp = ui.interact(r, ui.make_id((salt, "row", ri)), Sense::CLICK);
+                let selected = self.sel == Some(self.rows[ri]);
+                if selected {
+                    ui.painter().rect(r, 0.0, p.cursor_inactive);
+                } else if resp.hovered {
+                    ui.painter().rect(r, 0.0, p.hover);
+                }
+                if resp.clicked {
+                    clicked = Some(self.rows[ri]);
+                }
+                let c = match e.dir {
+                    Dir::In => p.accent,
+                    Dir::Out => p.text,
+                    Dir::Info => p.text_dim,
+                    Dir::Error => p.error,
+                };
+                let fs = l.font_size;
+                let ty = r.top() + (rh - ui.painter().line_height(fs, Family::Monospace)) * 0.5;
+                // Everything of the row scrolls sideways together.
+                let pt = ui.painter().with_clip(r);
+                let x0 = r.left() + 4.0 - hoff;
+                view_w = r.width();
+                pt.text(pos(x0, ty), &e.time, fs, Family::Monospace, p.text_dim);
+                let x = x0 + pt.text_width("00:00:00.000 ", fs, Family::Monospace);
+                pt.text(pos(x, ty), arrow(e.dir), fs, Family::Monospace, c);
+                let mut x = x + pt.text_width("← ", fs, Family::Monospace);
+                if !e.peer.is_empty() {
+                    pt.text(pos(x, ty), &e.peer, fs, Family::Monospace, p.text_dim);
+                    x += pt.text_width(&e.peer, fs, Family::Monospace) + 8.0;
+                }
+                let size = format!("{} B", e.len);
+                pt.text(pos(x, ty), &size, fs, Family::Monospace, p.text_dim);
+                x += pt.text_width(&size, fs, Family::Monospace) + 8.0;
+                let text = crate::bytes::one_line(&e.text);
+                pt.text(pos(x, ty), &text, fs, Family::Monospace, c);
+                widest = widest.max(x + hoff - r.left() + pt.text_width(&text, fs, Family::Monospace) + 8.0);
+            }
+        });
+        // Horizontal bar under the list, only when a row is wider than the list.
+        let bw = ui.style().scrollbar_width.max(6.0);
+        let max_off = (self.content_w - view_w).max(0.0);
+        if max_off > 0.0 {
+            let w = ui.available_width();
+            let track = ui.allocate(vec2(w, bw));
+            let thumb_w = (view_w / self.content_w * track.width()).max(20.0).min(track.width());
+            let resp = ui.interact(track, ui.make_id((salt, "log-hbar")), Sense::CLICK_AND_DRAG);
+            let pointer = ui.input().pointer;
+            if let (true, Some(pt)) = (resp.pressed, pointer) {
+                let tx = track.left() + self.hoff / max_off * (track.width() - thumb_w);
+                let g = *self.hgrab.get_or_insert(if pt.x >= tx && pt.x < tx + thumb_w { pt.x - tx } else { thumb_w * 0.5 });
+                self.hoff = ((pt.x - g - track.left()) / (track.width() - thumb_w).max(1.0)).clamp(0.0, 1.0) * max_off;
+                ui.request_repaint();
+            } else {
+                self.hgrab = None;
+            }
+            if shift_wheel && resp.hovered {
+                self.hoff -= ui.input().scroll.y;
+            }
+            let tx = track.left() + self.hoff.clamp(0.0, max_off) / max_off * (track.width() - thumb_w);
+            let c = if self.hgrab.is_some() { p.text_dim } else { p.hover };
+            ui.painter().rect(guirust::geom::Rect::from_min_size(pos(tx, track.top()), vec2(thumb_w, bw)), bw * 0.5, c);
+        }
+        self.hoff = self.hoff.clamp(0.0, max_off);
+        if (widest - self.content_w).abs() > 0.5 && widest > 0.0 {
+            self.content_w = widest;
+            ui.request_repaint();
+        }
+        if let Some(i) = clicked {
+            self.sel = Some(i);
+            self.follow = false;
+            self.detail = g.v.get(i).map(|e| e.text.clone()).unwrap_or_default();
+        }
+        drop(g);
+        ui.add_space(4.0);
+        TextArea::new(&mut self.detail).id(ui.make_id((salt, "detail"))).read_only(true).height(110.0).show(ui);
+    }
+}

@@ -1,0 +1,2571 @@
+use crate::archive::{self, ArcEntry};
+use crate::i18n::{tr, trf};
+use crate::icons::Icons;
+use std::time::{Duration, Instant};
+use crate::theme;
+use crate::util::{disk_space, fmt_attr, fmt_date, fmt_grouped, fmt_kb, fmt_size};
+use crate::gfx::{self, Chip};
+use guirust::geom::{pos, vec2, Pos, Rect};
+use guirust::ui::{ScrollArea, Sense, Ui};
+use std::fs;
+use std::path::{Component, Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::SystemTime;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum SortKey {
+    Name,
+    Ext,
+    Size,
+    Modified,
+    /// Ctrl+F7: the order the file system returned.
+    Unsorted,
+}
+
+/// How the list is shown: Ctrl+F1 brief, Ctrl+F2 full, Ctrl+Shift+F1 thumbnails.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum View {
+    Full,
+    Brief,
+    Thumbs,
+    /// Name, Ext and a column filled by an extension (index in `plugin::all()`).
+    Custom(usize),
+}
+
+/// Files whose own icon is shown (Windows; from the icon cache).
+const OWN_ICON: &[&str] = if cfg!(windows) { &["exe", "ico", "lnk", "cur", "scr"] } else { &[] };
+
+/// Extensions that get a picture in the thumbnail view.
+const PICTURES: &[&str] = &["jpg", "jpeg", "png", "gif", "bmp", "webp", "ico", "tga", "tif", "tiff"];
+const THUMB: u32 = 96;
+
+/// A picture's thumbnail (THUMB px), from the cache or decoded.
+fn thumbnail(path: &Path) -> Option<crate::iconcache::Pic> {
+    crate::iconcache::get_or(crate::iconcache::Kind::Thumb, path, || {
+        let i = image::ImageReader::open(path).ok()?.with_guessed_format().ok()?.decode().ok()?.thumbnail(THUMB, THUMB).to_rgba8();
+        Some(crate::iconcache::Pic { w: i.width() as usize, h: i.height() as usize, rgba: i.into_raw() })
+    })
+}
+
+/// Ctrl+F10 / F11 / F12: which files are listed (folders always are).
+#[derive(Clone, PartialEq)]
+pub enum Filter {
+    All,
+    Programs,
+    Mask(String),
+}
+
+/// Extensions Ctrl+F11 counts as programs.
+const PROGRAMS: &[&str] = &["exe", "com", "bat", "cmd", "ps1", "msi", "sh", "appimage", "run"];
+
+/// The list shows something other than one folder: a branch (Ctrl+B) or search results.
+enum ListSrc {
+    Branch(Vec<PathBuf>),
+    Feed(Vec<PathBuf>),
+}
+
+/// One item found by a branch walk: (path, is_dir, size, modified, attributes).
+type Found = (PathBuf, bool, u64, Option<SystemTime>, String);
+
+/// A running branch walk: its result slot and stop flag.
+type BranchJob = (Arc<Mutex<Option<Vec<Found>>>>, Arc<AtomicBool>);
+
+/// Mouse events of one row (or brief-view cell), handled after drawing.
+struct Ev {
+    i: usize,
+    clicked: bool,
+    double: bool,
+    drag: bool,
+    hovered: bool,
+}
+
+pub enum PanelAction {
+    Activate,
+    Open,
+    Navigate(PathBuf),
+    /// A drive chip: its root.
+    Drive(PathBuf),
+    /// Column widths dragged in the header (Ext, Size, Date, Attr); 0 = default.
+    ColWidths([f32; 4]),
+    /// A row (index) started being dragged.
+    DragStart(usize),
+    /// Context menu for a row: right button held (or right click in left-button mode).
+    ContextMenu(usize),
+    /// Context menu for a drive chip (right click): its root.
+    DriveMenu(PathBuf),
+    /// The metadata columns changed (header menu).
+    Fields(Vec<String>),
+    /// Fields a discovery found in a folder, most common first: learned for later.
+    Learned(Vec<String>),
+    /// "Save as view" in the header menu: the app asks for a name.
+    SaveView,
+    DeleteView(String),
+}
+
+enum ColPick {
+    Set(Vec<String>),
+    Discover,
+    Save,
+    Delete(String),
+}
+
+/// Values the extensions read from inside the files: lowercase name → field → value.
+type MetaMap = std::collections::HashMap<String, std::collections::HashMap<String, String>>;
+type MetaOut = Arc<Mutex<Option<(PathBuf, MetaMap)>>>;
+
+/// A discovery or the columns stop at this many files: a folder of 100 000 photos
+/// would keep a thread busy for minutes.
+const META_MAX: usize = 5000;
+
+pub struct Entry {
+    pub name: String,
+    lname: String,
+    pub ext: String,
+    /// Lowercase extension for icon lookup (no per-frame lowercasing).
+    lext: String,
+    pub path: PathBuf,
+    pub is_dir: bool,
+    pub is_parent: bool,
+    pub size: u64,
+    pub modified: Option<SystemTime>,
+    // Display strings are built once at load; rows only paint them.
+    disp: String,
+    size_str: String,
+    date_str: String,
+    attr: String,
+    /// An extension's column value (custom view).
+    custom: String,
+    pub marked: bool,
+}
+
+/// Custom column values from a thread: (folder, lowercase name → text).
+type CustomOut = Arc<Mutex<Option<(PathBuf, std::collections::HashMap<String, String>)>>>;
+
+/// Thumbnails decoded on threads, picked up by the next frame.
+type ThumbOut = Arc<Mutex<Vec<(PathBuf, Option<guirust::image::Image>)>>>;
+
+/// What a loading thread sends back.
+enum Loaded {
+    Dir(Result<(Vec<Entry>, String), String>),
+    Archive(ArcListing),
+}
+
+/// An archive's listing, with what the panel needs to show it.
+struct ArcListing {
+    file: PathBuf,
+    inner: String,
+    stamp: (u64, Option<SystemTime>),
+    password: Option<String>,
+    list: std::io::Result<Vec<ArcEntry>>,
+}
+
+struct Loading {
+    path: PathBuf,
+    focus: Option<String>,
+    rx: std::sync::mpsc::Receiver<Loaded>,
+    count: Arc<std::sync::atomic::AtomicUsize>,
+    stop: Arc<AtomicBool>,
+}
+
+pub struct Panel {
+    pub path: PathBuf,
+    pub entries: Vec<Entry>,
+    pub cursor: usize,
+    pub sort: SortKey,
+    pub asc: bool,
+    pub show_hidden: bool,
+    /// Ext, Size, Date, Attr widths; 0 = the style's default.
+    pub col_w: [f32; 4],
+    pub dirs_first: bool,
+    pub error: Option<String>,
+    /// Open tabs (folder paths); `tab` is the shown one and follows navigation.
+    tabs: Vec<PathBuf>,
+    tab: usize,
+    /// Where the tabs and then the new-tab button were drawn, for pointer tests.
+    #[cfg(test)]
+    pub tab_rects: Vec<Rect>,
+    crumbs: Vec<(String, PathBuf)>,
+    /// "[C:] 178.1 GB / 958.6 GB free", computed at load.
+    space: String,
+    scroll_to_cursor: bool,
+    scroll_y: f32,
+    /// A listing still being read on a thread.
+    loading: Option<Loading>,
+    keep_marks: std::collections::HashSet<String>,
+    /// First visible entry, kept per view so a folder can be shown where it was left.
+    top_idx: usize,
+    /// Set on load: the first visible entry of the new listing, applied before it is painted.
+    scroll_top: Option<usize>,
+    /// Where each visited folder was scrolled to (first visible entry).
+    scroll_mem: std::collections::HashMap<PathBuf, usize>,
+    view_h: f32,
+    search: String,
+    search_time: Option<Instant>,
+    /// Set while the panel shows the inside of an archive.
+    pub arc: Option<ArcView>,
+    /// The archive needs a password; the app asks and calls `set_password`.
+    pub need_password: bool,
+    /// Path to open once the password is known.
+    pending: Option<PathBuf>,
+    /// Last drawn geometry, for drag & drop hit tests.
+    full_rect: Rect,
+    list_rect: Rect,
+    /// During Shift+movement: the state every passed row gets (TC: the first row's new state).
+    shift_mark: Option<bool>,
+    /// During a right-button drag: the state painted onto the rows under the pointer.
+    right_mark: Option<bool>,
+    /// Selection saved before the last file operation (Num /).
+    saved: Vec<String>,
+    /// Folders whose size Space asked for, and results from the counting threads.
+    count_queue: Vec<PathBuf>,
+    counted: Arc<Mutex<Vec<(PathBuf, u64)>>>,
+    pub filter: Filter,
+    /// Ctrl+S quick filter: the typed text (Some = active, typing goes here).
+    pub quick: Option<String>,
+    last_quick: String,
+    /// Visited folders (Alt+Left/Right/Down); hist is the current one.
+    history: Vec<PathBuf>,
+    hist: usize,
+    replay: bool,
+    list_src: Option<ListSrc>,
+    branch_queue: Option<Vec<PathBuf>>,
+    branch_job: Option<BranchJob>,
+    pub view: View,
+    /// Ctrl+F8: a folder tree in place of the list.
+    pub tree: Option<crate::tree::Tree>,
+    thumbs: std::collections::HashMap<PathBuf, Option<Arc<guirust::image::Image>>>,
+    thumb_out: ThumbOut,
+    /// Where the tree column's rows are (tests aim at it).
+    tree_rect: Rect,
+    /// Own icons of exe/ico/lnk files (None = pending or none); filled by threads
+    /// through the icon cache. RefCell: rows paint through `&self`.
+    own: std::cell::RefCell<std::collections::HashMap<PathBuf, Option<Arc<guirust::image::Image>>>>,
+    own_out: ThumbOut,
+    /// Custom column values from an extension's thread: (folder, lowercase name → text).
+    custom_out: CustomOut,
+    /// Metadata columns after the standard ones (full view), saved views and the
+    /// fields learned from discoveries (both kept by the app).
+    pub fields: Vec<String>,
+    pub views: Vec<(String, Vec<String>)>,
+    pub learned: Vec<String>,
+    meta: MetaMap,
+    meta_out: MetaOut,
+    meta_busy: bool,
+    /// The last discovery in this folder: field, number of files with it.
+    found: Vec<(String, usize)>,
+    /// Width of each metadata column, measured with the rest.
+    meta_w: Vec<f32>,
+    thumb_cols: usize,
+    thumb_rows: usize,
+    brief_rows: usize,
+    brief_vis: usize,
+    brief_first: usize,
+    brief_w: Option<f32>,
+    /// Widest name, ext, size, date, attr (custom value) of this listing, measured once.
+    meas: Option<[f32; 5]>,
+    /// Horizontal scroll of the full view when its columns are wider than the panel.
+    hoff: f32,
+    hgrab: Option<f32>,
+    /// TC UseRightButton=0: left button marks, right click opens the menu.
+    pub left_mode: bool,
+    /// Space moves the cursor down after marking (TC); off: it stays.
+    pub space_moves: bool,
+    /// Bumped when another folder is shown: row ids include it, so a press that
+    /// began on the old list (the 2nd click of a double click) cannot click the new one.
+    list_gen: u32,
+    /// Left-button rubber band: the row the drag started on.
+    band: Option<usize>,
+    /// Right button pressed on a row and still held: (row, since).
+    right_hold: Option<(usize, Instant)>,
+    right_menu: bool,
+    /// A column border being dragged: which one, and the widths when it was grabbed.
+    col_drag: Option<(usize, [f32; 4])>,
+}
+
+pub struct ArcView {
+    pub file: PathBuf,
+    /// Folder inside the archive ('/' separated, "" = root).
+    pub inner: String,
+    list: Arc<Vec<ArcEntry>>,
+    stamp: (u64, Option<SystemTime>),
+    pub password: Option<String>,
+}
+
+/// Per-load display settings, read once instead of per entry.
+struct Fmt {
+    brackets: bool,
+    bytes: bool,
+    date: String,
+    dir: &'static str,
+}
+
+impl Fmt {
+    fn new() -> Self {
+        let lay = theme::l();
+        Fmt { brackets: lay.dir_brackets, bytes: lay.size_bytes, date: theme::date_format(), dir: tr("dir") }
+    }
+    fn bracket(&self, n: &str) -> String {
+        if self.brackets { format!("[{n}]") } else { n.to_string() }
+    }
+}
+
+/// One folder read on a thread: entries (sorted) and the free-space label.
+fn read_listing(rd: fs::ReadDir, path: &Path, show_hidden: bool, key: (SortKey, bool, bool), count: &std::sync::atomic::AtomicUsize, stop: &AtomicBool) -> (Vec<Entry>, String) {
+    let fm = Fmt::new();
+    let mut v = Vec::with_capacity(64);
+    if let Some(parent) = path.parent().map(Path::to_path_buf).or_else(|| crate::plugin::parent(path)) {
+        v.push(parent_entry(&parent, &fm));
+    }
+    for de in rd.flatten() {
+        if stop.load(Ordering::Relaxed) {
+            break;
+        }
+        count.fetch_add(1, Ordering::Relaxed);
+        let name = de.file_name().to_string_lossy().into_owned();
+        let p = de.path();
+        let md = de.metadata().ok();
+        // Hidden flag and attributes come from the link itself (Windows hidden junctions).
+        let link_hidden = md.as_ref().is_some_and(os_hidden);
+        let attr = md.as_ref().map(|m| fmt_attr(m, &name)).unwrap_or_default();
+        // Symlinks are shown as what they point to.
+        let md = match md {
+            Some(m) if m.file_type().is_symlink() => fs::metadata(&p).ok().or(Some(m)),
+            m => m,
+        };
+        let hidden = name.starts_with('.') || link_hidden;
+        if hidden && !show_hidden {
+            continue;
+        }
+        let is_dir = md.as_ref().is_some_and(|m| m.is_dir());
+        let size = if is_dir { 0 } else { md.as_ref().map_or(0, |m| m.len()) };
+        let modified = md.as_ref().and_then(|m| m.modified().ok());
+        v.push(make_entry(name, p, is_dir, size, modified, attr, &fm));
+    }
+    let space = match disk_space(path) {
+        Some((free, total)) => {
+            let root = path.components().next().map(|c| c.as_os_str().to_string_lossy().into_owned()).unwrap_or_default();
+            let root = root.trim_end_matches('\\').to_string();
+            let root = if root.is_empty() { "/".to_string() } else { root };
+            trf("space", &[&root, &fmt_size(free), &fmt_size(total)])
+        }
+        None => String::new(),
+    };
+    sort_slice(&mut v, key);
+    (v, space)
+}
+
+/// Least width of the name column in the full view.
+const NAME_MIN: f32 = 120.0;
+
+fn sort_slice(entries: &mut [Entry], (key, asc, dirs_first): (SortKey, bool, bool)) {
+    let start = usize::from(entries.first().is_some_and(|e| e.is_parent));
+    entries[start..].sort_by(|a, b| {
+        let dirs = if dirs_first { b.is_dir.cmp(&a.is_dir) } else { std::cmp::Ordering::Equal };
+        dirs.then_with(|| {
+            let o = match key {
+                SortKey::Name => a.lname.cmp(&b.lname),
+                SortKey::Ext => a.lext.cmp(&b.lext).then(a.lname.cmp(&b.lname)),
+                SortKey::Size => a.size.cmp(&b.size).then(a.lname.cmp(&b.lname)),
+                SortKey::Modified => a.modified.cmp(&b.modified).then(a.lname.cmp(&b.lname)),
+                // Stable sort: the read order stays.
+                SortKey::Unsorted => std::cmp::Ordering::Equal,
+            };
+            if asc { o } else { o.reverse() }
+        })
+    });
+}
+
+fn parent_entry(parent: &Path, fm: &Fmt) -> Entry {
+    Entry {
+        name: "..".into(),
+        lname: "..".into(),
+        ext: String::new(),
+        lext: String::new(),
+        path: parent.to_path_buf(),
+        is_dir: true,
+        is_parent: true,
+        size: 0,
+        modified: None,
+        disp: fm.bracket(".."),
+        size_str: fm.dir.into(),
+        date_str: String::new(),
+        attr: String::new(),
+        custom: String::new(),
+        marked: false,
+    }
+}
+
+fn make_entry(name: String, path: PathBuf, is_dir: bool, size: u64, modified: Option<SystemTime>, attr: String, fm: &Fmt) -> Entry {
+    let ext = if is_dir {
+        String::new()
+    } else {
+        match name.rfind('.') {
+            Some(i) if i > 0 => name[i + 1..].to_string(),
+            _ => String::new(),
+        }
+    };
+    // Name column shows the stem; the extension has its own column.
+    let disp = if is_dir {
+        fm.bracket(&name)
+    } else if ext.is_empty() {
+        name.clone()
+    } else {
+        name[..name.len() - ext.len() - 1].to_string()
+    };
+    let size_str = if is_dir {
+        fm.dir.into()
+    } else if fm.bytes {
+        fmt_grouped(size)
+    } else {
+        fmt_size(size)
+    };
+    Entry {
+        lname: name.to_lowercase(),
+        lext: ext.to_lowercase(),
+        ext,
+        path,
+        is_dir,
+        is_parent: false,
+        size,
+        modified,
+        disp,
+        size_str,
+        date_str: fmt_date(modified, &fm.date),
+        attr,
+        custom: String::new(),
+        marked: false,
+        name,
+    }
+}
+
+#[cfg(windows)]
+fn os_hidden(md: &fs::Metadata) -> bool {
+    use std::os::windows::fs::MetadataExt;
+    md.file_attributes() & 0x2 != 0
+}
+#[cfg(not(windows))]
+fn os_hidden(_: &fs::Metadata) -> bool {
+    false
+}
+
+fn tab_label(p: &Path) -> String {
+    p.file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_else(|| p.to_string_lossy().into_owned())
+}
+
+impl Panel {
+    pub fn new(path: PathBuf, s: &crate::settings::Settings) -> Self {
+        let mut p = Panel {
+            path: PathBuf::new(),
+            entries: Vec::new(),
+            cursor: 0,
+            sort: SortKey::Name,
+            asc: true,
+            show_hidden: s.show_hidden,
+            col_w: s.col_w,
+            dirs_first: s.dirs_first,
+            error: None,
+            tabs: vec![PathBuf::new()],
+            tab: 0,
+            #[cfg(test)]
+            tab_rects: Vec::new(),
+            crumbs: Vec::new(),
+            space: String::new(),
+            scroll_to_cursor: false,
+            scroll_y: 0.0,
+            loading: None,
+            keep_marks: Default::default(),
+            top_idx: 0,
+            scroll_top: None,
+            scroll_mem: Default::default(),
+            view_h: 0.0,
+            search: String::new(),
+            search_time: None,
+            arc: None,
+            need_password: false,
+            pending: None,
+            full_rect: Rect::NOTHING,
+            list_rect: Rect::NOTHING,
+            shift_mark: None,
+            right_mark: None,
+            saved: Vec::new(),
+            count_queue: Vec::new(),
+            counted: Arc::new(Mutex::new(Vec::new())),
+            filter: Filter::All,
+            quick: None,
+            last_quick: String::new(),
+            history: Vec::new(),
+            hist: 0,
+            replay: false,
+            list_src: None,
+            branch_queue: None,
+            branch_job: None,
+            view: View::Full,
+            tree: None,
+            thumbs: Default::default(),
+            tree_rect: Rect::NOTHING,
+            thumb_out: Default::default(),
+            own: Default::default(),
+            own_out: Default::default(),
+            custom_out: Default::default(),
+            fields: Vec::new(),
+            views: Vec::new(),
+            learned: Vec::new(),
+            meta: Default::default(),
+            meta_out: Default::default(),
+            meta_busy: false,
+            found: Vec::new(),
+            meta_w: Vec::new(),
+            thumb_cols: 1,
+            thumb_rows: 1,
+            brief_rows: 1,
+            brief_vis: 1,
+            brief_first: 0,
+            brief_w: None,
+            meas: None,
+            hoff: 0.0,
+            hgrab: None,
+            left_mode: s.left_button,
+            space_moves: s.space_moves,
+            list_gen: 0,
+            band: None,
+            right_hold: None,
+            right_menu: false,
+            col_drag: None,
+        };
+        if p.load(&path, None).is_err() {
+            let _ = p.load(&crate::util::home(), None);
+        }
+        p
+    }
+
+    /// Reads a directory (or a folder inside an archive); on failure the panel keeps
+    /// its old content and `error` is set.
+    pub fn load(&mut self, path: &Path, focus: Option<&str>) -> Result<(), ()> {
+        // A share mapped to a letter is shown under the letter, as in Explorer and TC.
+        let mut mapped = crate::util::to_drive_path(path);
+        // "c:\" from a launcher's working folder: shown as "C:\" like everywhere else.
+        #[cfg(windows)]
+        {
+            let s = mapped.to_string_lossy();
+            if s.as_bytes().get(1) == Some(&b':') && s.as_bytes()[0].is_ascii_lowercase() {
+                mapped = PathBuf::from(format!("{}{}", s[..1].to_ascii_uppercase(), &s[1..]));
+            }
+        }
+        let path = mapped.as_path();
+        self.stop_branch();
+        self.stop_load();
+        // Opened and listed on a thread: a dead or sleeping drive never freezes the UI.
+        // A folder that is read quickly is shown at once and whole; a huge or slow one
+        // shows a counter and appears when it is complete and sorted.
+        let (tx, rx) = std::sync::mpsc::channel();
+        let count = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let stop = Arc::new(AtomicBool::new(false));
+        let (dir, hidden, key) = (path.to_path_buf(), self.show_hidden, (self.sort, self.asc, self.dirs_first));
+        let (c2, s2) = (count.clone(), stop.clone());
+        std::thread::spawn(move || {
+            let r = fs::read_dir(&dir).map(|rd| read_listing(rd, &dir, hidden, key, &c2, &s2)).map_err(|e| e.to_string());
+            if let Some(c) = crate::drives::letter(&dir) {
+                crate::drives::report(c, r.is_ok());
+            }
+            if !s2.load(Ordering::Relaxed) {
+                let _ = tx.send(Loaded::Dir(r));
+                crate::plugin::request_repaint();
+            }
+        });
+        match rx.recv_timeout(Duration::from_millis(150)) {
+            Ok(Loaded::Dir(Ok((v, space)))) => {
+                self.arc = None;
+                self.finish_load(path, v, focus, space);
+            }
+            Ok(Loaded::Archive(_)) => unreachable!(),
+            Ok(Loaded::Dir(Err(e))) => return self.not_a_dir(path, e, focus),
+            Err(_) => {
+                self.loading = Some(Loading { path: path.to_path_buf(), focus: focus.map(str::to_string), rx, count, stop });
+            }
+        }
+        Ok(())
+    }
+
+    /// The OS could not list `path`: an archive, or a folder only an extension lists
+    /// (network, remote:...); else the OS error.
+    fn not_a_dir(&mut self, path: &Path, e: String, focus: Option<&str>) -> Result<(), ()> {
+        if let Some((file, inner)) = archive::split(path) {
+            return self.load_archive(path, file, inner, focus);
+        }
+        if let Some(r) = crate::plugin::list(path) {
+            return self.load_virtual(path, r, focus);
+        }
+        self.error = Some(format!("{}: {e}", path.display()));
+        Err(())
+    }
+
+    fn stop_load(&mut self) {
+        if let Some(l) = self.loading.take() {
+            l.stop.store(true, Ordering::Relaxed);
+        }
+    }
+
+    /// Picks up a listing that took longer than the quick wait; repaints while counting.
+    fn poll_load(&mut self, rp: &guirust::RepaintHandle) {
+        let Some(l) = &self.loading else { return };
+        match l.rx.try_recv() {
+            Ok(r) => {
+                let l = self.loading.take().unwrap();
+                match r {
+                    Loaded::Dir(Ok((v, space))) => {
+                        self.arc = None;
+                        self.finish_load(&l.path, v, l.focus.as_deref(), space);
+                    }
+                    Loaded::Dir(Err(e)) => {
+                        let _ = self.not_a_dir(&l.path, e, l.focus.as_deref());
+                    }
+                    Loaded::Archive(a) => {
+                        let _ = self.show_archive(&l.path, a, l.focus.as_deref());
+                    }
+                }
+            }
+            Err(std::sync::mpsc::TryRecvError::Empty) => rp.request_after(Duration::from_millis(150)),
+            Err(_) => self.loading = None,
+        }
+    }
+
+    /// "Reading: N" while a slow listing is on its way (Esc or another folder cancels).
+    pub fn loading_text(&self) -> Option<String> {
+        let l = self.loading.as_ref()?;
+        Some(trf("reading_dir", &[&l.path.display().to_string(), &fmt_grouped(l.count.load(Ordering::Relaxed) as u64)]))
+    }
+
+    pub fn cancel_load(&mut self) -> bool {
+        let busy = self.loading.is_some();
+        self.stop_load();
+        busy
+    }
+
+    /// A folder listed by an extension: folders/items with a note in the size column.
+    fn load_virtual(&mut self, path: &Path, r: std::io::Result<Vec<crate::plugin::VEntry>>, focus: Option<&str>) -> Result<(), ()> {
+        let list = match r {
+            Ok(l) => l,
+            Err(e) => {
+                self.error = Some(format!("{}: {e}", path.display()));
+                return Err(());
+            }
+        };
+        let fm = Fmt::new();
+        let mut v = Vec::with_capacity(list.len() + 1);
+        if let Some(parent) = crate::plugin::parent(path) {
+            v.push(parent_entry(&parent, &fm));
+        }
+        for e in list {
+            let mut en = make_entry(e.name, e.path, e.is_dir, e.size, e.modified, String::new(), &fm);
+            if !e.note.is_empty() {
+                en.size_str = e.note;
+            }
+            v.push(en);
+        }
+        self.arc = None;
+        self.finish_load(path, v, focus, String::new());
+        Ok(())
+    }
+
+    /// Lists one folder of an archive. The archive listing is cached and reused
+    /// while the file's size and mtime stay the same.
+    fn load_archive(&mut self, path: &Path, file: PathBuf, inner: String, focus: Option<&str>) -> Result<(), ()> {
+        let md = fs::metadata(&file).ok();
+        let stamp = (md.as_ref().map_or(0, |m| m.len()), md.as_ref().and_then(|m| m.modified().ok()));
+        let cached = self.arc.as_ref().filter(|a| a.file == file && a.stamp == stamp).map(|a| (a.list.clone(), a.password.clone()));
+        let password = cached.as_ref().and_then(|c| c.1.clone()).or_else(|| self.arc.as_ref().filter(|a| a.file == file).and_then(|a| a.password.clone()));
+        if let Some((l, _)) = cached {
+            return self.show_listed(path, file, inner, l, stamp, password, focus);
+        }
+        // Listing may decode the whole stream (tar.gz, solid 7z): on a thread, like folders.
+        let (tx, rx) = std::sync::mpsc::channel();
+        let stop = Arc::new(AtomicBool::new(false));
+        let s2 = stop.clone();
+        let mut job = ArcListing { file, inner, stamp, password, list: Ok(Vec::new()) };
+        std::thread::spawn(move || {
+            job.list = archive::list(&job.file, job.password.as_deref());
+            if !s2.load(Ordering::Relaxed) {
+                let _ = tx.send(Loaded::Archive(job));
+                crate::plugin::request_repaint();
+            }
+        });
+        match rx.recv_timeout(Duration::from_millis(150)) {
+            Ok(Loaded::Archive(a)) => self.show_archive(path, a, focus),
+            Ok(Loaded::Dir(_)) => unreachable!(),
+            Err(_) => {
+                let count = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+                self.loading = Some(Loading { path: path.to_path_buf(), focus: focus.map(str::to_string), rx, count, stop });
+                Ok(())
+            }
+        }
+    }
+
+    fn show_archive(&mut self, path: &Path, a: ArcListing, focus: Option<&str>) -> Result<(), ()> {
+        match a.list {
+            Ok(l) => self.show_listed(path, a.file, a.inner, Arc::new(l), a.stamp, a.password, focus),
+            Err(e) => {
+                // 7z with encrypted names: the listing itself needs the password.
+                self.need_password = archive::is_password_error(&e);
+                self.pending = self.need_password.then(|| path.to_path_buf());
+                self.error = Some(format!("{}: {e}", a.file.display()));
+                Err(())
+            }
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn show_listed(&mut self, path: &Path, file: PathBuf, inner: String, list: Arc<Vec<ArcEntry>>, stamp: (u64, Option<SystemTime>), password: Option<String>, focus: Option<&str>) -> Result<(), ()> {
+        let fm = Fmt::new();
+        let mut v = Vec::with_capacity(64);
+        if let Some(parent) = path.parent() {
+            v.push(parent_entry(parent, &fm));
+        }
+        for e in list.iter() {
+            let (dir, name) = match e.name.rfind('/') {
+                Some(i) => (&e.name[..i], &e.name[i + 1..]),
+                None => ("", e.name.as_str()),
+            };
+            if dir != inner || (!self.show_hidden && name.starts_with('.')) {
+                continue;
+            }
+            let p = file.join(e.name.replace('/', std::path::MAIN_SEPARATOR_STR));
+            let attr = if e.encrypted { "+".to_string() } else { String::new() };
+            v.push(make_entry(name.to_string(), p, e.is_dir, e.size, e.modified, attr, &fm));
+        }
+        if password.is_none() && list.iter().any(|e| e.encrypted) && self.arc.as_ref().is_none_or(|a| a.file != file) {
+            self.need_password = true;
+            self.pending = None;
+        }
+        let name = file.file_name().map(|n| n.to_string_lossy().to_lowercase()).unwrap_or_default();
+        let suffix = name.get(archive::stem(&file).len()..).unwrap_or("").trim_start_matches('.').to_string();
+        let space = format!("[{suffix}] {}", fmt_size(stamp.0));
+        self.arc = Some(ArcView { file, inner, list, stamp, password });
+        self.finish_load(path, v, focus, space);
+        Ok(())
+    }
+
+    /// Reads the files' metadata on a thread through every extension that knows the format.
+    fn start_meta(&mut self) {
+        if self.arc.is_some() || !self.path.is_dir() {
+            return;
+        }
+        let files: Vec<(String, PathBuf)> = self.entries.iter().filter(|e| !e.is_dir).take(META_MAX).map(|e| (e.lname.clone(), e.path.clone())).collect();
+        let (out, dir) = (self.meta_out.clone(), self.path.clone());
+        self.meta_busy = true;
+        std::thread::spawn(move || {
+            let mut map = MetaMap::new();
+            for (name, path) in files {
+                let mut vals = std::collections::HashMap::new();
+                for p in crate::plugin::enabled() {
+                    for (k, v) in p.metadata(&path) {
+                        // One line a cell; '|' separates fields in the settings.
+                        let v = v.split_whitespace().collect::<Vec<_>>().join(" ");
+                        if !v.is_empty() {
+                            vals.entry(k.replace('|', "/")).or_insert(v);
+                        }
+                    }
+                }
+                if !vals.is_empty() {
+                    map.insert(name, vals);
+                }
+            }
+            *out.lock().unwrap_or_else(|e| e.into_inner()) = Some((dir, map));
+            crate::plugin::request_repaint();
+        });
+    }
+
+    /// Metadata that arrived for this folder; the fields found are learned.
+    fn poll_meta(&mut self, out: &mut Vec<PanelAction>) {
+        let Some((dir, map)) = self.meta_out.lock().unwrap_or_else(|e| e.into_inner()).take() else { return };
+        if dir != self.path {
+            return;
+        }
+        self.meta_busy = false;
+        let mut n: std::collections::HashMap<&str, usize> = Default::default();
+        for f in map.values().flat_map(|v| v.keys()) {
+            *n.entry(f).or_default() += 1;
+        }
+        let mut found: Vec<(String, usize)> = n.into_iter().map(|(k, v)| (k.to_string(), v)).collect();
+        found.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+        if !found.is_empty() {
+            out.push(PanelAction::Learned(found.iter().map(|f| f.0.clone()).collect()));
+        }
+        self.found = found;
+        self.meta = map;
+        self.meas = None;
+    }
+
+    pub fn set_fields(&mut self, f: Vec<String>) {
+        self.fields = f;
+        self.meas = None;
+        if !self.fields.is_empty() {
+            self.set_view(View::Full);
+            if self.meta.is_empty() && !self.meta_busy {
+                self.start_meta();
+            }
+        }
+    }
+
+    /// Width the metadata columns take (full view only).
+    fn meta_total(&self) -> f32 {
+        if matches!(self.view, View::Full) {
+            self.meta_w.iter().sum()
+        } else {
+            0.0
+        }
+    }
+
+    fn meta_val(&self, e: &Entry, f: &str) -> &str {
+        self.meta.get(&e.lname).and_then(|m| m.get(f)).map_or("", String::as_str)
+    }
+
+    fn finish_load(&mut self, path: &Path, mut v: Vec<Entry>, focus: Option<&str>, space: String) {
+        self.filter_entries(&mut v);
+        if let View::Custom(pi) = self.view {
+            // The extension's command may be slow: values arrive on a thread.
+            if let Some(job) = crate::plugin::all().get(pi).and_then(|p| p.column_job(path)) {
+                let (out, dir) = (self.custom_out.clone(), path.to_path_buf());
+                std::thread::spawn(move || {
+                    let map = job();
+                    *out.lock().unwrap_or_else(|e| e.into_inner()) = Some((dir, map));
+                    crate::plugin::request_repaint();
+                });
+            }
+        }
+        let moved = self.path != path;
+        if moved {
+            self.list_gen = self.list_gen.wrapping_add(1);
+            if self.scroll_mem.len() > 500 {
+                self.scroll_mem.clear();
+            }
+            self.scroll_mem.insert(self.path.clone(), self.top_idx);
+            self.thumbs.clear();
+            self.own.borrow_mut().clear();
+        }
+        self.path = path.to_path_buf();
+        self.tabs[self.tab] = self.path.clone();
+        self.list_src = None;
+        self.brief_w = None;
+        self.meas = None;
+        if !self.replay && self.history.get(self.hist) != Some(&self.path) {
+            self.history.truncate(self.hist + 1);
+            self.history.push(self.path.clone());
+            if self.history.len() > 50 {
+                self.history.remove(0);
+            }
+            self.hist = self.history.len() - 1;
+        }
+        self.entries = v;
+        self.meta.clear();
+        self.found.clear();
+        if !self.fields.is_empty() {
+            self.start_meta();
+        }
+        if !self.keep_marks.is_empty() {
+            let keep = std::mem::take(&mut self.keep_marks);
+            for e in self.entries.iter_mut() {
+                e.marked = keep.contains(&e.name);
+            }
+        }
+        self.error = None;
+        self.sort_entries();
+        self.build_crumbs();
+        self.space = space;
+        self.cursor = focus.and_then(|f| self.entries.iter().position(|e| e.name == f)).unwrap_or(0);
+        // Decide the scroll position now, so the first painted frame is already final:
+        // a new folder starts at the top, a revisited one where it was left, otherwise
+        // the focused entry is centred. A reread of the same folder keeps its place.
+        if moved {
+            let rows = self.page_rows().max(1) as usize;
+            let top = match (focus, self.scroll_mem.get(&self.path)) {
+                (None, _) => 0,
+                (Some(_), Some(&t)) if self.cursor >= t && self.cursor < t + rows => t,
+                _ => self.cursor.saturating_sub(rows / 2),
+            };
+            self.scroll_top = Some(top);
+            self.top_idx = top;
+        }
+        self.scroll_to_cursor = true;
+    }
+
+    /// Password given in the prompt: remembered for this archive, listing retried.
+    pub fn set_password(&mut self, pw: String) {
+        self.need_password = false;
+        let path = self.pending.take().unwrap_or_else(|| self.path.clone());
+        if let Some((file, inner)) = archive::split(&path) {
+            let list = Arc::new(Vec::new());
+            // Force a re-read with the password (stamp None never matches).
+            self.arc = Some(ArcView { file, inner, list, stamp: (u64::MAX, None), password: Some(pw) });
+        }
+        let _ = self.load(&path, None);
+    }
+
+    pub fn refresh(&mut self) {
+        match &self.list_src {
+            Some(ListSrc::Branch(roots)) => {
+                self.branch_queue = Some(roots.clone());
+                return;
+            }
+            Some(ListSrc::Feed(paths)) => {
+                let paths: Vec<PathBuf> = paths.iter().filter(|p| p.exists()).cloned().collect();
+                self.feed(paths);
+                return;
+            }
+            None => {}
+        }
+        let focus = self.current().map(|e| e.name.clone());
+        let path = self.path.clone();
+        // Reread keeps the selection (TC); applied when the listing arrives.
+        self.keep_marks = self.entries.iter().filter(|e| e.marked).map(|e| e.name.clone()).collect();
+        if self.load(&path, focus.as_deref()).is_err() {
+            self.keep_marks.clear();
+            // Directory vanished: walk up to the nearest existing ancestor. A virtual
+            // folder (remote:...) has none: its own error stays, not a parent's.
+            let own = self.error.clone();
+            let mut p = path.as_path();
+            let mut found = false;
+            while let Some(parent) = p.parent().filter(|x| !x.as_os_str().is_empty()) {
+                if self.load(parent, None).is_ok() {
+                    found = true;
+                    break;
+                }
+                p = parent;
+            }
+            if !found {
+                self.error = own;
+            }
+        }
+    }
+
+    pub fn new_tab(&mut self) {
+        self.tabs.insert(self.tab + 1, self.path.clone());
+        self.tab += 1;
+    }
+
+    pub fn tab_index(&self) -> usize {
+        self.tab
+    }
+
+    pub fn close_tab(&mut self, i: usize) {
+        if self.tabs.len() < 2 {
+            return;
+        }
+        self.tabs.remove(i);
+        if self.tab >= i && self.tab > 0 {
+            self.tab -= 1;
+        }
+        let p = self.tabs[self.tab].clone();
+        let _ = self.load(&p, None);
+    }
+
+    pub fn select_tab(&mut self, i: usize) {
+        if i != self.tab {
+            self.tab = i;
+            let p = self.tabs[i].clone();
+            let _ = self.load(&p, None);
+        }
+    }
+
+    fn build_crumbs(&mut self) {
+        self.crumbs.clear();
+        let mut acc = PathBuf::new();
+        for c in self.path.components() {
+            acc.push(c.as_os_str());
+            match c {
+                // "C:" + "\" collapse into one crumb.
+                Component::RootDir if !self.crumbs.is_empty() => {
+                    self.crumbs.last_mut().unwrap().1 = acc.clone();
+                }
+                Component::RootDir => self.crumbs.push(("/".into(), acc.clone())),
+                _ => self.crumbs.push((c.as_os_str().to_string_lossy().into_owned(), acc.clone())),
+            }
+        }
+    }
+
+    pub fn sort_entries(&mut self) {
+        sort_slice(&mut self.entries, (self.sort, self.asc, self.dirs_first));
+    }
+
+    pub fn set_sort(&mut self, key: SortKey) {
+        if key == SortKey::Unsorted {
+            // The read order is gone after a sort: read again.
+            self.sort = key;
+            self.asc = true;
+            self.refresh();
+            return;
+        }
+        if self.sort == key {
+            self.asc = !self.asc;
+        } else {
+            self.sort = key;
+            self.asc = true;
+        }
+        let focus = self.current().map(|e| e.path.clone());
+        self.sort_entries();
+        if let Some(f) = focus {
+            self.cursor = self.entries.iter().position(|e| e.path == f).unwrap_or(0);
+        }
+        self.scroll_to_cursor = true;
+    }
+
+    pub fn current(&self) -> Option<&Entry> {
+        self.entries.get(self.cursor)
+    }
+
+    pub fn move_cursor(&mut self, delta: isize, mark: bool) {
+        if self.entries.is_empty() {
+            return;
+        }
+        if mark {
+            self.toggle_mark();
+        }
+        let max = self.entries.len() as isize - 1;
+        self.cursor = (self.cursor as isize + delta).clamp(0, max) as usize;
+        self.scroll_to_cursor = true;
+    }
+
+    pub fn page_rows(&self) -> isize {
+        match self.view {
+            View::Brief => return (self.brief_rows * self.brief_vis).saturating_sub(1).max(1) as isize,
+            View::Thumbs => return (self.thumb_cols * self.thumb_rows.saturating_sub(1)).max(1) as isize,
+            _ => {}
+        }
+        ((self.view_h / theme::l().row_height) as isize - 1).max(1)
+    }
+
+    pub fn toggle_mark(&mut self) {
+        if let Some(e) = self.entries.get_mut(self.cursor) {
+            if !e.is_parent {
+                e.marked = !e.marked;
+            }
+        }
+    }
+
+    /// Shift+movement as in TC: the rows passed (and with `include_target` the target too)
+    /// all get the state the first one toggles to.
+    pub fn shift_move(&mut self, delta: isize, include_target: bool) {
+        if self.entries.is_empty() {
+            return;
+        }
+        let cur = self.cursor;
+        let state = match self.shift_mark {
+            Some(s) => s,
+            None => !self.entries[cur].marked,
+        };
+        self.shift_mark = Some(state);
+        let to = (cur as isize + delta).clamp(0, self.entries.len() as isize - 1) as usize;
+        let (a, b) = if to >= cur { (cur, to) } else { (to, cur) };
+        for i in a..=b {
+            if i != to || include_target || to == cur {
+                self.set_mark(i, state);
+            }
+        }
+        self.cursor = to;
+        self.scroll_to_cursor = true;
+    }
+
+    /// Shift released: the next Shift+movement starts a new run.
+    pub fn end_shift(&mut self) {
+        self.shift_mark = None;
+    }
+
+    fn set_mark(&mut self, i: usize, on: bool) {
+        if let Some(e) = self.entries.get_mut(i).filter(|e| !e.is_parent) {
+            e.marked = on;
+        }
+    }
+
+    /// Space: toggles the row and (if set) moves down; an unmarked folder gets its size counted.
+    pub fn space(&mut self) {
+        if let Some(e) = self.current().filter(|e| e.is_dir && !e.is_parent && !e.marked) {
+            self.count_queue.push(e.path.clone());
+        }
+        self.move_cursor(isize::from(self.space_moves), true);
+    }
+
+    /// Num+ / Num-: (un)marks names matching `mask` (`*.txt *.doc|*.bak`); folders only with `dirs`.
+    pub fn mark_mask(&mut self, mask: &str, on: bool, dirs: bool) {
+        let m = crate::util::Mask::new(mask);
+        for e in self.entries.iter_mut().filter(|e| !e.is_parent && (dirs || !e.is_dir)) {
+            if m.matches(&e.lname) {
+                e.marked = on;
+            }
+        }
+    }
+
+    /// Alt+Num+ / Alt+Num-: files with the extension of the one under the cursor.
+    pub fn mark_same_ext(&mut self, on: bool) {
+        let Some(ext) = self.current().filter(|e| !e.is_dir).map(|e| e.lext.clone()) else { return };
+        for e in self.entries.iter_mut().filter(|e| !e.is_dir && e.lext == ext) {
+            e.marked = on;
+        }
+    }
+
+    pub fn mark_where(&mut self, on: bool, dirs: bool) {
+        for e in self.entries.iter_mut().filter(|e| !e.is_parent && (dirs || !e.is_dir)) {
+            e.marked = on;
+        }
+    }
+
+    pub fn invert_where(&mut self, dirs: bool) {
+        for e in self.entries.iter_mut().filter(|e| !e.is_parent && (dirs || !e.is_dir)) {
+            e.marked = !e.marked;
+        }
+    }
+
+    /// Remembers the selection (before a file operation), for Num /.
+    pub fn save_selection(&mut self) {
+        let names: Vec<String> = self.entries.iter().filter(|e| e.marked).map(|e| e.name.clone()).collect();
+        if !names.is_empty() {
+            self.saved = names;
+        }
+    }
+
+    pub fn restore_selection(&mut self) {
+        for e in self.entries.iter_mut() {
+            e.marked = self.saved.contains(&e.name);
+        }
+    }
+
+    /// Starts counting queued folders and applies finished counts.
+    fn poll_counts(&mut self, rp: guirust::RepaintHandle) {
+        for dir in self.count_queue.drain(..) {
+            let (out, rp) = (self.counted.clone(), rp.clone());
+            std::thread::spawn(move || {
+                let n = crate::util::dir_size(&dir);
+                out.lock().unwrap_or_else(|e| e.into_inner()).push((dir, n));
+                rp.request();
+            });
+        }
+        let done = std::mem::take(&mut *self.counted.lock().unwrap_or_else(|e| e.into_inner()));
+        let bytes = theme::l().size_bytes;
+        for (dir, n) in done {
+            if let Some(e) = self.entries.iter_mut().find(|e| e.path == dir) {
+                e.size = n;
+                e.size_str = if bytes { fmt_grouped(n) } else { fmt_size(n) };
+            }
+        }
+    }
+
+    pub fn mark_all(&mut self, on: bool) {
+        for e in self.entries.iter_mut().filter(|e| !e.is_parent) {
+            e.marked = on;
+        }
+    }
+
+    pub fn invert_marks(&mut self) {
+        for e in self.entries.iter_mut().filter(|e| !e.is_parent) {
+            e.marked = !e.marked;
+        }
+    }
+
+    /// Marked entries, or the entry under the cursor when nothing is marked.
+    pub fn targets(&self) -> Vec<PathBuf> {
+        let marked: Vec<PathBuf> = self.entries.iter().filter(|e| e.marked).map(|e| e.path.clone()).collect();
+        if !marked.is_empty() {
+            return marked;
+        }
+        self.current().filter(|e| !e.is_parent).map(|e| vec![e.path.clone()]).unwrap_or_default()
+    }
+
+    /// What a drag of row `i` carries: the marked items if the row is marked, else the row.
+    pub fn drag_paths(&mut self, i: usize) -> Vec<PathBuf> {
+        let Some(e) = self.entries.get(i) else { return Vec::new() };
+        if e.marked {
+            return self.targets();
+        }
+        self.cursor = i;
+        vec![e.path.clone()]
+    }
+
+    /// Drop target under `pos`: a folder row, else the panel's own folder; with the
+    /// rect to highlight. None outside this panel.
+    pub fn drop_target(&self, at: Pos) -> Option<(PathBuf, Rect)> {
+        if !self.full_rect.contains(at) {
+            return None;
+        }
+        let l = self.list_rect;
+        if l.contains(at) && matches!(self.view, View::Full | View::Custom(_)) {
+            let row = theme::l().row_height;
+            let i = ((at.y - l.top() + self.scroll_y) / row) as usize;
+            if let Some(e) = self.entries.get(i).filter(|e| e.is_dir) {
+                let y = l.top() + i as f32 * row - self.scroll_y;
+                return Some((e.path.clone(), Rect::from_min_size(pos(l.left(), y), vec2(l.width(), row)).intersect(l)));
+            }
+        }
+        Some((self.path.clone(), self.full_rect))
+    }
+
+    pub fn go_parent(&mut self) {
+        // From a branch or result list back to the folder itself.
+        if self.list_src.is_some() || self.branch_job.is_some() {
+            let p = self.path.clone();
+            let _ = self.load(&p, None);
+            return;
+        }
+        // An extension's folders know their parent; "remote:" would have "" as OS parent.
+        let os_parent = self.path.parent().filter(|p| !p.as_os_str().is_empty()).map(Path::to_path_buf);
+        if let Some(parent) = crate::plugin::parent(&self.path).or(os_parent) {
+            let name = self.path.file_name().map(|n| n.to_string_lossy().into_owned());
+            let _ = self.load(&parent, name.as_deref());
+        }
+    }
+
+    pub fn go_root(&mut self) {
+        if let Some(root) = self.path.ancestors().last().map(Path::to_path_buf) {
+            let _ = self.load(&root, None);
+        }
+    }
+
+    /// Type-to-find: jumps to the first entry starting with the typed prefix.
+    pub fn quick_search(&mut self, text: &str) {
+        if self.search_time.is_none_or(|t| t.elapsed().as_secs_f32() > 1.0) {
+            self.search.clear();
+        }
+        self.search_time = Some(Instant::now());
+        self.search.push_str(&text.to_lowercase());
+        if let Some(i) = self.entries.iter().position(|e| !e.is_parent && e.lname.starts_with(&self.search)) {
+            self.cursor = i;
+            self.scroll_to_cursor = true;
+        }
+    }
+
+    /// Type filter (files) and quick filter (files and folders).
+    fn filter_entries(&self, v: &mut Vec<Entry>) {
+        let fmask = match &self.filter {
+            Filter::Mask(m) => Some(crate::util::Mask::new(m)),
+            _ => None,
+        };
+        let qmask = self.quick.as_deref().filter(|q| !q.is_empty()).map(|q| {
+            // Plain text matches anywhere in the name, as in TC's quick filter.
+            let pat = if q.contains(['*', '?', '|', '<']) { q.to_string() } else { format!("*{q}*") };
+            crate::util::Mask::new(&pat)
+        });
+        v.retain(|e| {
+            let typ = e.is_dir
+                || match &self.filter {
+                    Filter::All => true,
+                    Filter::Programs => PROGRAMS.contains(&e.lext.as_str()),
+                    Filter::Mask(_) => fmask.as_ref().is_some_and(|m| m.matches(&e.lname)),
+                };
+            e.is_parent || (typ && qmask.as_ref().is_none_or(|m| m.matches(&e.lname)))
+        });
+    }
+
+    pub fn set_filter(&mut self, f: Filter) {
+        self.filter = f;
+        // Ctrl+F10 also ends the quick filter (TC).
+        if self.filter == Filter::All {
+            self.quick = None;
+        }
+        self.refresh();
+    }
+
+    /// Ctrl+S: starts the quick filter (with last, the previous text).
+    pub fn quick_start(&mut self, last: bool) {
+        self.quick = Some(if last { self.last_quick.clone() } else { String::new() });
+        self.refresh();
+    }
+
+    pub fn quick_type(&mut self, s: &str) {
+        if let Some(q) = &mut self.quick {
+            q.push_str(&s.to_lowercase());
+            self.last_quick = q.clone();
+            self.refresh();
+        }
+    }
+
+    pub fn quick_back(&mut self) {
+        if let Some(q) = &mut self.quick {
+            q.pop();
+            self.last_quick = q.clone();
+            self.refresh();
+        }
+    }
+
+    pub fn quick_end(&mut self) {
+        if self.quick.take().is_some() {
+            self.refresh();
+        }
+    }
+
+    /// Alt+Left / Alt+Right.
+    pub fn history_step(&mut self, d: isize) {
+        let i = self.hist as isize + d;
+        if i < 0 || i as usize >= self.history.len() {
+            return;
+        }
+        let p = self.history[i as usize].clone();
+        self.replay = true;
+        if self.load(&p, None).is_ok() {
+            self.hist = i as usize;
+        }
+        self.replay = false;
+    }
+
+    /// Visited folders, newest first.
+    pub fn history(&self) -> Vec<PathBuf> {
+        self.history.iter().rev().cloned().collect()
+    }
+
+    /// Ctrl+B: every file and folder under `roots` in one list (read on a thread).
+    pub fn branch(&mut self, roots: Vec<PathBuf>) {
+        self.branch_queue = Some(roots);
+    }
+
+    fn stop_branch(&mut self) {
+        if let Some((_, stop)) = self.branch_job.take() {
+            stop.store(true, Ordering::Relaxed);
+        }
+        self.branch_queue = None;
+    }
+
+    /// Starts a queued branch walk; shows the result when it is done.
+    fn poll_branch(&mut self, rp: &guirust::RepaintHandle) {
+        if let Some(roots) = self.branch_queue.take() {
+            self.stop_branch();
+            let (out, stop) = (Arc::new(Mutex::new(None)), Arc::new(AtomicBool::new(false)));
+            let (o, s, rp, r) = (out.clone(), stop.clone(), rp.clone(), roots.clone());
+            std::thread::spawn(move || {
+                let mut found: Vec<Found> = Vec::new();
+                let mut stack = r;
+                while let Some(dir) = stack.pop() {
+                    if s.load(Ordering::Relaxed) {
+                        return;
+                    }
+                    let Ok(rd) = fs::read_dir(&dir) else { continue };
+                    for de in rd.flatten() {
+                        let p = de.path();
+                        let name = de.file_name().to_string_lossy().into_owned();
+                        let Ok(md) = de.metadata() else { continue };
+                        if md.is_dir() {
+                            stack.push(p.clone());
+                        }
+                        let attr = fmt_attr(&md, &name);
+                        found.push((p, md.is_dir(), if md.is_dir() { 0 } else { md.len() }, md.modified().ok(), attr));
+                    }
+                }
+                *o.lock().unwrap_or_else(|e| e.into_inner()) = Some(found);
+                rp.request();
+            });
+            self.branch_job = Some((out, stop));
+            self.list_src = Some(ListSrc::Branch(roots));
+            let fm = Fmt::new();
+            self.entries = vec![parent_entry(&self.path, &fm)];
+            self.cursor = 0;
+        }
+        let done = self.branch_job.as_ref().and_then(|(o, _)| o.lock().unwrap_or_else(|e| e.into_inner()).take());
+        if let Some(found) = done {
+            self.branch_job = None;
+            let src = self.list_src.take().unwrap_or(ListSrc::Branch(Vec::new()));
+            self.show_list(found, src);
+        }
+    }
+
+    /// Search results as the panel's list (Alt+F7 "Feed to listbox").
+    pub fn feed(&mut self, paths: Vec<PathBuf>) {
+        self.stop_branch();
+        let found: Vec<Found> = paths
+            .iter()
+            .filter_map(|p| {
+                let md = fs::metadata(p).ok()?;
+                let name = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                Some((p.clone(), md.is_dir(), if md.is_dir() { 0 } else { md.len() }, md.modified().ok(), fmt_attr(&md, &name)))
+            })
+            .collect();
+        self.show_list(found, ListSrc::Feed(paths));
+    }
+
+    /// Names are shown relative to the panel's folder (full path outside it).
+    fn show_list(&mut self, found: Vec<Found>, src: ListSrc) {
+        let fm = Fmt::new();
+        let mut v = Vec::with_capacity(found.len() + 1);
+        v.push(parent_entry(&self.path, &fm));
+        for (p, is_dir, size, modified, attr) in found {
+            let name = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+            let rel = p.strip_prefix(&self.path).map(Path::to_path_buf).unwrap_or_else(|_| p.clone());
+            let mut e = make_entry(name, p, is_dir, size, modified, attr, &fm);
+            let shown = rel.to_string_lossy().into_owned();
+            e.disp = if is_dir {
+                fm.bracket(&shown)
+            } else if e.ext.is_empty() {
+                shown
+            } else {
+                shown[..shown.len() - e.ext.len() - 1].to_string()
+            };
+            v.push(e);
+        }
+        self.filter_entries(&mut v);
+        self.entries = v;
+        self.list_src = Some(src);
+        self.brief_w = None;
+        self.meas = None;
+        self.sort_entries();
+        self.cursor = 0;
+        self.scroll_y = 0.0;
+        self.scroll_to_cursor = true;
+    }
+
+    /// Alt+Shift+Enter: sizes of all folders here.
+    pub fn count_all_dirs(&mut self) {
+        let dirs: Vec<PathBuf> = self.entries.iter().filter(|e| e.is_dir && !e.is_parent).map(|e| e.path.clone()).collect();
+        self.count_queue.extend(dirs);
+    }
+
+    pub fn tabs(&self) -> &[PathBuf] {
+        &self.tabs
+    }
+
+    /// Ctrl+T / Ctrl+Shift+T / Ctrl+Up: a new tab after the current one.
+    pub fn open_tab(&mut self, path: PathBuf, activate: bool) {
+        self.tabs.insert(self.tab + 1, path.clone());
+        if activate {
+            self.tab += 1;
+            let _ = self.load(&path, None);
+        }
+    }
+
+    /// Ctrl+Tab / Ctrl+Shift+Tab.
+    pub fn cycle_tab(&mut self, d: isize) {
+        let n = self.tabs.len() as isize;
+        if n > 1 {
+            self.select_tab((self.tab as isize + d).rem_euclid(n) as usize);
+        }
+    }
+
+    /// Ctrl+Shift+W: only the current tab stays.
+    pub fn close_other_tabs(&mut self) {
+        self.tabs = vec![self.tabs[self.tab].clone()];
+        self.tab = 0;
+    }
+
+    pub fn marked_paths(&self) -> Vec<PathBuf> {
+        self.entries.iter().filter(|e| e.marked).map(|e| e.path.clone()).collect()
+    }
+
+    /// Marks entries whose name or full path is listed (selection loaded from a file).
+    pub fn mark_listed(&mut self, items: &[String]) {
+        for e in self.entries.iter_mut().filter(|e| !e.is_parent) {
+            let full = e.path.to_string_lossy();
+            if items.iter().any(|i| i.eq_ignore_ascii_case(&e.name) || i.eq_ignore_ascii_case(&full)) {
+                e.marked = true;
+            }
+        }
+    }
+
+    pub fn set_view(&mut self, v: View) {
+        // Custom column values are read with the listing.
+        let reload = (v != self.view) && (matches!(v, View::Custom(_)) || matches!(self.view, View::Custom(_)));
+        self.view = v;
+        self.scroll_to_cursor = true;
+        if reload {
+            self.refresh();
+        }
+    }
+
+    /// Up/Down step: a whole row of the thumbnail grid.
+    pub fn vstep(&self) -> isize {
+        if self.view == View::Thumbs { self.thumb_cols.max(1) as isize } else { 1 }
+    }
+
+    /// Left/Right step: a column (brief), a cell (thumbnails); None in the full view.
+    pub fn hstep(&self) -> Option<isize> {
+        match self.view {
+            View::Brief => Some(self.brief_rows.max(1) as isize),
+            View::Thumbs => Some(1),
+            _ => None,
+        }
+    }
+
+    fn tree_column(&mut self, ui: &mut Ui, r: Rect, id: usize, active: bool, roots: &[(String, PathBuf)], out: &mut Vec<PanelAction>) {
+        let (c, lay) = (theme::p(), theme::l());
+        let hidden = self.show_hidden;
+        let path = self.path.clone();
+        let Some(t) = &mut self.tree else { return };
+        if t.selected() != Some(path.as_path()) {
+            *t = crate::tree::Tree::new(&path, roots, hidden);
+        }
+        let p = ui.painter();
+        p.rect(r, lay.radius, if active { c.panel_active } else { c.panel });
+        let inner = r.shrink(lay.padding);
+        self.tree_rect = inner;
+        let Some(t) = &mut self.tree else { return };
+        let res = ui.scope_at(inner, ("tree-col", id), |ui| t.body(ui, hidden, inner.height(), active));
+        if let crate::tree::Out::Moved(p) | crate::tree::Out::Go(p) = res {
+            out.push(PanelAction::Navigate(p));
+        }
+    }
+
+    /// Ctrl+F8: shows or hides the folder tree before this panel.
+    pub fn toggle_tree(&mut self, roots: &[(String, PathBuf)]) {
+        self.tree = match self.tree.take() {
+            Some(_) => None,
+            None => Some(crate::tree::Tree::new(&self.path, roots, self.show_hidden)),
+        };
+    }
+
+    pub fn ui(&mut self, ui: &mut Ui, id: usize, active: bool, roots: &[(String, PathBuf)], icons: &mut Icons, out: &mut Vec<PanelAction>) {
+        let (c, lay) = (theme::p(), theme::l());
+        let mut full = ui.available_rect();
+        if self.tree.is_some() {
+            // The folder tree: its own column before the panel, following its folder.
+            let w = (full.width() * 0.35).clamp(140.0, 320.0).round();
+            let tr_ = Rect::from_min_size(full.min, vec2(w, full.height()));
+            full = Rect::from_min_max(pos(tr_.right() + lay.padding, full.top()), full.max);
+            self.tree_column(ui, tr_, id, active, roots, out);
+        }
+        // Layer-aware: a press on a menu or window above the panel is not the panel's.
+        let over = ui.interact(full, ui.make_id(("panel_over", id)), Sense::HOVER).hovered;
+        if ui.input().pressed.iter().any(|b| *b) && over {
+            out.push(PanelAction::Activate);
+        }
+        ui.painter().rect(full, lay.radius, if active { c.panel_active } else { c.panel });
+        // Every part gets an exact rect, so nothing can grow past the bottom edge.
+        let inner = full.shrink(lay.padding);
+        let row = lay.row_height;
+        // Tab, drive and path rows: a button and bar_pad around it.
+        let bar = lay.button_height + lay.bar_pad;
+        let mut y = inner.min.y;
+        let mut take = |h: f32| {
+            let r = Rect::from_min_size(pos(inner.min.x, y), vec2(inner.width(), h));
+            y += h;
+            r
+        };
+        // Tabs, drive buttons and path crumbs wrap to more rows: every one stays visible.
+        let tab_w = self.tab_widths(ui);
+        let tab_slots = flow(&tab_w, inner.width(), lay.chip_gap);
+        let tabs = take(bar * rows_of(&tab_slots) as f32);
+        let drive_w = self.drive_widths(ui, roots, icons, inner.width());
+        let drive_slots = flow(&drive_w, inner.width(), lay.chip_gap);
+        let drives = take(bar * rows_of(&drive_slots) as f32);
+        let crumb_w = self.crumb_widths(ui);
+        let crumb_slots = flow(&crumb_w, inner.width() - CRUMB_BTNS, lay.chip_gap);
+        let crumbs = take(bar * rows_of(&crumb_slots) as f32);
+        let head = take(row);
+        let status = Rect::from_min_max(pos(inner.min.x, inner.max.y - row), inner.max);
+        let list = Rect::from_min_max(pos(inner.min.x, head.max.y), pos(inner.max.x, status.min.y));
+        (self.full_rect, self.list_rect) = (full, list);
+        self.tabs_ui(ui, tabs, &tab_slots, id, active, icons);
+        self.drives_ui(ui, drives, &drive_slots, id, roots, active, icons, out);
+        self.crumbs_ui(ui, crumbs, &crumb_slots, id, active);
+        self.measure(ui);
+        self.hoff = self.hoff.clamp(0.0, (self.content_w(list.width()) - list.width()).max(0.0));
+        self.header(ui, head, id, out);
+        ui.scope_at(list, ("list-area", id), |ui| self.list(ui, id, active, icons, out));
+        self.status(ui, status);
+        ui.allocate(full.size());
+    }
+
+    /// Widths of the tabs (the cross only from two tabs on), then of the new-tab button.
+    fn tab_widths(&self, ui: &Ui) -> Vec<f32> {
+        let lay = theme::l();
+        let cross = if self.tabs.len() > 1 { 18.0 } else { 0.0 };
+        let mut v: Vec<f32> = self.tabs.iter().map(|t| gfx::width(ui.painter(), &tab_label(t)) + lay.icon_size + lay.icon_gap + lay.chip_pad_x * 2.0 + cross).collect();
+        v.push(lay.button_height);
+        v
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn tabs_ui(&mut self, ui: &mut Ui, r: Rect, slots: &[(f32, usize, f32)], id: usize, active: bool, icons: &mut Icons) {
+        let (c, lay) = (theme::p(), theme::l());
+        let folder = icons.named("folder");
+        let bar = r.height() / rows_of(slots) as f32;
+        let at = |&(sx, row, w): &(f32, usize, f32)| Rect::from_min_size(pos(r.left() + sx, r.top() + bar * (row as f32 + 0.5) - lay.button_height * 0.5), vec2(w, lay.button_height));
+        let (mut select, mut close) = (None, None);
+        let has_x = self.tabs.len() > 1;
+        #[cfg(test)]
+        {
+            self.tab_rects = slots.iter().map(at).collect();
+        }
+        for (i, slot) in slots.iter().enumerate().take(self.tabs.len()) {
+            let label = tab_label(&self.tabs[i]);
+            let tr_ = at(slot);
+            let on = i == self.tab;
+            // The first interact takes a press, so the close cross comes before the tab.
+            let cr = Rect::from_center_size(pos(tr_.right() - 12.0, tr_.center().y), vec2(14.0, 14.0));
+            let cresp = has_x.then(|| ui.interact(cr, ui.make_id(("tabx", id, i)), Sense::CLICK));
+            let resp = ui.interact(tr_, ui.make_id(("tab", id, i)), Sense::CLICK);
+            let fill = match (on, active) {
+                (true, true) => c.accent,
+                (true, false) => c.cursor_inactive,
+                _ if resp.hovered => theme::over(c.button, c.hover),
+                _ => c.button,
+            };
+            let p = ui.painter().with_clip(tr_);
+            p.rect(tr_, lay.radius_tab, fill);
+            let txt = if on && active { c.cursor_text } else { c.text };
+            let cy = tr_.center().y;
+            let mut tx = tr_.left() + lay.chip_pad_x;
+            if let Some(img) = &folder {
+                let s = lay.icon_size;
+                p.image(Rect::from_min_size(pos(tx, cy - s * 0.5), vec2(s, s)), img, 255);
+                tx += s + lay.icon_gap;
+            }
+            let text_clip = Rect::from_min_max(tr_.min, pos(if has_x { cr.left() - 2.0 } else { tr_.right() }, tr_.bottom()));
+            gfx::text_left(&p.with_clip(text_clip), tx, cy, &label, txt);
+            if let Some(cresp) = cresp {
+                gfx::cross(&p, cr.center(), 3.5, 1.2, if cresp.hovered { c.error } else { txt });
+                if cresp.clicked {
+                    close = Some(i);
+                    continue;
+                }
+            }
+            if resp.middle_clicked {
+                close = Some(i);
+            } else if resp.clicked {
+                select = Some(i);
+            }
+        }
+        let pr = at(&slots[self.tabs.len()]);
+        let chip = Chip { text: "", icon: None, fill: Some(c.button), hover: Some(theme::over(c.button, c.hover)), color: c.text, center: true };
+        let new = gfx::chip(ui, pr, ("tab+", id), chip).clicked;
+        let (m, d) = (pr.center(), 5.0);
+        ui.painter().line(pos(m.x - d, m.y), pos(m.x + d, m.y), 1.5, c.text);
+        ui.painter().line(pos(m.x, m.y - d), pos(m.x, m.y + d), 1.5, c.text);
+        if new {
+            self.new_tab();
+        } else if let Some(i) = close {
+            self.close_tab(i);
+        } else if let Some(i) = select {
+            self.select_tab(i);
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    /// Widths of the drive buttons, then of the free-space text.
+    fn drive_widths(&self, ui: &Ui, roots: &[(String, PathBuf)], icons: &mut Icons, avail: f32) -> Vec<f32> {
+        let (c, lay) = (theme::p(), theme::l());
+        let icon_w = if icons.tinted("drive", c.text).is_some() { lay.icon_size + lay.icon_gap } else { 0.0 };
+        let pad = lay.chip_pad_x * 2.0;
+        let mut v: Vec<f32> = roots.iter().map(|(l, _)| gfx::width(ui.painter(), l) + pad + icon_w).collect();
+        // The free-space text stays in one piece (it moves to the next row whole);
+        // only a panel narrower than the text wraps it word by word.
+        // Padded like the list cells below it.
+        let whole = gfx::width(ui.painter(), &self.space) + 2.0 * lay.cell_pad_x;
+        if whole <= avail {
+            if !self.space.is_empty() {
+                v.push(whole);
+            }
+        } else {
+            v.extend(self.space.split_whitespace().map(|w| gfx::width(ui.painter(), w)));
+        }
+        v
+    }
+
+    /// Drive buttons and the free space, laid out by `slots` (see `flow`).
+    #[allow(clippy::too_many_arguments)]
+    fn drives_ui(&mut self, ui: &mut Ui, r: Rect, slots: &[(f32, usize, f32)], id: usize, roots: &[(String, PathBuf)], active: bool, icons: &mut Icons, out: &mut Vec<PanelAction>) {
+        let (c, lay) = (theme::p(), theme::l());
+        let bar = r.height() / rows_of(slots) as f32;
+        let h = lay.button_height;
+        for ((label, p), &(sx, row, w)) in roots.iter().zip(slots) {
+            let on = self.path.starts_with(p) && (label != "~" || self.path == *p);
+            // Slow / dead drive: a faint tint of warn / error, never a loud color.
+            let health = crate::drives::letter(p).map(|l| {
+                let rp = ui.repaint_handle();
+                crate::drives::state_or_probe(l, move || rp.request())
+            });
+            let base = match health {
+                Some(crate::drives::State::Slow) => theme::mix(c.button, c.warn, 0.22),
+                Some(crate::drives::State::Dead) => theme::mix(c.button, c.error, 0.22),
+                _ => c.button,
+            };
+            let fill = if on && active { c.accent } else if on { c.cursor_inactive } else { base };
+            let tint = if on && active { c.cursor_text } else { c.text };
+            // A virtual root ("net:", "mtp:Phone/") may have its own icon: `root_<scheme>`.
+            let scheme = p.to_str().and_then(|s| s.split_once(':')).map(|s| s.0).filter(|s| s.len() > 1);
+            // A drive letter: the icon of its kind (NVMe, pen drive, DVD writer...), found
+            // on a thread; the plain drive icon until then and for a dead drive.
+            let kind = crate::drives::letter(p).filter(|_| !matches!(health, Some(crate::drives::State::Dead))).and_then(|l| {
+                let rp = ui.repaint_handle();
+                crate::volume::kind_of_letter(l, move || rp.request())
+            });
+            let icon = scheme
+                .and_then(|s| icons.tinted(&format!("root_{s}"), tint))
+                .or_else(|| kind.and_then(|k| icons.tinted(k.icon(), tint)))
+                .or_else(|| icons.tinted("drive", tint));
+            let cy = r.top() + bar * (row as f32 + 0.5);
+            let br = Rect::from_min_size(pos(r.left() + sx, cy - h * 0.5), vec2(w, h));
+            let chip = Chip { text: label, icon, fill: Some(fill), hover: Some(if on { fill } else { c.cursor_inactive }), color: tint, center: true };
+            let resp = gfx::chip(ui, br, ("drive", id, label), chip);
+            if let Some(k) = kind.filter(|k| *k != crate::volume::Kind::Unknown) {
+                ui.tooltip(&resp, k.label());
+            }
+            if resp.clicked {
+                out.push(PanelAction::Drive(p.clone()));
+            } else if resp.secondary_clicked && health.is_some() {
+                out.push(PanelAction::DriveMenu(p.clone()));
+            }
+        }
+        let whole = [self.space.as_str()];
+        let words_whole = slots.len() == roots.len() + 1;
+        let words: Vec<&str> = if words_whole { whole.to_vec() } else { self.space.split_whitespace().collect() };
+        for (word, &(sx, row, _)) in words.into_iter().zip(slots.iter().skip(roots.len())) {
+            let pad = if words_whole { lay.cell_pad_x } else { 0.0 };
+            gfx::text_left(ui.painter(), r.left() + sx + pad, r.top() + bar * (row as f32 + 0.5), word, c.text_dim);
+        }
+    }
+
+    /// Room each crumb takes in the row (an arrow overlaps the next one's notch).
+    fn crumb_widths(&self, ui: &Ui) -> Vec<f32> {
+        let lay = theme::l();
+        let extra = lay.chip_pad_x * 2.0 + if lay.crumb_arrow > 0.0 { 2.0 } else { 0.0 };
+        self.crumbs.iter().map(|(l, _)| gfx::width(ui.painter(), l) + extra).collect()
+    }
+
+    fn crumbs_ui(&mut self, ui: &mut Ui, r: Rect, slots: &[(f32, usize, f32)], id: usize, active: bool) {
+        let (c, lay) = (theme::p(), theme::l());
+        let mut go = None;
+        let bar = r.height() / rows_of(slots) as f32;
+        // \ and .. at the right end of the first row.
+        let bw = CRUMB_BTNS * 0.5 - 1.0;
+        let up_r = Rect::from_min_size(pos(r.right() - bw - 2.0, r.top()), vec2(bw, bar));
+        let root_r = up_r.translate(vec2(-bw, 0.0));
+        let flat = |t| Chip { text: t, icon: None, fill: None, hover: Some(c.cursor_inactive), color: c.text, center: true };
+        let up = gfx::chip(ui, up_r, ("crumb_up", id), flat("..")).clicked;
+        let root = gfx::chip(ui, root_r, ("crumb_root", id), flat(std::path::MAIN_SEPARATOR_STR)).clicked;
+        let h = lay.button_height;
+        let n = self.crumbs.len();
+        let a = lay.crumb_arrow;
+        for (i, ((label, p), &(sx, row, w))) in self.crumbs.iter().zip(slots).enumerate() {
+            let last = i + 1 == n;
+            let col = if last && active { c.text } else { c.text_dim };
+            let cy = r.top() + bar * (row as f32 + 0.5);
+            let chip = Chip { text: label, icon: None, fill: Some(c.button), hover: Some(c.cursor_inactive), color: col, center: true };
+            let clicked = if a > 0.0 {
+                // The arrow reaches `a` into the next crumb's notch; a row starts flat.
+                let br = Rect::from_min_size(pos(r.left() + sx, cy - h * 0.5), vec2(w - 2.0 + a, h));
+                gfx::arrow_chip(ui, br, (a, sx == 0.0), ("crumb", id, i), chip).clicked
+            } else {
+                let br = Rect::from_min_size(pos(r.left() + sx, cy - h * 0.5), vec2(w, h));
+                gfx::chip(ui, br, ("crumb", id, i), chip).clicked
+            };
+            if clicked {
+                go = Some(p.clone());
+            }
+        }
+        if let Some(p) = go {
+            let focus = self.path.strip_prefix(&p).ok().and_then(|r| r.components().next()).map(|c| c.as_os_str().to_string_lossy().into_owned());
+            let _ = self.load(&p, focus.as_deref());
+        } else if root {
+            self.go_root();
+        } else if up {
+            self.go_parent();
+        }
+    }
+
+    /// Column rects: Name, Ext, Size, Date, Attr.
+    fn widths(&self) -> [f32; 4] {
+        let lay = theme::l();
+        let def = [lay.col_ext, lay.col_size, lay.col_date, lay.col_attr];
+        std::array::from_fn(|k| if self.col_w[k] > 0.0 { self.col_w[k] } else { def[k] })
+    }
+
+    /// Column widths that fit their widest value: nothing is cut.
+    fn fit_widths(&self) -> [f32; 4] {
+        let mut ws = self.widths();
+        if let Some(m) = self.meas {
+            for k in 0..4 {
+                ws[k] = ws[k].max(m[k + 1]);
+            }
+        }
+        ws
+    }
+
+    /// Width the full view needs; wider than `vis`, it scrolls sideways.
+    fn content_w(&self, vis: f32) -> f32 {
+        let ws = self.fit_widths();
+        let custom_view = matches!(self.view, View::Custom(_));
+        let rest = if custom_view { ws[0] + ws[1] } else { ws.iter().sum::<f32>() + self.meta_total() };
+        // The name column may hide the end of a long name (the user's choice): the
+        // other columns stay in view instead of being pushed out.
+        vis.max(NAME_MIN + rest)
+    }
+
+    /// `r` widened to the content and shifted by the horizontal scroll.
+    fn wide(&self, r: Rect) -> Rect {
+        Rect::from_min_size(pos(r.left() - self.hoff, r.top()), vec2(self.content_w(r.width()), r.height()))
+    }
+
+    fn measure(&mut self, ui: &Ui) {
+        if self.meas.is_some() {
+            return;
+        }
+        let lay = theme::l();
+        let p = ui.painter();
+        let pad = lay.cell_pad_x * 2.0 + 4.0;
+        let mut m = [0.0f32; 5];
+        let custom_view = matches!(self.view, View::Custom(_));
+        for e in &self.entries {
+            m[0] = m[0].max(gfx::width(p, &e.disp));
+            m[1] = m[1].max(gfx::width(p, &e.ext));
+            if custom_view {
+                m[2] = m[2].max(gfx::width(p, &e.custom));
+            } else {
+                m[2] = m[2].max(gfx::width(p, &e.size_str));
+                m[3] = m[3].max(gfx::width(p, &e.date_str));
+                m[4] = m[4].max(gfx::width(p, &e.attr));
+            }
+        }
+        m[0] += lay.icon_size + lay.icon_gap + pad;
+        for v in &mut m[1..] {
+            *v += pad;
+        }
+        self.meas = Some(m);
+        self.meta_w = self
+            .fields
+            .iter()
+            .map(|f| self.entries.iter().map(|e| gfx::width(p, self.meta_val(e, f))).fold(gfx::width(p, f), f32::max) + pad + 8.0)
+            .collect();
+    }
+
+    /// The metadata columns, after the standard ones.
+    fn meta_cols(&self, r: Rect) -> Vec<Rect> {
+        let p = theme::l().cell_pad_x;
+        let mut x = r.right() - self.meta_total();
+        self.meta_w
+            .iter()
+            .map(|w| {
+                let c = Rect::from_min_max(pos(x + p, r.top()), pos(x + w - p, r.bottom()));
+                x += w;
+                c
+            })
+            .collect()
+    }
+
+    fn columns(&self, r: Rect) -> [Rect; 5] {
+        let r = Rect::from_min_max(r.min, pos(r.right() - self.meta_total(), r.bottom()));
+        let ws = self.fit_widths();
+        let custom_view = matches!(self.view, View::Custom(_));
+        // The custom column takes the size, date and attribute columns.
+        let ws = if custom_view { [ws[0], (r.width() - ws[0] - self.meas.map_or(0.0, |m| m[0])).max(ws[1]), 0.0, 0.0] } else { ws };
+        let x4 = r.right() - ws[3];
+        let x3 = x4 - ws[2];
+        let x2 = x3 - ws[1];
+        let x1 = (x2 - ws[0]).max(r.left() + 40.0);
+        let span = |a: f32, b: f32| Rect::from_min_max(pos(a, r.top()), pos(b.max(a), r.bottom()));
+        let p = theme::l().cell_pad_x;
+        [span(r.left() + p, x1 - p), span(x1, x2 - p), span(x2, x3 - p * 2.0), span(x3, x4 - p), span(x4, r.right() - p)]
+    }
+
+    /// The tree column's row showing `p` and its open/close marker, for scripted pointer tests.
+    #[cfg(test)]
+    pub fn tree_row_pos(&self, p: &Path) -> Option<(Pos, Pos)> {
+        let (mx, y) = self.tree.as_ref()?.row_at(p)?;
+        let (l, t) = (self.tree_rect.left(), self.tree_rect.top() + y);
+        Some((pos(l + mx + 40.0, t), pos(l + mx, t)))
+    }
+
+    /// A metadata cell and the fields the last discovery found, for tests.
+    #[cfg(test)]
+    pub fn meta_cell(&self, name: &str, field: &str) -> (String, Vec<String>) {
+        let v = self.entries.iter().find(|e| e.name == name).map(|e| self.meta_val(e, field).to_string()).unwrap_or_default();
+        (v, self.found.iter().map(|f| f.0.clone()).collect())
+    }
+
+    #[cfg(test)]
+    pub fn tree_selected(&self) -> Option<PathBuf> {
+        self.tree.as_ref()?.selected().map(Path::to_path_buf)
+    }
+
+    /// Middle of list row `i`, for scripted pointer tests.
+    #[cfg(test)]
+    pub fn row_pos(&self, i: usize) -> Pos {
+        let row = theme::l().row_height;
+        pos(self.list_rect.left() + 40.0, self.list_rect.top() + (i as f32 + 0.5) * row - self.scroll_y)
+    }
+
+    /// For interaction tests: x of the borders before Ext, Size, Date and Attr, the
+    /// header's middle y, and the list's left and right edge.
+    #[cfg(test)]
+    pub fn header_borders(&self) -> ([f32; 4], f32, f32, f32) {
+        let c = self.columns(self.wide(self.list_rect));
+        let xs = [c[1].left() - 4.0, c[2].left() - 4.0, c[3].left() - 4.0, c[4].left() - 4.0];
+        (xs, self.list_rect.top() - theme::l().row_height * 0.5, self.list_rect.left(), self.list_rect.right())
+    }
+
+    fn header(&mut self, ui: &mut Ui, vis: Rect, id: usize, out: &mut Vec<PanelAction>) {
+        let c = theme::p();
+        let r = self.wide(vis);
+        let cols = self.columns(r);
+        // Draggable borders before Ext, Size, Date, Attr; registered first so the
+        // sort clicks of the columns stay where the border is not.
+        let mut ws = self.widths();
+        let mut moved = false;
+        // Widest the extension column may be with every column still in view.
+        let ext_room = vis.width() - NAME_MIN - self.fit_widths()[1..].iter().sum::<f32>();
+        if ws[0] > ext_room.max(theme::l().col_ext) {
+            // A width saved in a wider window (or by an older version): brought back in.
+            ws[0] = ext_room.max(theme::l().col_ext).round();
+            self.col_w = ws;
+            moved = true;
+        }
+        for i in 1..5 {
+            if cols[i].width() <= 0.0 && i > 1 {
+                continue;
+            }
+            let x = cols[i].left() - 4.0;
+            let hit = Rect::from_min_max(pos(x - 4.0, r.top()), pos(x + 4.0, r.bottom())).intersect(vis);
+            let resp = ui.interact(hit, ui.make_id(("hdr_edge", id, i)), Sense::CLICK_AND_DRAG);
+            if resp.hovered || resp.dragged {
+                ui.set_cursor_icon(guirust::winit::window::CursorIcon::ColResize);
+            }
+            if resp.double_clicked {
+                ws = [0.0; 4];
+                moved = true;
+            } else if resp.dragged {
+                if let (Some(p), Some(at)) = (ui.input().pointer, ui.input().press_pos) {
+                    // Measured from where the border was grabbed: it moves exactly with
+                    // the pointer, from the first frame on.
+                    let start = match self.col_drag {
+                        Some((j, w)) if j == i => w,
+                        _ => {
+                            let w = self.fit_widths();
+                            self.col_drag = Some((i, w));
+                            w
+                        }
+                    };
+                    let d = (p.x - at.x).round();
+                    // Only the two columns at the border change: what one gains the other
+                    // gives, so nothing else moves. None goes below its widest value
+                    // (the name column below its minimum).
+                    let min = |k: usize| self.meas.map_or(30.0, |m| m[k + 1].max(30.0));
+                    if i >= 2 {
+                        let sum = start[i - 1] + start[i - 2];
+                        ws[i - 1] = (start[i - 1] - d).clamp(min(i - 1), (sum - min(i - 2)).max(min(i - 1)));
+                        ws[i - 2] = sum - ws[i - 1];
+                    } else {
+                        ws[0] = (start[0] - d).clamp(min(0), ext_room.max(min(0)));
+                    }
+                    for k in 0..4 {
+                        if k != i - 1 && (i < 2 || k != i - 2) {
+                            ws[k] = start[k];
+                        }
+                    }
+                    self.col_w = ws;
+                }
+            }
+            if resp.drag_stopped {
+                self.col_drag = None;
+            }
+            moved |= resp.drag_stopped;
+        }
+        if moved {
+            self.col_w = ws;
+            out.push(PanelAction::ColWidths(ws));
+        }
+        let keys = [Some(SortKey::Name), Some(SortKey::Ext), Some(SortKey::Size), Some(SortKey::Modified), None];
+        let custom_view = matches!(self.view, View::Custom(_));
+        let custom = match self.view {
+            View::Custom(pi) => crate::plugin::all().get(pi).and_then(|p| p.column()).unwrap_or(""),
+            _ => "",
+        };
+        let labels = if custom_view { [tr("name"), tr("ext"), custom, "", ""] } else { [tr("name"), tr("ext"), tr("size"), tr("modified"), tr("attr")] };
+        let p = ui.painter().with_clip(vis);
+        p.hline(vis.left(), vis.right(), vis.bottom() - 0.5, 1.0, c.cursor_inactive);
+        let mut menu = false;
+        if matches!(self.view, View::Full) {
+            for (k, (f, mc)) in self.fields.iter().zip(self.meta_cols(r)).enumerate() {
+                let resp = ui.interact(mc.intersect(vis), ui.make_id(("hdr_meta", id, k)), Sense::CLICK);
+                menu |= resp.secondary_clicked;
+                gfx::text_left(&p.with_clip(mc), mc.left(), r.center().y, f, if resp.hovered { c.text } else { c.text_dim });
+            }
+        }
+        for i in 0..5 {
+            let resp = ui.interact(cols[i].intersect(vis), ui.make_id(("hdr", id, i)), Sense::CLICK);
+            menu |= resp.secondary_clicked;
+            let on = keys[i] == Some(self.sort);
+            let col = if on || resp.hovered { c.text } else { c.text_dim };
+            let tr_ = gfx::text_left(&p, cols[i].left(), r.center().y, labels[i], col);
+            if on {
+                // Drawn triangle after the label (before it, the first column clips it):
+                // no font dependency for arrows.
+                let (x0, cy) = (tr_.right() + 4.0, r.center().y);
+                let pts = if self.asc {
+                    vec![pos(x0, cy + 2.5), pos(x0 + 6.0, cy + 2.5), pos(x0 + 3.0, cy - 2.5)]
+                } else {
+                    vec![pos(x0, cy - 2.5), pos(x0 + 6.0, cy - 2.5), pos(x0 + 3.0, cy + 2.5)]
+                };
+                p.convex(pts, col);
+            }
+            if resp.clicked {
+                if let Some(k) = keys[i] {
+                    self.set_sort(k);
+                }
+            }
+        }
+        let at = if menu { ui.input().pointer } else { None };
+        if let Some(Some(pick)) = ui.context_menu(&format!("cols{id}"), at, |ui| self.columns_menu(ui)) {
+            match pick {
+                ColPick::Set(f) => {
+                    self.set_fields(f);
+                    out.push(PanelAction::Fields(self.fields.clone()));
+                }
+                ColPick::Discover => self.start_meta(),
+                ColPick::Save => out.push(PanelAction::SaveView),
+                ColPick::Delete(n) => out.push(PanelAction::DeleteView(n)),
+            }
+        }
+    }
+
+    /// The header's right-click menu: the metadata columns, a discovery in this
+    /// folder, fields learned before, saved views.
+    fn columns_menu(&self, ui: &mut Ui) -> Option<ColPick> {
+        let mut pick = None;
+        let with = |f: &str| {
+            let mut v = self.fields.clone();
+            v.push(f.to_string());
+            ColPick::Set(v)
+        };
+        for f in &self.fields {
+            if ui.menu_item(f, "✓").clicked {
+                pick = Some(ColPick::Set(self.fields.iter().filter(|x| *x != f).cloned().collect()));
+            }
+        }
+        if !self.fields.is_empty() {
+            ui.separator();
+        }
+        let busy = if self.meta_busy { "…" } else { "" };
+        if ui.menu_item(tr("col_discover"), busy).clicked {
+            pick = Some(ColPick::Discover);
+        }
+        for (f, n) in self.found.iter().filter(|(f, _)| !self.fields.contains(f)) {
+            if ui.menu_item(f, &n.to_string()).clicked {
+                pick = Some(with(f));
+            }
+        }
+        let learned: Vec<&String> = self.learned.iter().filter(|f| !self.fields.contains(f) && !self.found.iter().any(|x| &x.0 == *f)).collect();
+        if !learned.is_empty() {
+            ui.submenu(tr("col_learned"), |ui| {
+                for f in learned {
+                    if ui.menu_item(f, "").clicked {
+                        pick = Some(with(f));
+                    }
+                }
+            });
+        }
+        ui.separator();
+        if !self.views.is_empty() {
+            ui.submenu(tr("col_views"), |ui| {
+                for (n, f) in &self.views {
+                    if ui.menu_item(n, "").clicked {
+                        pick = Some(ColPick::Set(f.clone()));
+                    }
+                }
+            });
+        }
+        if !self.fields.is_empty() && ui.menu_item(tr("col_save_view"), "").clicked {
+            pick = Some(ColPick::Save);
+        }
+        if !self.views.is_empty() {
+            ui.submenu(tr("col_delete_view"), |ui| {
+                for (n, _) in &self.views {
+                    if ui.menu_item(n, "").clicked {
+                        pick = Some(ColPick::Delete(n.clone()));
+                    }
+                }
+            });
+        }
+        if !self.fields.is_empty() && ui.menu_item(tr("col_clear"), "").clicked {
+            pick = Some(ColPick::Set(Vec::new()));
+        }
+        pick
+    }
+
+    /// Paints one entry into `r` (row of the full view or cell of the brief view).
+    /// The file's own icon (exe, ico, lnk) or, for a picture, its thumbnail; from the
+    /// cache or a thread, None meanwhile.
+    fn own_icon(&self, ui: &Ui, i: usize) -> Option<Arc<guirust::image::Image>> {
+        let e = &self.entries[i];
+        let pic = PICTURES.contains(&e.lext.as_str());
+        if e.is_dir || !(pic || OWN_ICON.contains(&e.lext.as_str())) || self.arc.is_some() {
+            return None;
+        }
+        let mut own = self.own.borrow_mut();
+        // Results of earlier threads.
+        for (path, img) in std::mem::take(&mut *self.own_out.lock().unwrap_or_else(|e| e.into_inner())) {
+            own.insert(path, img.map(Arc::new));
+        }
+        if let Some(v) = own.get(&e.path) {
+            return v.clone();
+        }
+        own.insert(e.path.clone(), None);
+        let (path, out, rp) = (e.path.clone(), self.own_out.clone(), ui.repaint_handle());
+        std::thread::spawn(move || {
+            let img = if pic { thumbnail(&path) } else { crate::iconcache::get_or(crate::iconcache::Kind::Icon, &path, || crate::iconcache::extract_icon(&path)) };
+            let img = img.map(|p| guirust::image::Image::from_rgba(p.w, p.h, &p.rgba));
+            if img.is_some() {
+                out.lock().unwrap_or_else(|e| e.into_inner()).push((path, img));
+                rp.request();
+            }
+        });
+        None
+    }
+
+    fn paint_entry(&self, ui: &Ui, r: Rect, i: usize, (active, hovered, brief): (bool, bool, bool), icons: &mut Icons) {
+        let (c, lay) = (theme::p(), theme::l());
+        let base = if active { c.panel_active } else { c.panel };
+        let e = &self.entries[i];
+        let p = ui.painter().clone();
+        if i == self.cursor {
+            cursor_fill(&p, r, active, base);
+        } else if hovered {
+            p.rect(r, lay.radius, theme::over(base, c.hover));
+        } else if i % 2 == 1 && !brief {
+            p.rect(r, 0.0, theme::over(base, c.row_alt));
+        }
+        let on_cursor = i == self.cursor && active;
+        let col = if e.marked {
+            c.marked
+        } else if on_cursor {
+            c.cursor_text
+        } else if e.is_dir {
+            c.dir
+        } else {
+            c.text
+        };
+        let cy = r.center().y;
+        let isz = lay.icon_size;
+        let x0 = r.left() + lay.cell_pad_x;
+        let icon = self.own_icon(ui, i).or_else(|| icons.for_entry(e.is_dir, e.is_parent, &e.lext));
+        if let Some(img) = icon {
+            // Thumbnails keep their aspect ratio inside the icon square.
+            let k = isz / (img.w.max(img.h) as f32).max(1.0);
+            p.image(Rect::from_center_size(pos(x0 + isz * 0.5, cy), vec2(img.w as f32 * k, img.h as f32 * k)), &img, 255);
+        }
+        let tx = x0 + isz + lay.icon_gap;
+        if brief {
+            // Brief view: the whole name in one cell.
+            let clip = Rect::from_min_max(pos(tx - 2.0, r.top()), pos(r.right() - 4.0, r.bottom()));
+            let full = if e.is_dir || e.ext.is_empty() { e.disp.clone() } else { format!("{}.{}", e.disp, e.ext) };
+            gfx::text_elided(&p.with_clip(clip), tx, cy, clip.right() - tx, &full, col);
+            return;
+        }
+        let dim = if on_cursor { c.cursor_text } else { c.text_dim };
+        let cols = self.columns(r);
+        let name_clip = Rect::from_min_max(pos(tx - 2.0, r.top()), pos(cols[0].right(), r.bottom()));
+        gfx::text_elided(&p.with_clip(name_clip), tx, cy, name_clip.right() - tx, &e.disp, col);
+        gfx::text_elided(&p.with_clip(cols[1]), cols[1].left(), cy, cols[1].width(), &e.ext, col);
+        if matches!(self.view, View::Custom(_)) {
+            // The custom column takes the size, date and attribute columns.
+            let span = Rect::from_min_max(cols[2].min, pos(r.right() - 6.0, r.bottom()));
+            gfx::text_left(&p.with_clip(span), span.left(), cy, &e.custom, dim);
+            return;
+        }
+        gfx::text_right(&p, cols[2].right(), cy, &e.size_str, col);
+        gfx::text_left(&p.with_clip(cols[3]), cols[3].left(), cy, &e.date_str, dim);
+        gfx::text_left(&p.with_clip(cols[4]), cols[4].left(), cy, &e.attr, dim);
+        if matches!(self.view, View::Full) {
+            for (f, mc) in self.fields.iter().zip(self.meta_cols(r)) {
+                gfx::text_left(&p.with_clip(mc), mc.left(), cy, self.meta_val(e, f), dim);
+            }
+        }
+    }
+
+    fn list(&mut self, ui: &mut Ui, id: usize, active: bool, icons: &mut Icons, out: &mut Vec<PanelAction>) {
+        let row_h = theme::l().row_height;
+        // Custom column values that arrived for this folder.
+        if let Some((dir, map)) = self.custom_out.lock().unwrap_or_else(|e| e.into_inner()).take() {
+            if dir == self.path {
+                for e in self.entries.iter_mut() {
+                    e.custom = map.get(&e.lname).cloned().unwrap_or_default();
+                }
+                self.meas = None;
+            }
+        }
+        self.poll_meta(out);
+        let rp = ui.repaint_handle();
+        self.poll_counts(rp.clone());
+        self.poll_branch(&rp);
+        self.poll_load(&rp);
+        if let Some(t) = self.loading_text() {
+            ui.label_dim(t);
+        }
+        match self.view {
+            View::Brief => return self.list_brief(ui, id, active, icons, out),
+            View::Thumbs => return self.list_thumbs(ui, id, active, icons, out),
+            _ => {}
+        }
+        let area = ui.available_rect();
+        let need = self.content_w(area.width());
+        let sb = if need > area.width() + 0.5 { theme::l().scrollbar_size } else { 0.0 };
+        let list_h = (area.height() - sb).max(row_h);
+        let mut sa = ScrollArea::vertical().id(&format!("list{id}")).max_height(list_h);
+        if let Some(t) = self.scroll_top.take() {
+            sa = sa.offset(t as f32 * row_h);
+        }
+        if std::mem::take(&mut self.scroll_to_cursor) {
+            let top = self.cursor as f32 * row_h;
+            sa = sa.keep_visible(top, top + row_h);
+        }
+        let mut evs = Vec::new();
+        let res = sa.show_rows(ui, row_h, self.entries.len(), |ui, range| {
+            for i in range {
+                let w = ui.available_width();
+                let r = ui.allocate(vec2(w, row_h));
+                let resp = ui.interact(r, ui.make_id(("row", self.list_gen, i)), Sense::CLICK_AND_DRAG);
+                let wr = self.wide(r);
+                self.paint_entry(ui, wr, i, (active, resp.hovered, false), icons);
+                evs.push(Ev { i, clicked: resp.clicked, double: resp.double_clicked, drag: resp.drag_started, hovered: resp.hovered });
+            }
+        });
+        self.scroll_y = res.offset;
+        self.top_idx = (res.offset / row_h).round() as usize;
+        self.view_h = res.viewport.height();
+        if sb > 0.0 {
+            self.hbar(ui, Rect::from_min_max(pos(area.left(), area.bottom() - sb), area.max), need);
+        }
+        self.mouse(ui, &evs, out);
+    }
+
+    /// The full view's horizontal scroll bar (drag, or Shift+wheel over the list).
+    fn hbar(&mut self, ui: &mut Ui, track: Rect, need: f32) {
+        let c = theme::p();
+        let max_off = (need - track.width()).max(0.0);
+        if ui.input().mods.shift && ui.interact(self.list_rect, ui.make_id("hbar_wheel"), Sense::HOVER).hovered {
+            self.hoff -= ui.input().scroll.y;
+        }
+        let thumb_w = (track.width() / need * track.width()).max(20.0);
+        let thumb_x = |off: f32| track.left() + off / max_off.max(1.0) * (track.width() - thumb_w);
+        let resp = ui.interact(track, ui.make_id(("hbar", self.list_gen)), Sense::CLICK_AND_DRAG);
+        if let (true, Some(p)) = (resp.pressed, ui.input().pointer) {
+            let tx = thumb_x(self.hoff);
+            let g = *self.hgrab.get_or_insert(if p.x >= tx && p.x < tx + thumb_w { p.x - tx } else { thumb_w * 0.5 });
+            self.hoff = ((p.x - g - track.left()) / (track.width() - thumb_w).max(1.0)).clamp(0.0, 1.0) * max_off;
+        } else {
+            self.hgrab = None;
+        }
+        self.hoff = self.hoff.clamp(0.0, max_off);
+        let col = if self.hgrab.is_some() { c.text_dim } else { c.cursor_inactive };
+        ui.painter().rect(Rect::from_min_size(pos(thumb_x(self.hoff), track.top()), vec2(thumb_w, track.height())), 0.0, col);
+    }
+
+    /// Ctrl+F1: names in columns (top to bottom, then the next column), as in TC.
+    fn list_brief(&mut self, ui: &mut Ui, id: usize, active: bool, icons: &mut Icons, out: &mut Vec<PanelAction>) {
+        let lay = theme::l();
+        let row_h = lay.row_height;
+        let area = ui.available_rect();
+        ui.allocate(area.size());
+        let n = self.entries.len();
+        let rows = ((area.height() / row_h).floor() as usize).max(1);
+        // Column width from the longest name, measured once per listing.
+        let widest = match self.brief_w {
+            Some(w) => w,
+            None => {
+                let p = ui.painter();
+                let w = self.entries.iter().map(|e| gfx::width(p, &e.disp) + gfx::width(p, &e.ext)).fold(60.0f32, f32::max).min(360.0);
+                *self.brief_w.insert(w + lay.icon_size + 30.0)
+            }
+        };
+        let vis = ((area.width() / widest).floor() as usize).max(1);
+        let colw = area.width() / vis as f32;
+        let ncols = n.div_ceil(rows).max(1);
+        (self.brief_rows, self.brief_vis) = (rows, vis);
+        let max_first = ncols.saturating_sub(vis);
+        // Wheel scrolls by columns; the cursor stays where it is.
+        let wheel = ui.input().scroll.y;
+        if wheel != 0.0 && ui.interact(area, ui.make_id(("brief_wheel", id)), Sense::HOVER).hovered {
+            self.brief_first = if wheel < 0.0 { self.brief_first + 1 } else { self.brief_first.saturating_sub(1) };
+        }
+        if let Some(t) = self.scroll_top.take() {
+            self.brief_first = t / rows;
+        }
+        if std::mem::take(&mut self.scroll_to_cursor) {
+            let cc = self.cursor / rows;
+            if cc < self.brief_first {
+                self.brief_first = cc;
+            } else if cc >= self.brief_first + vis {
+                self.brief_first = cc + 1 - vis;
+            }
+        }
+        self.brief_first = self.brief_first.min(max_first);
+        self.top_idx = self.brief_first * rows;
+        self.view_h = area.height();
+        let mut evs = Vec::new();
+        for col in self.brief_first..(self.brief_first + vis).min(ncols) {
+            let x = area.left() + (col - self.brief_first) as f32 * colw;
+            for r in 0..rows {
+                let i = col * rows + r;
+                if i >= n {
+                    break;
+                }
+                let cell = Rect::from_min_size(pos(x, area.top() + r as f32 * row_h), vec2(colw - 2.0, row_h));
+                let resp = ui.interact(cell, ui.make_id(("cell", id, self.list_gen, i)), Sense::CLICK_AND_DRAG);
+                self.paint_entry(ui, cell, i, (active, resp.hovered, true), icons);
+                evs.push(Ev { i, clicked: resp.clicked, double: resp.double_clicked, drag: resp.drag_started, hovered: resp.hovered });
+            }
+        }
+        self.mouse(ui, &evs, out);
+    }
+
+    /// Ctrl+Shift+F1: a grid of pictures; only visible ones are decoded, on a thread.
+    fn list_thumbs(&mut self, ui: &mut Ui, id: usize, active: bool, icons: &mut Icons, out: &mut Vec<PanelAction>) {
+        let (c, lay) = (theme::p(), theme::l());
+        let done = std::mem::take(&mut *self.thumb_out.lock().unwrap_or_else(|e| e.into_inner()));
+        for (path, img) in done {
+            self.thumbs.insert(path, img.map(Arc::new));
+        }
+        let box_s = THUMB as f32;
+        let cell_h = box_s + lay.row_height + 12.0;
+        let width = ui.available_width();
+        let cols = ((width / (box_s + 24.0)).floor() as usize).max(1);
+        let colw = width / cols as f32;
+        let n = self.entries.len();
+        let rows = n.div_ceil(cols);
+        self.thumb_cols = cols;
+        self.thumb_rows = ((ui.available_height() / cell_h) as usize).max(1);
+        let mut sa = ScrollArea::vertical().id(&format!("thumbs{id}")).max_height(ui.available_height().max(cell_h));
+        if let Some(t) = self.scroll_top.take() {
+            sa = sa.offset((t / cols) as f32 * cell_h);
+        }
+        if std::mem::take(&mut self.scroll_to_cursor) {
+            let top = (self.cursor / cols) as f32 * cell_h;
+            sa = sa.keep_visible(top, top + cell_h);
+        }
+        let mut evs = Vec::new();
+        let mut want = Vec::new();
+        let res = sa.show_rows(ui, cell_h, rows, |ui, range| {
+            for row in range {
+                let rr = ui.allocate(vec2(width, cell_h));
+                for k in 0..cols {
+                    let i = row * cols + k;
+                    let Some(e) = self.entries.get(i) else { break };
+                    let cell = Rect::from_min_size(pos(rr.left() + k as f32 * colw, rr.top()), vec2(colw - 4.0, cell_h - 4.0));
+                    let resp = ui.interact(cell, ui.make_id(("thumb", id, self.list_gen, i)), Sense::CLICK_AND_DRAG);
+                    let p = ui.painter().clone();
+                    if i == self.cursor {
+                        cursor_fill(&p, cell, active, if active { c.panel_active } else { c.panel });
+                    } else if resp.hovered {
+                        p.rect(cell, lay.radius, c.cursor_inactive);
+                    }
+                    let frame = Rect::from_center_size(pos(cell.center().x, cell.top() + 6.0 + box_s / 2.0), vec2(box_s, box_s));
+                    let pic = PICTURES.contains(&e.lext.as_str()) && !e.is_dir;
+                    match self.thumbs.get(&e.path) {
+                        Some(Some(img)) => {
+                            // Fit inside the square, keep the aspect ratio.
+                            let (w, h) = (img.w as f32, img.h as f32);
+                            let s = (box_s / w.max(h)).min(1.0);
+                            p.image(Rect::from_center_size(frame.center(), vec2(w * s, h * s)), img, 255);
+                        }
+                        None if pic => want.push(e.path.clone()),
+                        _ => {
+                            if let Some(img) = self.own_icon(ui, i).or_else(|| icons.for_entry(e.is_dir, e.is_parent, &e.lext)) {
+                                p.image(Rect::from_center_size(frame.center(), vec2(48.0, 48.0)), &img, 255);
+                            }
+                        }
+                    }
+                    let col = if e.marked { c.marked } else if i == self.cursor && active { c.cursor_text } else if e.is_dir { c.dir } else { c.text };
+                    let full = if e.is_dir || e.ext.is_empty() { e.disp.clone() } else { format!("{}.{}", e.disp, e.ext) };
+                    let tr_ = Rect::from_min_max(pos(cell.left() + 4.0, frame.bottom() + 2.0), pos(cell.right() - 4.0, cell.bottom()));
+                    let tw = gfx::width(&p, &full).min(tr_.width());
+                    gfx::text_elided(&p.with_clip(tr_), tr_.center().x - tw / 2.0, tr_.center().y, tr_.width(), &full, col);
+                    evs.push(Ev { i, clicked: resp.clicked, double: resp.double_clicked, drag: resp.drag_started, hovered: resp.hovered });
+                }
+            }
+        });
+        self.top_idx = (res.offset / cell_h).round() as usize * cols;
+        self.scroll_y = res.offset;
+        self.view_h = res.viewport.height();
+        if !want.is_empty() {
+            // Pending: None until the thread's result replaces it.
+            for w in &want {
+                self.thumbs.insert(w.clone(), None);
+            }
+            let (outq, rp) = (self.thumb_out.clone(), ui.repaint_handle());
+            std::thread::spawn(move || {
+                for path in want {
+                    let img = thumbnail(&path).map(|p| guirust::image::Image::from_rgba(p.w, p.h, &p.rgba));
+                    outq.lock().unwrap_or_else(|e| e.into_inner()).push((path, img));
+                    rp.request();
+                }
+            });
+        }
+        self.mouse(ui, &evs, out);
+    }
+    /// Clicks, drags and right-button marking for the rows just drawn.
+    fn mouse(&mut self, ui: &mut Ui, evs: &[Ev], out: &mut Vec<PanelAction>) {
+        let inp = ui.input();
+        let (ctrl, shift) = (inp.mods.ctrl, inp.mods.shift);
+        let (l_down, r_press, r_down) = (inp.down[0], inp.pressed[1], inp.down[1]);
+        let hovered = evs.iter().find(|e| e.hovered).map(|e| e.i);
+        if !r_down {
+            self.right_mark = None;
+            self.right_hold = None;
+            self.right_menu = false;
+        }
+        if !l_down {
+            self.band = None;
+        }
+        for e in evs.iter().filter(|e| e.drag && !self.entries[e.i].is_parent) {
+            // Left-button mode: dragging from an unmarked row draws a selection band.
+            if self.left_mode && !self.entries[e.i].marked {
+                self.band = Some(e.i);
+            } else {
+                out.push(PanelAction::DragStart(e.i));
+            }
+        }
+        if let (Some(a), Some(b), true) = (self.band, hovered, l_down) {
+            let (lo, hi) = if a <= b { (a, b) } else { (b, a) };
+            for (j, en) in self.entries.iter_mut().enumerate().filter(|(_, e)| !e.is_parent) {
+                en.marked = (lo..=hi).contains(&j);
+            }
+            self.cursor = b;
+        }
+        if self.left_mode {
+            if let Some(i) = hovered.filter(|_| r_press) {
+                self.cursor = i;
+                out.push(PanelAction::ContextMenu(i));
+            }
+        } else if let Some(i) = hovered.filter(|_| !self.right_menu) {
+            if r_press {
+                let state = !self.entries[i].marked;
+                self.right_mark = Some(state);
+                self.set_mark(i, state);
+                self.cursor = i;
+                // Held for half a second on the same row: context menu (TC).
+                self.right_hold = Some((i, Instant::now()));
+                ui.repaint_handle().request_after(Duration::from_millis(520));
+            } else if let (true, Some(state)) = (r_down, self.right_mark) {
+                if self.right_hold.is_some_and(|(h, _)| h != i) {
+                    self.right_hold = None;
+                }
+                match self.right_hold {
+                    Some((h, t)) if t.elapsed() >= Duration::from_millis(500) => {
+                        self.right_hold = None;
+                        self.right_menu = true;
+                        out.push(PanelAction::ContextMenu(h));
+                    }
+                    // An earlier frame (another repaint) must not eat the wake-up:
+                    // ask again for the rest of the half second.
+                    Some((_, t)) => ui.repaint_handle().request_after(Duration::from_millis(520).saturating_sub(t.elapsed())),
+                    None => {
+                        self.set_mark(i, state);
+                        self.cursor = i;
+                    }
+                }
+            }
+        }
+        let Some(e) = evs.iter().find(|e| e.clicked || e.double) else { return };
+        let i = e.i;
+        if e.double {
+            self.cursor = i;
+            out.push(PanelAction::Open);
+            return;
+        }
+        if ctrl {
+            self.cursor = i;
+            self.toggle_mark();
+        } else if shift {
+            if self.left_mode {
+                self.mark_all(false);
+            }
+            let (a, b) = if i >= self.cursor { (self.cursor, i) } else { (i, self.cursor) };
+            for j in a..=b {
+                self.set_mark(j, true);
+            }
+        } else if self.left_mode {
+            // Left-button mode: a click selects just this item.
+            self.mark_all(false);
+            self.set_mark(i, true);
+        }
+        self.cursor = i;
+    }
+    /// Status line: own strip on its own background, text vertically centered.
+    fn status(&self, ui: &mut Ui, r: Rect) {
+        let c = theme::p();
+        let p = ui.painter().with_clip(r);
+        p.hline(r.left(), r.right(), r.top() + 0.5, 1.0, c.cursor_inactive);
+        let (x, cy) = (r.left() + theme::l().cell_pad_x, r.center().y);
+        if let Some(err) = &self.error {
+            gfx::text_left(&p, x, cy, err, c.error);
+            return;
+        }
+        if self.branch_job.is_some() {
+            gfx::text_left(&p, x, cy, tr("branch_reading"), c.text_dim);
+            return;
+        }
+        // Quick filter text first, in the marked color so it is seen.
+        let mut x = x;
+        if let Some(q) = &self.quick {
+            let r = gfx::text_left(&p, x, cy, &trf("quick_filter", &[q]), c.marked);
+            x = r.right() + 12.0;
+        }
+        let (mut files, mut dirs, mut bytes, mut marked, mut mbytes) = (0, 0, 0u64, 0, 0u64);
+        for e in self.entries.iter().filter(|e| !e.is_parent) {
+            if e.is_dir {
+                dirs += 1
+            } else {
+                files += 1;
+                bytes += e.size
+            }
+            if e.marked {
+                marked += 1;
+                mbytes += e.size
+            }
+        }
+        let txt = if marked > 0 {
+            trf("status_marked", &[&marked.to_string(), &fmt_kb(mbytes)])
+        } else {
+            trf("status", &[&dirs.to_string(), &files.to_string(), &fmt_kb(bytes)])
+        };
+        gfx::text_left(&p, x, cy, &txt, if marked > 0 { c.marked } else { c.text_dim });
+    }
+}
+
+/// Drive button layout: (x offset, row, width) per root, wrapped at `width`.
+/// Room for the \\ and .. buttons at the right of the path row.
+const CRUMB_BTNS: f32 = 48.0;
+
+/// Left-to-right flow that wraps: (x, row, width) per item. An item wider than
+/// the whole row gets a row of its own, narrowed to fit.
+pub fn flow(widths: &[f32], width: f32, gap: f32) -> Vec<(f32, usize, f32)> {
+    let width = width.max(1.0);
+    let (mut x, mut row) = (0.0, 0);
+    widths
+        .iter()
+        .map(|&w| {
+            let w = w.min(width);
+            if x > 0.0 && x + w > width {
+                x = 0.0;
+                row += 1;
+            }
+            let slot = (x, row, w);
+            x += w + gap;
+            slot
+        })
+        .collect()
+}
+
+pub fn rows_of(slots: &[(f32, usize, f32)]) -> usize {
+    slots.last().map_or(1, |s| s.1 + 1)
+}
+
+/// Cursor row background: solid accent, or (style `cursor_border`) an accent-tinted
+/// fill. Never an outline (CLAUDE.md 5). The inactive panel's cursor is a plain fill.
+fn cursor_fill(p: &guirust::paint::Painter, r: Rect, active: bool, base: guirust::geom::Color) {
+    let (c, lay) = (theme::p(), theme::l());
+    if !active {
+        p.rect(r, lay.radius_cursor, c.cursor_inactive);
+    } else if lay.cursor_border > 0.0 {
+        p.rect(r, lay.radius_cursor, theme::over(base, c.accent.with_alpha(72)));
+    } else {
+        p.rect(r, lay.radius_cursor, c.accent);
+    }
+}
+
+#[cfg(test)]
+mod big_tests {
+    /// Time to read a big folder: BIG_DIR=<folder> cargo test --release big_listing -- --ignored --nocapture
+    #[test]
+    #[ignore]
+    fn big_listing() {
+        let dir = std::path::PathBuf::from(std::env::var("BIG_DIR").unwrap());
+        let (c, s) = (std::sync::atomic::AtomicUsize::new(0), std::sync::atomic::AtomicBool::new(false));
+        let t = std::time::Instant::now();
+        let (v, _) = super::read_listing(std::fs::read_dir(&dir).unwrap(), &dir, true, (super::SortKey::Name, true, true), &c, &s);
+        eprintln!("{} entries in {:?}", v.len(), t.elapsed());
+    }
+}

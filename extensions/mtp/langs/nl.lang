@@ -1,0 +1,5 @@
+mtp_name = Telefoons (MTP)
+mtp_desc = Telefoons, camera's en spelers die via MTP zijn verbonden, in de panelen
+mtp_gone = Het apparaat is niet meer verbonden
+mtp_not_found = Niet gevonden op het apparaat
+mtp_move = Verplaatsen tussen mappen wordt op dit apparaat niet ondersteund

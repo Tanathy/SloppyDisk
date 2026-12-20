@@ -1,0 +1,17 @@
+[package]
+workspace = "../../source"
+name = "ext_recovery"
+version = "0.1.0"
+edition = "2021"
+description = "Sloppy Disk extension: data recovery"
+
+[lib]
+name = "recovery"
+crate-type = ["cdylib"]
+
+[dependencies]
+sc_api = { path = "../../source/crates/sc_api" }
+guirust = { path = "../../../GUIRUST" }
+
+[dev-dependencies]
+sc_net = { path = "../../source/crates/sc_net" }

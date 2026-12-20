@@ -1,0 +1,235 @@
+//! Native extensions: Rust modules behind one small interface, registered in
+//! `all()`. Next to the data extensions of `extensions.rs` (external programs),
+//! these can draw inside the app. Extension points:
+//! - commands: menu items (Commands menu) with optional default keys;
+//! - panes: views in the third column (tabs next to the terminal);
+//! - folder sources: virtual folders with a drive bar button (network...).
+//!
+//! Adding one: implement `Plugin`, add it to `all()`, its texts go to `extensions/<id>/langs/<code>.lang`.
+//! Each can be switched off in Preferences → Extensions.
+
+use guirust::ui::Ui;
+use guirust::RepaintHandle;
+use std::path::{Path, PathBuf};
+use std::sync::{Mutex, OnceLock};
+
+pub use sc_api::{ColumnJob, Command, Ctx, Outcome, Pane, Plugin, PreviewJob, RemoteFs, VEntry, Viewer};
+
+/// The app's services for extensions (`sc_api::host()`), in the app and in every library.
+static HOST: sc_api::Host = sc_api::Host {
+    tr: crate::i18n::tr,
+    palette: crate::theme::p,
+    layout: crate::theme::l,
+    fmt_size: crate::util::fmt_size,
+    notify,
+    request_repaint,
+    mapped_drives: crate::util::mapped_drives,
+    config_file: crate::util::config_file,
+};
+
+static LOAD_ERRORS: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+/// Every loaded extension; indices stay valid (extensions are only ever added).
+pub fn all() -> Vec<&'static dyn Plugin> {
+    loaded().lock().unwrap_or_else(|e| e.into_inner()).clone()
+}
+
+fn loaded() -> &'static Mutex<Vec<&'static dyn Plugin>> {
+    static ALL: OnceLock<Mutex<Vec<&'static dyn Plugin>>> = OnceLock::new();
+    ALL.get_or_init(|| {
+        sc_api::set_host(&HOST);
+        // Data extensions with tools or folder sources, and native libraries.
+        Mutex::new(crate::extensions::load_all().into_iter().filter_map(instantiate).collect())
+    })
+}
+
+fn instantiate(x: crate::extensions::Extension) -> Option<&'static dyn Plugin> {
+    let p: Box<dyn Plugin> = if let crate::extensions::Kind::Native { library } = &x.kind {
+        match load_native(&x.dir, library, &x.id) {
+            Ok(p) => p,
+            Err(e) => {
+                LOAD_ERRORS.lock().unwrap_or_else(|e| e.into_inner()).push(format!("{}: {e}", x.id));
+                return None;
+            }
+        }
+    } else {
+        Box::new(crate::plugins::ini::IniExt::from(x)?)
+    };
+    // Never dropped: native code and vtables live as long as the app.
+    Some(Box::leak(p))
+}
+
+/// Loads an extension installed while the app runs; false if it could not be loaded.
+pub fn add(dir: &Path) -> bool {
+    let Some(x) = crate::extensions::load_dir(dir) else { return false };
+    let mut all = loaded().lock().unwrap_or_else(|e| e.into_inner());
+    if all.iter().any(|p| p.id() == x.id) {
+        return true;
+    }
+    let Some(p) = instantiate(x) else { return false };
+    all.push(p);
+    drop(all);
+    notify();
+    true
+}
+
+/// Native extensions that could not be loaded: "id: reason".
+pub fn load_errors() -> Vec<String> {
+    LOAD_ERRORS.lock().unwrap_or_else(|e| e.into_inner()).clone()
+}
+
+/// Loads `<library>.dll` from the extension's folder (or, in a
+/// development build, from next to the exe, where cargo puts it).
+fn load_native(dir: &Path, library: &str, id: &str) -> Result<Box<dyn Plugin>, String> {
+    let file = libloading::library_filename(library);
+    let path = [dir.join(&file), crate::util::exe_dir().join(&file)]
+        .into_iter()
+        .find(|p| p.is_file())
+        .ok_or_else(|| format!("{} not found", file.to_string_lossy()))?;
+    // SAFETY: the library is one of ours (extensions/ next to the exe); its ABI string
+    // is checked before anything else of it is used.
+    unsafe {
+        let lib = libloading::Library::new(&path).map_err(|e| e.to_string())?;
+        let abi = *lib.get::<sc_api::AbiFn>(sc_api::SYM_ABI).map_err(|e| e.to_string())?;
+        let theirs = abi();
+        if theirs != sc_api::ABI {
+            return Err(format!("built for {theirs}, the app is {}", sc_api::ABI));
+        }
+        let create = *lib.get::<sc_api::CreateFn>(sc_api::SYM_CREATE).map_err(|e| e.to_string())?;
+        let p = create(&HOST, Box::new(crate::vault::Scoped(id.to_string())));
+        // Never unloaded: the plugin's code and vtable live in it.
+        std::mem::forget(lib);
+        Ok(p)
+    }
+}
+
+static DISABLED: Mutex<Vec<String>> = Mutex::new(Vec::new());
+static GEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static REPAINT: OnceLock<RepaintHandle> = OnceLock::new();
+
+/// The app's repaint handle, for extensions that finish work in the background.
+pub fn set_repaint(h: &RepaintHandle) {
+    let _ = REPAINT.get_or_init(|| h.clone());
+}
+
+/// An extension's virtual folders changed (a background scan ended): panels re-list.
+pub fn notify() {
+    GEN.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    if let Some(h) = REPAINT.get() {
+        h.request();
+    }
+}
+
+/// Bumped by `notify`; the app compares it once a frame.
+pub fn generation() -> u64 {
+    GEN.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// Ids switched off in the preferences (`ext_disabled`).
+pub fn set_disabled(ids: &[String]) {
+    *DISABLED.lock().unwrap_or_else(|e| e.into_inner()) = ids.to_vec();
+}
+
+pub fn enabled() -> impl Iterator<Item = &'static dyn Plugin> {
+    let off = DISABLED.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    all().into_iter().filter(move |p| !off.iter().any(|d| d == p.id()))
+}
+
+pub fn list(path: &Path) -> Option<std::io::Result<Vec<VEntry>>> {
+    enabled().find_map(|p| p.list(path))
+}
+
+pub fn delete(items: &[PathBuf]) -> Option<std::io::Result<()>> {
+    enabled().find_map(|p| p.delete(items))
+}
+
+pub fn parent(path: &Path) -> Option<PathBuf> {
+    enabled().find_map(|p| p.parent(path))
+}
+
+/// The remote file system (FTP, SFTP, S3...) a virtual path belongs to.
+pub fn remote(path: &Path) -> Option<std::sync::Arc<dyn RemoteFs>> {
+    enabled().find_map(|p| p.remote(path))
+}
+
+/// Asks for a frame from a background thread (no-op before the first frame).
+pub fn request_repaint() {
+    if let Some(h) = REPAINT.get() {
+        h.request();
+    }
+}
+
+/// The first enabled extension that previews `file`: (its name, the job).
+pub fn preview(file: &Path, dir: &Path) -> Option<(String, PreviewJob)> {
+    enabled().find_map(|p| p.preview(file, dir).map(|j| (p.name(), j)))
+}
+
+/// An enabled extension's quick view shows files with this extension (any case).
+pub fn viewable(ext: &str) -> bool {
+    let ext = ext.to_lowercase();
+    enabled().any(|p| p.view_formats().contains(&ext.as_str()))
+}
+
+/// The quick view of the first enabled extension that has one.
+pub fn new_viewer() -> Option<Box<dyn Viewer>> {
+    enabled().find_map(|p| p.viewer())
+}
+
+pub fn roots() -> Vec<(String, PathBuf)> {
+    enabled().flat_map(|p| p.roots()).collect()
+}
+
+/// Third column: terminal and extension views as tabs.
+pub enum Tab {
+    Term(guirust::term::Terminal),
+    Pane(Box<dyn Pane>),
+}
+
+impl Tab {
+    pub fn title(&self) -> String {
+        match self {
+            Tab::Term(t) => {
+                let t = t.title();
+                if t.is_empty() { "CMD".into() } else { t }
+            }
+            Tab::Pane(p) => p.title(),
+        }
+    }
+}
+
+/// Another program's window as a third-column tab (an external editor next to the
+/// terminal). Hidden with its tab; closing the tab gives the window back as a
+/// window of its own, so nothing unsaved in it is lost. Store apps (the Windows 11
+/// Notepad) cannot be embedded: they open in their own window, the tab says so.
+pub struct EmbedPane {
+    name: String,
+    e: guirust::embed::Embedded,
+}
+
+impl EmbedPane {
+    /// Starts `program` with `args` (already expanded: `extensions::expand`).
+    pub fn spawn(name: String, program: &str, args: &[String], repaint: &RepaintHandle) -> std::io::Result<Self> {
+        Ok(EmbedPane { name, e: guirust::embed::Embedded::spawn(program, args, repaint)? })
+    }
+
+    /// The program closed its window: the tab can go.
+    pub fn gone(&self) -> bool {
+        self.e.gone() && self.e.reason().is_empty()
+    }
+}
+
+impl Pane for EmbedPane {
+    fn title(&self) -> String {
+        let t = self.e.title();
+        if t.is_empty() { self.name.clone() } else { t }
+    }
+
+    fn ui(&mut self, ui: &mut Ui) {
+        let size = guirust::geom::vec2(ui.available_width(), ui.available_height());
+        ui.embedded(&mut self.e, size);
+    }
+
+    fn closed(&self) -> bool {
+        self.gone()
+    }
+}

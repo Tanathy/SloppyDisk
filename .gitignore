@@ -1,0 +1,8 @@
+/*
+!/.gitignore
+!/source/
+!/extensions/
+!/data/
+!/releases/
+/releases/*/*
+!/releases/*/manifest.json

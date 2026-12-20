@@ -1,0 +1,5 @@
+mtp_name = Téléphones (MTP)
+mtp_desc = Téléphones, appareils photo et lecteurs connectés en MTP, dans les panneaux
+mtp_gone = L’appareil n’est plus connecté
+mtp_not_found = Introuvable sur l’appareil
+mtp_move = Cet appareil ne permet pas de déplacer entre dossiers

@@ -1,0 +1,4 @@
+net_name = Sieć
+net_desc = Przegląda podłączone dyski, lokalizacje sieciowe, komputery i ich udziały.
+net_open = Otoczenie sieciowe
+net_root_label = Sieć

@@ -1,0 +1,4 @@
+net_name = Netzwerk
+net_desc = Durchsucht verbundene Laufwerke, Netzwerkorte, Computer und ihre Freigaben.
+net_open = Netzwerkumgebung
+net_root_label = Netzwerk

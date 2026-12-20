@@ -1,0 +1,4 @@
+no_preview = Keine Vorschau
+image_viewer_desc = Bildvorschau im Bereich des anderen Panels (F3, Strg+Q)
+image_too_large = Bild zu groß für die Schnellansicht
+image_bad = Beschädigtes oder nicht unterstütztes Bild

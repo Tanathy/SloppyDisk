@@ -1,0 +1,5 @@
+mtp_name = Phones (MTP)
+mtp_desc = Phones, cameras and players connected over MTP, in the panels
+mtp_gone = The device is no longer connected
+mtp_not_found = Not found on the device
+mtp_move = Moving between folders is not supported on this device

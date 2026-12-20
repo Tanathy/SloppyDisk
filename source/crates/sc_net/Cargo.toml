@@ -1,0 +1,13 @@
+[package]
+name = "sc_net"
+version = "0.1.0"
+edition = "2021"
+description = "Shared parts of Sloppy Disk's network test extensions: TLS setup, byte formats, log view"
+
+[dependencies]
+sc_api = { path = "../sc_api" }
+guirust = { path = "../../../../GUIRUST" }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12", "logging"] }
+rustls-platform-verifier = "0.7"
+sha2 = "0.10"
+chrono = { version = "0.4", default-features = false, features = ["clock"] }

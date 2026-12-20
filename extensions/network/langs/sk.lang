@@ -1,0 +1,4 @@
+net_name = Sieť
+net_desc = Prehliada pripojené jednotky, sieťové umiestnenia, počítače a ich zdieľania.
+net_open = Okolité počítače
+net_root_label = Sieť

@@ -1,0 +1,10 @@
+err_password = Parolă greșită sau lipsă
+err_not_archive = Arhivă neacceptată
+err_readonly_archive = Acest format conține un singur fișier și nu poate fi modificat
+err_single_file = Acest format poate conține un singur fișier (pentru dosare folosește tar.*)
+archive_name = Arhive
+archive_desc = zip, 7z, tar, gz, bz2, xz, zst ca dosare: răsfoire, dezarhivare, arhivare, modificare
+archive_default_format = Format implicit de arhivare
+err_split_readonly = O arhivă împărțită nu poate fi modificată
+err_volume_fit = {0} nu încape în limită: comprimat {1}, limita {2}
+err_volume_many = Prea multe volume: mărimea volumului e prea mică

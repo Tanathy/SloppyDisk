@@ -1,0 +1,5 @@
+mtp_name = Telefóny (MTP)
+mtp_desc = Telefóny, fotoaparáty a prehrávače pripojené cez MTP, v paneloch
+mtp_gone = Zariadenie už nie je pripojené
+mtp_not_found = Na zariadení sa nenašlo
+mtp_move = Toto zariadenie nepodporuje presun medzi priečinkami

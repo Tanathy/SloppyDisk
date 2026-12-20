@@ -1,0 +1,271 @@
+//! User preferences in `data/config/sloppydisk.ini` (`key=value`).
+
+pub struct Settings {
+    pub lang: String,
+    pub style: String,
+    pub show_hidden: bool,
+    pub dirs_first: bool,
+    pub confirm_delete: bool,
+    /// Extension ids switched off in Preferences.
+    pub ext_disabled: Vec<String>,
+    /// F3 on an image: external program (true) or the built-in quick view.
+    pub viewer_use_external: bool,
+    pub viewer_path: String,
+    /// Argument template: %F file, %N name, %P dir, %T other panel, %S selection.
+    pub viewer_args: String,
+    /// F4 editor; empty path = Notepad.
+    pub editor_path: String,
+    pub editor_args: String,
+    /// F4 runs the editor in the built-in terminal (Vim, Neovim, nano).
+    pub editor_term: bool,
+    /// F4 embeds the editor's window in the third column (Windows, classic programs).
+    pub editor_embed: bool,
+    /// F3 on a video / on other files; empty path = OS default application.
+    pub video_path: String,
+    pub video_args: String,
+    pub text_path: String,
+    pub text_args: String,
+    /// Shortcut overrides: (action id, "Ctrl+X; F2"). Missing ids use the TC defaults.
+    pub keys: Vec<(String, String)>,
+    /// Column boundaries as fractions of the width: two panels, and with the terminal column.
+    pub split2: [f32; 1],
+    pub split3: [f32; 2],
+    /// List column widths (Ext, Size, Date, Attr); 0 = the style's default.
+    pub col_w: [f32; 4],
+    /// Metadata columns of the left and right panel.
+    pub fields: [Vec<String>; 2],
+    /// Saved column sets: (name, fields).
+    pub views: Vec<(String, Vec<String>)>,
+    /// Fields discoveries found, most recent first.
+    pub learned: Vec<String>,
+    /// Terminal font: a file path, or a font file name looked up in the system font folders. Empty: bundled.
+    pub term_font: String,
+    /// UI font (Proportional family): same lookup as `term_font`. Empty: bundled.
+    pub ui_font: String,
+    /// Copy engine tuning (speed limit, verification, buffer); keys owned by copy.rs.
+    pub copy: crate::copy::Tuning,
+    pub term_font_size: f32,
+    /// TC `UseRightButton=0`: the left button selects (rubber band), right opens the menu.
+    pub left_button: bool,
+    /// Space steps to the next row after marking (TC default).
+    pub space_moves: bool,
+    /// Button bar icon size: 16, 24 or 32 px.
+    pub toolbar_icon: u32,
+    /// Button bar: 1 = one row that scrolls, 2 = wraps to at most two rows.
+    pub toolbar_rows: u32,
+    /// Button bar: text under the icons.
+    pub toolbar_labels: bool,
+    /// F8/Delete to the recycle bin; Shift+F8/Shift+Delete then deletes directly (and vice versa).
+    pub delete_to_trash: bool,
+    /// Command line history (newest first), Directory hotlist (Ctrl+D), Num+ masks (newest first).
+    pub cmd_history: Vec<String>,
+    pub hotlist: Vec<String>,
+    pub mask_history: Vec<String>,
+    /// F5/F6 target folders (newest first).
+    pub dest_history: Vec<String>,
+    /// Left and right panel folders at the last exit.
+    pub paths: Vec<String>,
+    /// Last folder per drive, newest first.
+    pub drive_paths: Vec<String>,
+}
+
+fn path() -> std::path::PathBuf {
+    let path = crate::util::config_file("sloppydisk.ini");
+    // The app was SillyCommander before 0.89b.
+    let old = path.with_file_name("sillycommander.ini");
+    if !path.exists() && old.is_file() {
+        let _ = std::fs::rename(&old, &path);
+    }
+    path
+}
+
+fn default_viewer() -> String {
+    r"C:\Program Files\IrfanView\i_view64.exe".into()
+}
+
+fn default_editor() -> String {
+    "notepad.exe".into()
+}
+
+impl Settings {
+    pub fn load() -> Self {
+        let mut s = Settings {
+            lang: String::new(),
+            style: "dark".into(),
+            show_hidden: false,
+            dirs_first: true,
+            confirm_delete: true,
+            ext_disabled: Vec::new(),
+            viewer_use_external: true,
+            viewer_path: default_viewer(),
+            viewer_args: "\"%F\"".into(),
+            editor_path: default_editor(),
+            editor_args: "\"%F\"".into(),
+            editor_term: false,
+            editor_embed: false,
+            video_path: String::new(),
+            video_args: "\"%F\"".into(),
+            text_path: String::new(),
+            text_args: "\"%F\"".into(),
+            keys: Vec::new(),
+            split2: [0.5],
+            split3: [1.0 / 3.0, 2.0 / 3.0],
+            col_w: [0.0; 4],
+            fields: Default::default(),
+            views: Vec::new(),
+            learned: Vec::new(),
+            term_font: String::new(),
+            ui_font: String::new(),
+            copy: Default::default(),
+            term_font_size: 14.0,
+            left_button: false,
+            space_moves: true,
+            toolbar_icon: 32,
+            toolbar_rows: 1,
+            toolbar_labels: true,
+            delete_to_trash: true,
+            cmd_history: Vec::new(),
+            hotlist: Vec::new(),
+            mask_history: Vec::new(),
+            dest_history: Vec::new(),
+            paths: Vec::new(),
+            drive_paths: Vec::new(),
+        };
+        if let Ok(text) = std::fs::read_to_string(path()) {
+            for line in text.lines() {
+                let Some((k, v)) = line.split_once('=') else { continue };
+                let (k, v) = (k.trim(), v.trim());
+                let b = v == "1" || v == "true";
+                match k {
+                    "lang" => s.lang = v.into(),
+                    "style" => s.style = v.into(),
+                    "show_hidden" => s.show_hidden = b,
+                    "dirs_first" => s.dirs_first = b,
+                    "confirm_delete" => s.confirm_delete = b,
+                    "ext_disabled" => s.ext_disabled = v.split(',').map(|x| x.trim().to_string()).filter(|x| !x.is_empty()).collect(),
+                    "viewer_use_external" => s.viewer_use_external = b,
+                    "viewer_path" => s.viewer_path = v.into(),
+                    "viewer_args" => s.viewer_args = v.into(),
+                    "editor_path" => s.editor_path = v.into(),
+                    "editor_args" => s.editor_args = v.into(),
+                    "editor_term" => s.editor_term = b,
+                    "editor_embed" => s.editor_embed = b,
+                    "video_path" => s.video_path = v.into(),
+                    "video_args" => s.video_args = v.into(),
+                    "text_path" => s.text_path = v.into(),
+                    "text_args" => s.text_args = v.into(),
+                    "split2" => read_fracs(v, &mut s.split2),
+                    "split3" => read_fracs(v, &mut s.split3),
+                    "col_w" => {
+                        let w: Vec<f32> = v.split(',').filter_map(|x| x.trim().parse().ok()).collect();
+                        if w.len() == 4 && w.iter().all(|x| (0.0..=600.0).contains(x)) {
+                            s.col_w.copy_from_slice(&w);
+                        }
+                    }
+                    "fields0" | "fields1" => s.fields[usize::from(k == "fields1")] = split_bar(v),
+                    "learned" => s.learned = split_bar(v),
+                    "view" => {
+                        let mut f = split_bar(v);
+                        if !f.is_empty() {
+                            let name = f.remove(0);
+                            s.views.push((name, f));
+                        }
+                    }
+                    "term_font" => s.term_font = v.into(),
+                    "ui_font" => s.ui_font = v.into(),
+                    "left_button" => s.left_button = b,
+                    "space_moves" => s.space_moves = b,
+                    "toolbar_rows" => s.toolbar_rows = if v == "2" { 2 } else { 1 },
+                    "toolbar_labels" => s.toolbar_labels = b,
+                    "toolbar_icon" => s.toolbar_icon = v.parse().ok().filter(|n| [16, 24, 32].contains(n)).unwrap_or(32),
+                    "delete_to_trash" => s.delete_to_trash = b,
+                    // Lists: one line per item, in order.
+                    "cmd" => s.cmd_history.push(v.into()),
+                    "hot" => s.hotlist.push(v.into()),
+                    "mask" => s.mask_history.push(v.into()),
+                    "dst" => s.dest_history.push(v.into()),
+                    "path" => s.paths.push(v.into()),
+                    "drv" => s.drive_paths.push(v.into()),
+                    "term_font_size" => s.term_font_size = v.parse::<f32>().unwrap_or(14.0).clamp(8.0, 32.0),
+                    _ if s.copy.load_kv(k, v) => {}
+                    _ => {
+                        if let Some(id) = k.strip_prefix("key.") {
+                            s.keys.push((id.into(), v.into()));
+                        }
+                    }
+                }
+            }
+        }
+        if s.lang.is_empty() {
+            let sys = crate::i18n::system_lang();
+            s.lang = if crate::i18n::available().contains(&sys) { sys } else { "en".into() };
+        }
+        s
+    }
+
+    pub fn key(&self, id: &str) -> Option<&str> {
+        self.keys.iter().find(|(k, _)| k == id).map(|(_, v)| v.as_str())
+    }
+
+    pub fn save(&self) {
+        let mut text = format!(
+            "lang={}\nstyle={}\nshow_hidden={}\ndirs_first={}\nconfirm_delete={}\next_disabled={}\n\
+             viewer_use_external={}\nviewer_path={}\nviewer_args={}\neditor_path={}\neditor_args={}\n",
+            self.lang,
+            self.style,
+            self.show_hidden,
+            self.dirs_first,
+            self.confirm_delete,
+            self.ext_disabled.join(","),
+            self.viewer_use_external,
+            self.viewer_path,
+            self.viewer_args,
+            self.editor_path,
+            self.editor_args,
+        );
+        let fracs = |v: &[f32]| v.iter().map(|f| format!("{f:.4}")).collect::<Vec<_>>().join(",");
+        text.push_str(&format!("split2={}\nsplit3={}\n", fracs(&self.split2), fracs(&self.split3)));
+        text.push_str(&format!("col_w={}\n", self.col_w.map(|w| w.to_string()).join(",")));
+        text.push_str(&format!("term_font={}\nterm_font_size={}\nui_font={}\n", self.term_font, self.term_font_size, self.ui_font));
+        text.push_str(&self.copy.ini());
+        text.push_str(&format!("editor_term={}\neditor_embed={}\n", self.editor_term, self.editor_embed));
+        text.push_str(&format!("video_path={}\nvideo_args={}\ntext_path={}\ntext_args={}\n", self.video_path, self.video_args, self.text_path, self.text_args));
+        text.push_str(&format!("left_button={}\nspace_moves={}\ntoolbar_icon={}\ntoolbar_rows={}\ntoolbar_labels={}\ndelete_to_trash={}\n", self.left_button, self.space_moves, self.toolbar_icon, self.toolbar_rows, self.toolbar_labels, self.delete_to_trash));
+        for (k, list) in [("cmd", &self.cmd_history), ("hot", &self.hotlist), ("mask", &self.mask_history), ("dst", &self.dest_history), ("path", &self.paths), ("drv", &self.drive_paths)] {
+            for v in list {
+                text.push_str(&format!("{k}={v}\n"));
+            }
+        }
+        text.push_str(&format!("fields0={}\nfields1={}\nlearned={}\n", self.fields[0].join("|"), self.fields[1].join("|"), self.learned.join("|")));
+        for (n, f) in &self.views {
+            text.push_str(&format!("view={n}|{}\n", f.join("|")));
+        }
+        for (id, v) in &self.keys {
+            text.push_str(&format!("key.{id}={v}\n"));
+        }
+        let _ = std::fs::write(path(), text);
+    }
+}
+
+fn split_bar(v: &str) -> Vec<String> {
+    v.split('|').map(str::trim).filter(|x| !x.is_empty()).map(String::from).collect()
+}
+
+/// "0.3,0.7" into `out`, only if every value is valid and increasing.
+fn read_fracs(v: &str, out: &mut [f32]) {
+    let vals: Vec<f32> = v.split(',').filter_map(|x| x.trim().parse().ok()).collect();
+    let ok = vals.len() == out.len() && vals.iter().all(|f| (0.05..=0.95).contains(f)) && vals.windows(2).all(|w| w[0] < w[1]);
+    if ok {
+        out.copy_from_slice(&vals);
+    }
+}
+/// Puts `v` first in a most-recent-first list, without duplicates, at most `max` long.
+pub fn remember(list: &mut Vec<String>, v: &str, max: usize) {
+    let v = v.trim();
+    if v.is_empty() {
+        return;
+    }
+    list.retain(|x| x != v);
+    list.insert(0, v.to_string());
+    list.truncate(max);
+}

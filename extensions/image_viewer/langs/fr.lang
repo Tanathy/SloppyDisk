@@ -1,0 +1,4 @@
+no_preview = Pas d’aperçu
+image_viewer_desc = Aperçu d’image à la place de l’autre panneau (F3, Ctrl+Q)
+image_too_large = Image trop grande pour l’aperçu rapide
+image_bad = Image endommagée ou non prise en charge

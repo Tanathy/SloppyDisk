@@ -1,0 +1,13 @@
+[package]
+workspace = "../../source"
+name = "ext_metadata"
+version = "0.1.0"
+edition = "2021"
+description = "Sloppy Disk extension: fields read from inside files (EXIF, PNG text, ID3, FLAC) for list columns"
+
+[lib]
+name = "metadata"
+crate-type = ["cdylib"]
+
+[dependencies]
+sc_api = { path = "../../source/crates/sc_api" }

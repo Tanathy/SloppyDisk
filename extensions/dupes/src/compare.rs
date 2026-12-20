@@ -1,0 +1,428 @@
+//! Telling copies from look-alikes. Two stages:
+//! 1. a 64-bit difference hash (9x8 grey) groups candidates; it ignores size,
+//!    re-compression and noise;
+//! 2. each candidate is compared with the image kept, block by block, on a small
+//!    blurred, brightness/contrast-matched version. Noise raises every block a
+//!    little; a changed object (a collar on one, none on the other) raises a few
+//!    neighbouring blocks far above that floor.
+
+use image::imageops::FilterType;
+use image::{DynamicImage, GrayImage, RgbImage};
+
+/// Side of the compared version: downscaling averages noise away.
+pub const SIDE: u32 = 128;
+/// Blocks per side; a block is SIDE / GRID px.
+const GRID: usize = 16;
+const BLOCK: usize = SIDE as usize / GRID;
+/// A block differs above this mean difference (0..255 per channel)...
+const ABS_LIMIT: f32 = 16.0;
+/// ...and above this many times the image's typical (median) block difference.
+const NOISE_FACTOR: f32 = 3.0;
+/// One differing block alone counts only when it is this strong.
+const STRONG: f32 = 40.0;
+/// Below this largest block difference the pictures are identical.
+const SAME: f32 = 4.0;
+/// More differing blocks than this share: another picture, not a variant.
+const OTHER: f32 = 0.35;
+/// A typical (median) block differing this much is no noise: another picture.
+const OTHER_MEDIAN: f32 = 14.0;
+
+pub fn dhash(img: &DynamicImage) -> u64 {
+    let g = img.resize_exact(9, 8, FilterType::Triangle).to_luma8();
+    let mut h = 0u64;
+    for y in 0..8 {
+        for x in 0..8 {
+            h = (h << 1) | (g.get_pixel(x, y)[0] > g.get_pixel(x + 1, y)[0]) as u64;
+        }
+    }
+    h
+}
+
+pub fn distance(a: u64, b: u64) -> u32 {
+    (a ^ b).count_ones()
+}
+
+/// The compared version: SIDE x SIDE, colour, box-blurred, as floats.
+pub struct Probe(Vec<[f32; 3]>);
+
+pub fn probe(img: &DynamicImage) -> Probe {
+    let small: RgbImage = img.resize_exact(SIDE, SIDE, FilterType::Triangle).to_rgb8();
+    let n = SIDE as usize;
+    let at = |x: usize, y: usize| small.get_pixel(x as u32, y as u32).0;
+    let mut v = vec![[0f32; 3]; n * n];
+    for y in 0..n {
+        for x in 0..n {
+            let mut s = [0f32; 3];
+            let mut k = 0.0;
+            for yy in y.saturating_sub(1)..(y + 2).min(n) {
+                for xx in x.saturating_sub(1)..(x + 2).min(n) {
+                    let p = at(xx, yy);
+                    for c in 0..3 {
+                        s[c] += p[c] as f32;
+                    }
+                    k += 1.0;
+                }
+            }
+            v[y * n + x] = s.map(|t| t / k);
+        }
+    }
+    Probe(v)
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Verdict {
+    /// The same picture (maybe another size or format).
+    Same,
+    /// The same content with visible loss: noise, compression, blur.
+    Worse,
+    /// Looks alike but something is different; the region in 0..1 coordinates
+    /// (left, top, right, bottom).
+    Differs([f32; 4]),
+    /// A cut-out of the image kept: the part of it this one shows (0..1).
+    Crop([f32; 4]),
+}
+
+/// Crop search: grey versions at three widths (a pyramid).
+pub struct Shape {
+    levels: [GrayImage; 3],
+    /// Height / width.
+    aspect: f32,
+    /// The coarse pass runs for every pair: its templates (as a part) and running
+    /// sums (as a whole) are made once per picture.
+    coarse: Vec<Tmpl>,
+    sums: Integral,
+}
+
+/// The picture at the coarsest level, shrunk to a share `f` of a whole's width.
+struct Tmpl {
+    f: f32,
+    w: usize,
+    h: usize,
+    /// Mean removed: the correlation needs only Σ a·t.
+    px: Vec<f32>,
+    /// sqrt(Σ t²) of the mean-free pixels.
+    norm: f32,
+}
+
+/// Summed-area tables of the coarsest level: (w+1) × (h+1).
+struct Integral {
+    w: usize,
+    h: usize,
+    px: Vec<f32>,
+    s: Vec<f64>,
+    sq: Vec<f64>,
+}
+
+impl Integral {
+    fn new(img: &GrayImage) -> Self {
+        let (w, h) = (img.width() as usize, img.height() as usize);
+        let px: Vec<f32> = img.as_raw().iter().map(|&v| v as f32).collect();
+        let (mut s, mut sq) = (vec![0f64; (w + 1) * (h + 1)], vec![0f64; (w + 1) * (h + 1)]);
+        for y in 0..h {
+            let (mut rs, mut rq) = (0f64, 0f64);
+            for x in 0..w {
+                let v = px[y * w + x] as f64;
+                rs += v;
+                rq += v * v;
+                s[(y + 1) * (w + 1) + x + 1] = s[y * (w + 1) + x + 1] + rs;
+                sq[(y + 1) * (w + 1) + x + 1] = sq[y * (w + 1) + x + 1] + rq;
+            }
+        }
+        Integral { w, h, px, s, sq }
+    }
+
+    fn rect(t: &[f64], stride: usize, x: usize, y: usize, w: usize, h: usize) -> f64 {
+        t[(y + h) * stride + x + w] - t[y * stride + x + w] - t[(y + h) * stride + x] + t[y * stride + x]
+    }
+}
+
+/// Part width / whole width tried in the coarse pass; the finer levels refine it.
+const COARSE_STEPS: usize = 14;
+
+fn coarse_templates(lv0: &GrayImage, aspect: f32) -> Vec<Tmpl> {
+    (0..COARSE_STEPS)
+        .filter_map(|i| {
+            let f = 0.30 + i as f32 * 0.05;
+            let w = (WIDTHS[0] as f32 * f).round() as u32;
+            let h = (w as f32 * aspect).round() as u32;
+            if w < 6 || h < 4 {
+                return None;
+            }
+            let t = image::imageops::resize(lv0, w, h, FilterType::Triangle);
+            let mut px: Vec<f32> = t.as_raw().iter().map(|&v| v as f32).collect();
+            let m = px.iter().sum::<f32>() / px.len() as f32;
+            px.iter_mut().for_each(|v| *v -= m);
+            let norm = px.iter().map(|v| v * v).sum::<f32>().sqrt();
+            (norm >= 1.0).then_some(Tmpl { f, w: w as usize, h: h as usize, px, norm })
+        })
+        .collect()
+}
+
+/// The coarse pass: best (score, scale, x, y) of `part`'s templates anywhere in `whole`.
+fn coarse(whole: &Integral, part: &[Tmpl]) -> Option<(f32, f32, u32, u32)> {
+    let stride = whole.w + 1;
+    let mut best: Option<(f32, f32, u32, u32)> = None;
+    for t in part {
+        if t.w > whole.w || t.h > whole.h {
+            continue;
+        }
+        let n = (t.w * t.h) as f64;
+        for y in 0..=whole.h - t.h {
+            for x in 0..=whole.w - t.w {
+                let sa = Integral::rect(&whole.s, stride, x, y, t.w, t.h);
+                let va = Integral::rect(&whole.sq, stride, x, y, t.w, t.h) - sa * sa / n;
+                if va < 1.0 {
+                    continue;
+                }
+                let mut sab = 0f32;
+                for ty in 0..t.h {
+                    let row = &whole.px[(y + ty) * whole.w + x..][..t.w];
+                    sab += row.iter().zip(&t.px[ty * t.w..][..t.w]).map(|(a, b)| a * b).sum::<f32>();
+                }
+                let sc = sab / (va.sqrt() as f32 * t.norm);
+                if best.is_none_or(|b| sc > b.0) {
+                    best = Some((sc, t.f, x as u32, y as u32));
+                }
+            }
+        }
+    }
+    best
+}
+
+const WIDTHS: [u32; 3] = [16, 32, 96];
+/// Correlation a placement needs at each level to be looked at closer; the last one calls it a crop.
+const MIN_SCORE: [f32; 3] = [0.75, 0.85, 0.92];
+
+pub fn shape(img: &DynamicImage) -> Shape {
+    let (w, h) = (img.width().max(1), img.height().max(1));
+    let aspect = h as f32 / w as f32;
+    let grey = |side: u32| img.resize_exact(side, ((side as f32 * aspect).round() as u32).max(1), FilterType::Triangle).to_luma8();
+    let levels = WIDTHS.map(grey);
+    let coarse = coarse_templates(&levels[0], aspect);
+    let sums = Integral::new(&levels[0]);
+    Shape { levels, aspect, coarse, sums }
+}
+
+/// Normalized cross-correlation of `t` placed at (x, y) in `img`: 1 = same pattern,
+/// whatever the brightness and contrast.
+fn ncc(img: &GrayImage, t: &GrayImage, x: u32, y: u32) -> f32 {
+    let n = (t.width() * t.height()) as f32;
+    let (mut sa, mut sb, mut saa, mut sbb, mut sab) = (0f32, 0f32, 0f32, 0f32, 0f32);
+    for ty in 0..t.height() {
+        for tx in 0..t.width() {
+            let a = img.get_pixel(x + tx, y + ty)[0] as f32;
+            let b = t.get_pixel(tx, ty)[0] as f32;
+            sa += a;
+            sb += b;
+            saa += a * a;
+            sbb += b * b;
+            sab += a * b;
+        }
+    }
+    let va = saa - sa * sa / n;
+    let vb = sbb - sb * sb / n;
+    if va < 1.0 || vb < 1.0 {
+        return 0.0;
+    }
+    (sab - sa * sb / n) / (va * vb).sqrt()
+}
+
+/// Best placement of `part` in `whole` at pyramid level `lv`: scales `fs` (part width /
+/// whole width), positions within `near` px of `around`.
+/// (score, scale, x, y) in that level's pixels.
+fn search(whole: &Shape, part: &Shape, lv: usize, fs: &[f32], around: (f32, f32), near: i64) -> Option<(f32, f32, u32, u32)> {
+    let img = &whole.levels[lv];
+    let src = &part.levels[lv];
+    let mut best: Option<(f32, f32, u32, u32)> = None;
+    for &f in fs {
+        let tw = (WIDTHS[lv] as f32 * f).round() as u32;
+        let th = (tw as f32 * part.aspect).round() as u32;
+        if tw < 6 || th < 4 || tw > img.width() || th > img.height() {
+            continue;
+        }
+        let t = image::imageops::resize(src, tw, th, FilterType::Triangle);
+        let (ax, ay) = (around.0 as i64, around.1 as i64);
+        let (xs, ys) = ((ax - near)..=(ax + near), (ay - near)..=(ay + near));
+        for y in ys {
+            for x in xs.clone() {
+                if x < 0 || y < 0 || x as u32 + tw > img.width() || y as u32 + th > img.height() {
+                    continue;
+                }
+                let sc = ncc(img, &t, x as u32, y as u32);
+                if best.is_none_or(|b| sc > b.0) {
+                    best = Some((sc, f, x as u32, y as u32));
+                }
+            }
+        }
+    }
+    best
+}
+
+/// Is `part` a cut-out of `whole`? The region of `whole` it shows (0..1). Sizes from
+/// 30 % to 95 % of the width; each pyramid level refines the one before.
+pub fn crop_of(whole: &Shape, part: &Shape) -> Option<[f32; 4]> {
+    let (mut s, mut f, mut x, mut y) = coarse(&whole.sums, &part.coarse)?;
+    for lv in 0..3 {
+        if lv > 0 {
+            let k = WIDTHS[lv] as f32 / WIDTHS[lv - 1] as f32;
+            let fs: Vec<f32> = [-0.04, -0.02, 0.0, 0.02, 0.04].iter().map(|d| f + d).collect();
+            (s, f, x, y) = search(whole, part, lv, &fs, (x as f32 * k, y as f32 * k), k.ceil() as i64 + 1)?;
+        }
+        if s < MIN_SCORE[lv] {
+            return None;
+        }
+    }
+    let img = &whole.levels[2];
+    let tw = (WIDTHS[2] as f32 * f).round() as u32;
+    let th = (tw as f32 * part.aspect).round() as u32;
+    let (w, h) = (img.width() as f32, img.height() as f32);
+    Some([x as f32 / w, y as f32 / h, (x + tw) as f32 / w, (y + th) as f32 / h])
+}
+
+/// `b` compared with `a` (the image kept); None: not the same picture at all.
+pub fn verdict(a: &Probe, b: &Probe) -> Option<Verdict> {
+    // b's channels matched to a's mean and spread: a lighter or contrastier copy is no change.
+    let mut bb = b.0.clone();
+    for c in 0..3 {
+        let stats = |v: &[[f32; 3]]| {
+            let m = v.iter().map(|p| p[c]).sum::<f32>() / v.len() as f32;
+            let s = (v.iter().map(|p| (p[c] - m).powi(2)).sum::<f32>() / v.len() as f32).sqrt();
+            (m, s)
+        };
+        let ((ma, sa), (mb, sb)) = (stats(&a.0), stats(&b.0));
+        let k = if sb > 1.0 { sa / sb } else { 1.0 };
+        for p in bb.iter_mut() {
+            p[c] = (p[c] - mb) * k + ma;
+        }
+    }
+    let n = SIDE as usize;
+    let mut blocks = [0f32; GRID * GRID];
+    for by in 0..GRID {
+        for bx in 0..GRID {
+            let mut s = 0.0;
+            for y in by * BLOCK..(by + 1) * BLOCK {
+                for x in bx * BLOCK..(bx + 1) * BLOCK {
+                    let (p, q) = (a.0[y * n + x], bb[y * n + x]);
+                    s += (0..3).map(|c| (p[c] - q[c]).abs()).sum::<f32>() / 3.0;
+                }
+            }
+            blocks[by * GRID + bx] = s / (BLOCK * BLOCK) as f32;
+        }
+    }
+    let mut sorted = blocks;
+    sorted.sort_by(f32::total_cmp);
+    let (median, max) = (sorted[sorted.len() / 2], sorted[sorted.len() - 1]);
+    if max < SAME {
+        return Some(Verdict::Same);
+    }
+    if median > OTHER_MEDIAN {
+        return None;
+    }
+    let limit = ABS_LIMIT.max(median * NOISE_FACTOR);
+    let hot: Vec<usize> = (0..blocks.len()).filter(|&i| blocks[i] > limit).collect();
+    // A lone differing block is a speck of noise unless it is strong; neighbours make it real.
+    let near = |i: usize, j: usize| i != j && (i % GRID).abs_diff(j % GRID) <= 1 && (i / GRID).abs_diff(j / GRID) <= 1;
+    let real: Vec<usize> = hot.iter().copied().filter(|&i| blocks[i] > STRONG || hot.iter().any(|&j| near(i, j))).collect();
+    if real.is_empty() {
+        return Some(Verdict::Worse);
+    }
+    if real.len() as f32 > OTHER * blocks.len() as f32 {
+        return None;
+    }
+    let g = GRID as f32;
+    let (x0, x1) = (real.iter().map(|i| i % GRID).min().unwrap_or(0), real.iter().map(|i| i % GRID).max().unwrap_or(0));
+    let (y0, y1) = (real.iter().map(|i| i / GRID).min().unwrap_or(0), real.iter().map(|i| i / GRID).max().unwrap_or(0));
+    Some(Verdict::Differs([x0 as f32 / g, y0 as f32 / g, (x1 + 1) as f32 / g, (y1 + 1) as f32 / g]))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use image::{Rgb, RgbImage};
+
+    /// A "photo": soft gradients and a few shapes, so it has structure everywhere.
+    fn scene(w: u32, h: u32) -> RgbImage {
+        RgbImage::from_fn(w, h, |x, y| {
+            let (fx, fy) = (x as f32 / w as f32, y as f32 / h as f32);
+            let disc = ((fx - 0.5).powi(2) + (fy - 0.45).powi(2)).sqrt() < 0.25;
+            let r = (fx * 180.0 + 40.0) as u8;
+            let g = (fy * 160.0 + 50.0) as u8;
+            let b = if disc { 210 } else { ((fx * fy) * 120.0) as u8 + 30 };
+            Rgb([if disc { 230 } else { r }, if disc { 190 } else { g }, b])
+        })
+    }
+
+    /// Deterministic noise of +-amp per channel.
+    fn noisy(img: &RgbImage, amp: i32) -> RgbImage {
+        let mut s: u32 = 12345;
+        let mut out = img.clone();
+        for p in out.pixels_mut() {
+            for c in 0..3 {
+                s = s.wrapping_mul(1103515245).wrapping_add(12345);
+                let d = ((s >> 16) % (2 * amp as u32 + 1)) as i32 - amp;
+                p.0[c] = (p.0[c] as i32 + d).clamp(0, 255) as u8;
+            }
+        }
+        out
+    }
+
+    fn jpeg(img: &RgbImage, q: u8) -> DynamicImage {
+        let mut buf = Vec::new();
+        image::codecs::jpeg::JpegEncoder::new_with_quality(&mut buf, q).encode_image(img).unwrap();
+        image::load_from_memory(&buf).unwrap()
+    }
+
+    /// A dark band across the disc's lower part: the "collar".
+    fn collar(img: &RgbImage) -> RgbImage {
+        let mut out = img.clone();
+        let (w, h) = out.dimensions();
+        for y in (h as f32 * 0.62) as u32..(h as f32 * 0.68) as u32 {
+            for x in (w as f32 * 0.38) as u32..(w as f32 * 0.62) as u32 {
+                out.put_pixel(x, y, Rgb([150, 20, 30]));
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn crops_are_found_noise_or_not() {
+        let base = scene(1200, 900);
+        let whole = shape(&DynamicImage::ImageRgb8(base.clone()));
+        // The middle-left part, saved smaller and noisy.
+        let cut = image::imageops::crop_imm(&base, 240, 180, 600, 450).to_image();
+        let cut = image::imageops::resize(&cut, 400, 300, FilterType::Lanczos3);
+        for (name, img) in [("crop", DynamicImage::ImageRgb8(cut.clone())), ("noisy crop", jpeg(&noisy(&cut, 20), 60))] {
+            let r = crop_of(&whole, &shape(&img)).unwrap_or_else(|| panic!("{name} not found"));
+            let want = [0.2, 0.2, 0.7, 0.7];
+            assert!(r.iter().zip(want).all(|(a, b)| (a - b).abs() < 0.06), "{name}: region {r:?}");
+        }
+        // Another picture is no crop of it.
+        let other = DynamicImage::ImageRgb8(RgbImage::from_fn(400, 300, |x, y| Rgb([((x * 7 + y * 3) % 256) as u8, ((x * y) % 256) as u8, (y % 256) as u8])));
+        assert!(crop_of(&whole, &shape(&other)).is_none());
+    }
+
+    #[test]
+    fn copies_and_look_alikes() {
+        let base = scene(1200, 900);
+        let a = DynamicImage::ImageRgb8(base.clone());
+        let pa = probe(&a);
+        let resized = DynamicImage::ImageRgb8(image::imageops::resize(&base, 600, 450, FilterType::Lanczos3));
+        let noisy_jpeg = jpeg(&noisy(&base, 25), 55);
+        let brighter = DynamicImage::ImageRgb8(RgbImage::from_fn(1200, 900, |x, y| Rgb(base.get_pixel(x, y).0.map(|v| v.saturating_add(20)))));
+        let with_collar = DynamicImage::ImageRgb8(collar(&base));
+        let collar_noisy = jpeg(&noisy(&collar(&base), 25), 55);
+        for (name, img) in [("resized", &resized), ("noisy jpeg", &noisy_jpeg), ("brighter", &brighter), ("collar", &with_collar), ("collar noisy", &collar_noisy)] {
+            assert!(distance(dhash(&a), dhash(img)) <= 10, "{name}: one group by the hash ({})", distance(dhash(&a), dhash(img)));
+        }
+        assert!(matches!(verdict(&pa, &probe(&resized)), Some(Verdict::Same | Verdict::Worse)), "resized");
+        assert_eq!(verdict(&pa, &probe(&a)), Some(Verdict::Same));
+        assert!(matches!(verdict(&pa, &probe(&noisy_jpeg)), Some(Verdict::Worse | Verdict::Same)), "noise is no difference: {:?}", verdict(&pa, &probe(&noisy_jpeg)));
+        assert!(matches!(verdict(&pa, &probe(&brighter)), Some(Verdict::Same | Verdict::Worse)), "brightness is no difference");
+        let other = DynamicImage::ImageRgb8(RgbImage::from_fn(1200, 900, |x, y| Rgb([((x / 40 + y / 30) % 2 * 200) as u8, (x % 256) as u8, 90])));
+        assert_eq!(verdict(&pa, &probe(&other)), None, "another picture is no variant");
+        for (name, img) in [("collar", &with_collar), ("collar noisy", &collar_noisy)] {
+            let Some(Verdict::Differs(r)) = verdict(&pa, &probe(img)) else { panic!("{name}: the collar is a difference: {:?}", verdict(&pa, &probe(img))) };
+            assert!(r[1] <= 0.625 && r[3] >= 0.68 - 1.0 / 16.0 && r[0] <= 0.38 && r[2] >= 0.62, "{name}: region {r:?}");
+        }
+    }
+}

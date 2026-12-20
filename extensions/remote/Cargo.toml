@@ -1,0 +1,29 @@
+[package]
+workspace = "../../source"
+name = "ext_remote"
+version = "0.1.0"
+edition = "2021"
+description = "Sloppy Disk extension: remote file systems (FTP, FTPS, SFTP, SCP, S3, WebDAV) and URL download"
+
+[lib]
+name = "remote"
+crate-type = ["cdylib"]
+
+[dependencies]
+sc_api = { path = "../../source/crates/sc_api" }
+guirust = { path = "../../../GUIRUST" }
+# FTP + FTPS (explicit / implicit TLS) over rustls; "deprecated" = implicit FTPS.
+suppaftp = { version = "13", default-features = false, features = ["rustls-ring", "deprecated"] }
+# SFTP and SCP (libssh2 with OpenSSL built in: CNG lacks curve25519, ECDH and ed25519, which current servers require).
+ssh2 = { version = "0.9", features = ["vendored-openssl", "openssl-on-win32"] }
+# HTTP(S): WebDAV, S3 and URL download. No "gzip": bytes are copied as stored, never decoded on the way.
+ureq = { version = "3", default-features = false, features = ["rustls-no-provider", "platform-verifier"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12", "logging"] }
+# Certificates from the system store (company CAs work as in the browser).
+rustls-platform-verifier = "0.6"
+# S3 request signing (AWS Signature V4).
+sha2 = "0.10"
+hmac = "0.12"
+
+[dev-dependencies]
+sc_net = { path = "../../source/crates/sc_net" }
