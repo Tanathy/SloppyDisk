@@ -75,6 +75,7 @@ fn main() -> Result<(), guirust::Error> {
         return Ok(());
     }
     drives::watch(plugin::notify);
+    update::auto();
     let opts = guirust::Options {
         title: util::APP_NAME.into(),
         size: (1280.0, 820.0),

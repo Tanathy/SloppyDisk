@@ -1,8 +1,8 @@
 //! Release manifest (`releases/win-x64/manifest.json` in the repo) and the packages listed
 //! in it (zips in the repo, by their path): the exe, data/ and each extension, one zip each.
 //! Windows' own curl.exe and tar.exe do the transfer and the unzip; every package is
-//! checked against its SHA-256. What is installed is kept in `config/installed.ini`
-//! (package -> SHA-256), so an update fetches only what changed.
+//! checked against its SHA-256. The manifest an installation is at is kept beside it
+//! (`data/manifest.json`): an update fetches the packages whose hash differs in the repo's.
 
 use crate::discover::Json;
 use sha2::{Digest, Sha256};
@@ -26,6 +26,8 @@ pub struct Package {
 #[derive(Clone)]
 pub struct Manifest {
     pub version: String,
+    /// The manifest as downloaded: saved as the local one once it is applied.
+    raw: String,
     exe: Package,
     data: Package,
     pub exts: Vec<Package>,
@@ -127,15 +129,13 @@ fn bootstrap(src: &Source, data: bool, exts: bool) {
     let Ok(m) = fetch_manifest(src) else { return };
     if data {
         let _ = install_data(src, &m.data);
-        // No data yet: this exe was just downloaded, so it is the manifest's.
-        mark(src, &m.exe);
+        // No data yet: this exe was just downloaded, so the installation is at this manifest.
+        save(src, &m);
     }
     if exts {
         for e in m.exts.iter().filter(|e| DEFAULT_EXTS.contains(&e.id.as_str())) {
             // Extensions are not loaded yet: unpacked into place, loaded with the rest.
-            if fetch_zip(src, e, &src.app.join("extensions").join(&e.id)).is_ok() {
-                mark(src, e);
-            }
+            let _ = fetch_zip(src, e, &src.app.join("extensions").join(&e.id));
         }
     }
 }
@@ -183,23 +183,33 @@ fn parse(text: &str) -> Result<Manifest, String> {
         // The id names a folder: nothing that could leave the extensions folder.
         .filter(|e| !e.id.is_empty() && e.id.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-'))
         .collect();
-    Ok(Manifest { version: j.get("version").str().to_string(), exe: pkg(j.get("exe"), "exe"), data: pkg(j.get("data"), "data"), exts })
+    Ok(Manifest { version: j.get("version").str().to_string(), raw: text.to_string(), exe: pkg(j.get("exe"), "exe"), data: pkg(j.get("data"), "data"), exts })
 }
 
-/// What an update would fetch: the exe, data/ and installed extensions whose package changed
-/// (an exe with no record counts as changed).
+/// The manifest this installation is at.
+fn local(src: &Source) -> Option<Manifest> {
+    parse(&std::fs::read_to_string(src.app.join("manifest.json")).ok()?).ok()
+}
+
+fn save(src: &Source, m: &Manifest) {
+    let _ = std::fs::write(src.app.join("manifest.json"), &m.raw);
+}
+
+/// What an update would fetch: the exe, data/ and the installed extensions whose hash in
+/// `m` differs from the local manifest's (everything, when there is no local one).
 pub fn pending(m: &Manifest) -> Vec<Package> {
     let src = source();
-    let done = installed(&src);
-    let changed = |p: &Package| !p.asset.is_empty() && done.iter().all(|(k, v)| k != &p.id || v != &p.sha256);
+    let at = local(&src);
+    let changed = |p: &Package, was: Option<&Package>| !p.asset.is_empty() && was.is_none_or(|w| w.sha256 != p.sha256);
     let mut v = Vec::new();
-    if changed(&m.exe) {
+    if changed(&m.exe, at.as_ref().map(|l| &l.exe)) {
         v.push(m.exe.clone());
     }
-    if changed(&m.data) {
+    if changed(&m.data, at.as_ref().map(|l| &l.data)) {
         v.push(m.data.clone());
     }
-    v.extend(m.exts.iter().filter(|e| src.app.join("extensions").join(&e.id).is_dir() && changed(e)).cloned());
+    let was = |id: &str| at.as_ref().and_then(|l| l.exts.iter().find(|x| x.id == id));
+    v.extend(m.exts.iter().filter(|e| src.app.join("extensions").join(&e.id).is_dir() && changed(e, was(&e.id))).cloned());
     v
 }
 
@@ -213,19 +223,44 @@ pub fn update(m: Manifest) {
         *a = Apply::Running;
     }
     std::thread::spawn(move || {
-        let src = source();
-        let r = pending(&m).iter().try_for_each(|p| match p.id.as_str() {
-            "exe" => install_exe(&src, p),
-            "data" => install_data(&src, p),
-            // A loaded extension's library is locked: staged, moved into place at the next start.
-            _ => fetch_zip(&src, p, &src.app.join("cache").join("update").join(&p.id)).map(|()| mark(&src, p)),
-        });
-        *lock(&APPLY) = match r {
-            Ok(()) => Apply::Restart,
-            Err(e) => Apply::Failed(e),
-        };
+        apply(&source(), &m);
         crate::plugin::notify();
     });
+}
+
+/// At start, in the background and without asking: fetches what a newer release changed.
+/// data/ is in place at once; the new exe and extensions take over at the next start.
+pub fn auto() {
+    let src = source();
+    // Only an installation that knows its manifest (not a development or hand-made copy).
+    if local(&src).is_none() {
+        return;
+    }
+    std::thread::spawn(move || {
+        let Ok(m) = fetch_manifest(&src) else { return };
+        *lock(&CHECK) = Check::Done(Box::new(m.clone()));
+        if !pending(&m).is_empty() {
+            *lock(&APPLY) = Apply::Running;
+            apply(&src, &m);
+        }
+        crate::plugin::notify();
+    });
+}
+
+fn apply(src: &Source, m: &Manifest) {
+    let r = pending(m).iter().try_for_each(|p| match p.id.as_str() {
+        "exe" => install_exe(src, p),
+        "data" => install_data(src, p),
+        // A loaded extension's library is locked: staged, moved into place at the next start.
+        _ => fetch_zip(src, p, &src.app.join("cache").join("update").join(&p.id)),
+    });
+    *lock(&APPLY) = match r {
+        Ok(()) => {
+            save(src, m);
+            Apply::Restart
+        }
+        Err(e) => Apply::Failed(e),
+    };
 }
 
 /// Starts the (new) exe and ends this one.
@@ -248,7 +283,6 @@ fn install_exe(src: &Source, p: &Package) -> Result<(), String> {
         return Err(e.to_string());
     }
     let _ = std::fs::remove_dir_all(&tmp);
-    mark(src, p);
     Ok(())
 }
 
@@ -258,7 +292,6 @@ fn install_data(src: &Source, p: &Package) -> Result<(), String> {
     // Over the shipped files only: the user's own files in config/ are not in the zip.
     copy_over(&tmp, &src.app).map_err(|e| e.to_string())?;
     let _ = std::fs::remove_dir_all(&tmp);
-    mark(src, p);
     Ok(())
 }
 
@@ -307,7 +340,6 @@ fn install_ext(src: &Source, ext: &Package) -> Result<(), String> {
     let dir = root.join(&ext.id);
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::rename(&tmp, &dir).map_err(|e| e.to_string())?;
-    mark(src, ext);
     if crate::plugin::add(&dir) { Ok(()) } else { Err(format!("{}: could not be loaded", ext.id)) }
 }
 
@@ -338,28 +370,6 @@ fn cache(src: &Source, name: &str) -> PathBuf {
     let dir = src.app.join("cache");
     let _ = std::fs::create_dir_all(&dir);
     dir.join(name)
-}
-
-fn installed_file(src: &Source) -> PathBuf {
-    src.app.join("config").join("installed.ini")
-}
-
-fn installed(src: &Source) -> Vec<(String, String)> {
-    std::fs::read_to_string(installed_file(src))
-        .unwrap_or_default()
-        .lines()
-        .filter_map(|l| l.split_once('=').map(|(k, v)| (k.trim().to_string(), v.trim().to_string())))
-        .collect()
-}
-
-fn mark(src: &Source, p: &Package) {
-    let mut v = installed(src);
-    v.retain(|(k, _)| k != &p.id);
-    v.push((p.id.clone(), p.sha256.clone()));
-    let text: String = v.iter().map(|(k, s)| format!("{k} = {s}\n")).collect();
-    let file = installed_file(src);
-    let _ = std::fs::create_dir_all(file.parent().unwrap_or(Path::new(".")));
-    let _ = std::fs::write(file, text);
 }
 
 fn download(url: &str, to: &Path) -> Result<(), String> {
@@ -464,19 +474,23 @@ mod tests {
         assert!(failure("sdbad").is_some_and(|e| e.contains("checksum")));
         assert!(!app.join("extensions").join("sdbad").exists() && !app.join("extensions").join(".sdbad.part").exists());
 
-        // The installed extension changed since: it is updated along with the exe and data/.
-        mark(&source(), &Package { id: "sddemo".into(), name: String::new(), description: String::new(), asset: String::new(), sha256: "old".into() });
+        // No local manifest yet: the exe, data/ and the installed extension are fetched.
+        assert!(local(&source()).is_none());
         let ids: Vec<String> = pending(&m).into_iter().map(|p| p.id).collect();
         assert_eq!(ids, ["exe", "data", "sddemo"]);
-        update((*m).clone());
-        wait(|| applying() != Apply::Running);
+        // Automatic at start: nothing is asked, the same packages are fetched.
+        apply(&source(), &m);
         assert!(applying() == Apply::Restart, "update failed");
         assert_eq!(std::fs::read_to_string(&my_exe).unwrap(), "new exe");
         assert_eq!(std::fs::read_to_string(old_exe(&my_exe)).unwrap(), "old exe");
         assert!(app.join("langs").join("en").join("core.lang").is_file());
         assert_eq!(std::fs::read_to_string(app.join("config").join("mine.ini")).unwrap(), "keep", "the user's config stays");
         assert!(app.join("cache").join("update").join("sddemo").join("extension.ini").is_file(), "staged");
-        assert!(pending(&m).is_empty(), "everything is current");
+        assert!(pending(&m).is_empty(), "the applied manifest is the local one");
+        // Only what differs between the two manifests is fetched.
+        std::fs::write(app.join("manifest.json"), m.raw.replace(&hd, "0000")).unwrap();
+        assert_eq!(pending(&m).into_iter().map(|p| p.id).collect::<Vec<_>>(), ["data"]);
+        save(&source(), &m);
 
         // An exe that came alone: data/ and only the default extensions.
         let fresh = root.join("fresh").join("data");

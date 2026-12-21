@@ -4,8 +4,8 @@
     "platform":  "win-x64",
     "exe":  {
                 "asset":  "releases/win-x64/sloppydisk-win-x64.zip",
-                "size":  3386377,
-                "sha256":  "4903fcc77d0d2fd05e127e47fbb049167f41f6051eb267c8e6b994d600921fff"
+                "size":  3386637,
+                "sha256":  "661d2759ae1fb3b020b22f13cc72a98de4db2ca5d774b98ba06e045bce84f82b"
             },
     "data":  {
                  "asset":  "data/releases/data.zip",
@@ -34,8 +34,8 @@
                            "name":  "Duplicate images",
                            "description":  "Finds duplicate and near-duplicate pictures; tells real copies from look-alikes with different content",
                            "asset":  "extensions/dupes/releases/dupes-win-x64.zip",
-                           "size":  906358,
-                           "sha256":  "e3edcb6fbaa80b140ba79338b6e314158276ec7f54011c191ee1a89375f28d96"
+                           "size":  906359,
+                           "sha256":  "ca9a7cbbbb1cf2f3b9b7e6381aa80866be77a7e73823bb0a668827f99957ae56"
                        },
                        {
                            "id":  "hex",
