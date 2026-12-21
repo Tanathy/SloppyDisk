@@ -543,7 +543,7 @@ fn crop_frames(g: &[Row]) -> Vec<[f32; 4]> {
 fn frames(r: &Row, crops: &[[f32; 4]]) -> Vec<[f32; 4]> {
     match &r.m.verdict {
         None => crops.to_vec(),
-        Some(Verdict::Differs(a)) => vec![*a],
+        Some(Verdict::Differs(a)) => a.clone(),
         _ => Vec::new(),
     }
 }
@@ -746,7 +746,7 @@ mod tests {
             .map(|g| {
                 let mut rows = vec![row(&format!("C:/p/keep{g}.png"), 3347, None, None)];
                 for i in 0..4 {
-                    let verdict = if i == 3 { Verdict::Differs([0.2, 0.2, 0.6, 0.7]) } else { Verdict::Worse };
+                    let verdict = if i == 3 { Verdict::Differs(vec![[0.2, 0.2, 0.6, 0.7]]) } else { Verdict::Worse };
                     rows.push(row(&format!("C:/p/sub/copy{g}_{i}.png"), 1452, Some(verdict), (i < 3).then_some(0)));
                 }
                 rows.iter_mut().enumerate().for_each(|(i, r)| r.img = pic(144, 96 + 12 * i, [60 + 60 * g, 90, 40 + 40 * i as u8]));
@@ -814,7 +814,7 @@ mod tests {
             row("C:/q/a.png", 800, Some(Verdict::Same), Some(0)),
             row("C:/p/b.png", 800, Some(Verdict::Same), Some(0)),
             row("C:/p/small.png", 200, Some(Verdict::Worse), Some(0)),
-            row("C:/p/var.png", 800, Some(Verdict::Differs([0.0; 4])), None),
+            row("C:/p/var.png", 800, Some(Verdict::Differs(vec![[0.0; 4]])), None),
         ]];
         v.remark();
         let m: Vec<bool> = v.groups[0].iter().map(|r| r.marked).collect();

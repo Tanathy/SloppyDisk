@@ -2,18 +2,25 @@
 //! 1. a 64-bit difference hash (9x8 grey) groups candidates; it ignores size,
 //!    re-compression and noise;
 //! 2. each candidate is compared with the image kept, block by block, on a small
-//!    blurred, brightness/contrast-matched version. Noise raises every block a
-//!    little; a changed object (a collar on one, none on the other) raises a few
-//!    neighbouring blocks far above that floor.
+//!    blurred, brightness/contrast-matched version. A pixel differs by how far it is
+//!    from the closest pixel around the same place in the other picture, both ways:
+//!    a slightly shifted or resized copy matches, a line drawn on one of them does not.
+//!    Noise raises every block a little; something added (a collar, a caption) raises
+//!    a few neighbouring blocks far above that floor.
 
 use image::imageops::FilterType;
 use image::{DynamicImage, GrayImage, RgbImage};
 
 /// Side of the compared version: downscaling averages noise away.
-pub const SIDE: u32 = 128;
+pub const SIDE: u32 = 256;
 /// Blocks per side; a block is SIDE / GRID px.
-const GRID: usize = 16;
+const GRID: usize = 32;
 const BLOCK: usize = SIDE as usize / GRID;
+/// A pixel is compared with the other picture's pixels this far around its place.
+const SHIFT: usize = 2;
+/// A block's difference is the mean of this many of its most differing pixels: a thin
+/// line through it counts in full.
+const TOP: usize = BLOCK * BLOCK / 4;
 /// A block differs above this mean difference (0..255 per channel)...
 const ABS_LIMIT: f32 = 16.0;
 /// ...and above this many times the image's typical (median) block difference.
@@ -75,9 +82,9 @@ pub enum Verdict {
     Same,
     /// The same content with visible loss: noise, compression, blur.
     Worse,
-    /// Looks alike but something is different; the region in 0..1 coordinates
+    /// Looks alike but something is different; each changed region in 0..1 coordinates
     /// (left, top, right, bottom).
-    Differs([f32; 4]),
+    Differs(Vec<[f32; 4]>),
     /// A cut-out of the image kept: the part of it this one shows (0..1).
     Crop([f32; 4]),
 }
@@ -296,17 +303,28 @@ pub fn verdict(a: &Probe, b: &Probe) -> Option<Verdict> {
         }
     }
     let n = SIDE as usize;
+    // How far `p` is from the closest pixel of `other` around (x, y).
+    let closest = |p: [f32; 3], other: &[[f32; 3]], x: usize, y: usize| {
+        let mut best = f32::MAX;
+        for yy in y.saturating_sub(SHIFT)..(y + SHIFT + 1).min(n) {
+            for xx in x.saturating_sub(SHIFT)..(x + SHIFT + 1).min(n) {
+                let q = other[yy * n + xx];
+                best = best.min((0..3).map(|c| (p[c] - q[c]).abs()).sum::<f32>() / 3.0);
+            }
+        }
+        best
+    };
     let mut blocks = [0f32; GRID * GRID];
+    let mut px = [0f32; BLOCK * BLOCK];
     for by in 0..GRID {
         for bx in 0..GRID {
-            let mut s = 0.0;
-            for y in by * BLOCK..(by + 1) * BLOCK {
-                for x in bx * BLOCK..(bx + 1) * BLOCK {
-                    let (p, q) = (a.0[y * n + x], bb[y * n + x]);
-                    s += (0..3).map(|c| (p[c] - q[c]).abs()).sum::<f32>() / 3.0;
-                }
+            for (i, d) in px.iter_mut().enumerate() {
+                let (x, y) = (bx * BLOCK + i % BLOCK, by * BLOCK + i / BLOCK);
+                // Both ways: what only one of the two has finds no match in the other.
+                *d = closest(a.0[y * n + x], &bb, x, y).max(closest(bb[y * n + x], &a.0, x, y));
             }
-            blocks[by * GRID + bx] = s / (BLOCK * BLOCK) as f32;
+            px.sort_by(|p, q| q.total_cmp(p));
+            blocks[by * GRID + bx] = px[..TOP].iter().sum::<f32>() / TOP as f32;
         }
     }
     let mut sorted = blocks;
@@ -329,10 +347,30 @@ pub fn verdict(a: &Probe, b: &Probe) -> Option<Verdict> {
     if real.len() as f32 > OTHER * blocks.len() as f32 {
         return None;
     }
-    let g = GRID as f32;
-    let (x0, x1) = (real.iter().map(|i| i % GRID).min().unwrap_or(0), real.iter().map(|i| i % GRID).max().unwrap_or(0));
-    let (y0, y1) = (real.iter().map(|i| i / GRID).min().unwrap_or(0), real.iter().map(|i| i / GRID).max().unwrap_or(0));
-    Some(Verdict::Differs([x0 as f32 / g, y0 as f32 / g, (x1 + 1) as f32 / g, (y1 + 1) as f32 / g]))
+    Some(Verdict::Differs(regions(&real)))
+}
+
+/// The differing blocks as separate regions: touching blocks (also diagonally) are one,
+/// each with its bounding box in 0..1.
+fn regions(blocks: &[usize]) -> Vec<[f32; 4]> {
+    let mut left: Vec<usize> = blocks.to_vec();
+    let mut out = Vec::new();
+    while let Some(first) = left.pop() {
+        let (mut x0, mut x1, mut y0, mut y1) = (first % GRID, first % GRID, first / GRID, first / GRID);
+        let mut todo = vec![first];
+        while let Some(i) = todo.pop() {
+            let (x, y) = (i % GRID, i / GRID);
+            (x0, x1, y0, y1) = (x0.min(x), x1.max(x), y0.min(y), y1.max(y));
+            let (touching, rest): (Vec<usize>, Vec<usize>) = left.iter().partition(|&&j| (j % GRID).abs_diff(x) <= 1 && (j / GRID).abs_diff(y) <= 1);
+            todo.extend(touching);
+            left = rest;
+        }
+        let g = GRID as f32;
+        out.push([x0 as f32 / g, y0 as f32 / g, (x1 + 1) as f32 / g, (y1 + 1) as f32 / g]);
+    }
+    // Top to bottom, left to right: a stable order.
+    out.sort_by(|a, b| a[1].total_cmp(&b[1]).then(a[0].total_cmp(&b[0])));
+    out
 }
 
 #[cfg(test)]
@@ -420,8 +458,21 @@ mod tests {
         assert!(matches!(verdict(&pa, &probe(&brighter)), Some(Verdict::Same | Verdict::Worse)), "brightness is no difference");
         let other = DynamicImage::ImageRgb8(RgbImage::from_fn(1200, 900, |x, y| Rgb([((x / 40 + y / 30) % 2 * 200) as u8, (x % 256) as u8, 90])));
         assert_eq!(verdict(&pa, &probe(&other)), None, "another picture is no variant");
+        // Thin lines drawn on a slightly shifted copy, far apart: each is its own region.
+        let mut drawn = RgbImage::from_fn(1200, 900, |x, y| *base.get_pixel((x + 3).min(1199), y));
+        for i in 0..90 {
+            for t in 0..4 {
+                drawn.put_pixel(150 + i, 120 + i / 3 + t, Rgb([255, 255, 255]));
+                drawn.put_pixel(950 + i, 700 - i / 3 + t, Rgb([255, 255, 255]));
+            }
+        }
+        let Some(Verdict::Differs(lines)) = verdict(&pa, &probe(&DynamicImage::ImageRgb8(drawn))) else { panic!("thin lines are a difference") };
+        assert_eq!(lines.len(), 2, "two regions: {lines:?}");
+        assert!(lines[0][0] < 0.25 && lines[0][3] < 0.3 && lines[1][0] > 0.7 && lines[1][1] > 0.6, "{lines:?}");
         for (name, img) in [("collar", &with_collar), ("collar noisy", &collar_noisy)] {
-            let Some(Verdict::Differs(r)) = verdict(&pa, &probe(img)) else { panic!("{name}: the collar is a difference: {:?}", verdict(&pa, &probe(img))) };
+            let Some(Verdict::Differs(all)) = verdict(&pa, &probe(img)) else { panic!("{name}: the collar is a difference: {:?}", verdict(&pa, &probe(img))) };
+            assert_eq!(all.len(), 1, "{name}: one region: {all:?}");
+            let r = all[0];
             assert!(r[1] <= 0.625 && r[3] >= 0.68 - 1.0 / 16.0 && r[0] <= 0.38 && r[2] >= 0.62, "{name}: region {r:?}");
         }
     }

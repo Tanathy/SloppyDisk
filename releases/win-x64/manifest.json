@@ -34,8 +34,8 @@
                            "name":  "Duplicate images",
                            "description":  "Finds duplicate and near-duplicate pictures; tells real copies from look-alikes with different content",
                            "asset":  "extensions/dupes/releases/dupes-win-x64.zip",
-                           "size":  909440,
-                           "sha256":  "924fd31270c3e4ab4982c3ff82d6cd5ea18804db3a49f9c40a1a6db90463535c"
+                           "size":  917712,
+                           "sha256":  "33201ad779f07786fda06ee330157aae3eaf9625a43173f9fd76303a4793f9c0"
                        },
                        {
                            "id":  "hex",
