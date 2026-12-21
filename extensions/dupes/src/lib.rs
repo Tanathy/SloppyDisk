@@ -3,6 +3,7 @@
 //! part framed), finds cut-outs, and keeps the best of each group (most pixels).
 
 mod compare;
+mod pick;
 mod scan;
 
 use compare::Verdict;
@@ -90,6 +91,8 @@ struct View {
     big_for: Option<PathBuf>,
     big_in: Arc<Mutex<Option<Decoded>>>,
     big: Option<(PathBuf, Arc<Image>)>,
+    /// The open folder dialog: the row it fills, and its answer.
+    picking: Option<(usize, Arc<Mutex<Option<PathBuf>>>)>,
 }
 
 /// A decoded picture from a thread: path, width, height, RGBA.
@@ -108,7 +111,7 @@ impl View {
         let target = roots.first().map(|r| r.join("Duplicates").to_string_lossy().into_owned()).unwrap_or_default();
         let rules = Rules { smaller: true, same: true, ask_renamed: true };
         let roots = roots.iter().map(|r| r.to_string_lossy().into_owned()).collect();
-        View { tab: 0, roots, searched: false, recursive: true, crops: false, level: 1, st: None, groups: Vec::new(), out: None, failed: 0, rules, action: 0, target, asked: None, sel: None, big_for: None, big_in: Arc::default(), big: None }
+        View { tab: 0, roots, searched: false, recursive: true, crops: false, level: 1, st: None, groups: Vec::new(), out: None, failed: 0, rules, action: 0, target, asked: None, sel: None, big_for: None, big_in: Arc::default(), big: None, picking: None }
     }
 
     fn phase(&self) -> Option<Phase> {
@@ -245,6 +248,16 @@ impl View {
         self.out = Some(Outcome::Window(Box::new(Ask { files: renamed, answer, done: false })));
     }
 
+    /// The folder dialog answered: its folder goes into the row it was opened for.
+    fn poll_pick(&mut self) {
+        let Some((i, a)) = &self.picking else { return };
+        let Some(dir) = a.lock().unwrap_or_else(|e| e.into_inner()).take() else { return };
+        if let Some(r) = self.roots.get_mut(*i) {
+            *r = dir.to_string_lossy().into_owned();
+        }
+        self.picking = None;
+    }
+
     /// The question window answered: renamed copies stay marked or not, then the action runs.
     fn poll_answer(&mut self) {
         let Some(a) = &self.asked else { return };
@@ -263,18 +276,27 @@ impl View {
 
     fn search_tab(&mut self, ui: &mut Ui) {
         let running = self.running();
-        let mut drop = None;
+        let (mut drop, mut browse) = (None, None);
         for (i, r) in self.roots.iter_mut().enumerate() {
             ui.horizontal(|ui| {
                 ui.set_enabled(!running);
                 if ui.small_button("×").clicked {
                     drop = Some(i);
                 }
+                if ui.button(tr("dup_browse")).clicked {
+                    browse = Some(i);
+                }
                 ui.text_edit(r);
             });
         }
         if let Some(i) = drop {
             self.roots.remove(i);
+            self.picking = None;
+        }
+        if let Some(i) = browse {
+            let answer = Arc::new(Mutex::new(None));
+            self.picking = Some((i, answer.clone()));
+            pick::folder(Path::new(self.roots[i].trim()), answer, sc_api::host().request_repaint);
         }
         ui.horizontal(|ui| {
             ui.set_enabled(!running);
@@ -547,6 +569,7 @@ impl Pane for View {
             self.collect();
         }
         self.poll_answer();
+        self.poll_pick();
         ui.tabs("dup_tabs", &mut self.tab, &[tr("dup_where"), tr("dup_results")]);
         if self.tab == 0 {
             self.search_tab(ui);
@@ -675,20 +698,6 @@ mod tests {
     const TILE_X: f32 = 4.0;
     const TILE_Y: f32 = 150.0;
 
-    fn test_host() {
-        static HOST: sc_api::Host = sc_api::Host {
-            tr: |k| k,
-            palette: || unreachable!(),
-            layout: || unreachable!(),
-            fmt_size: |n| n.to_string(),
-            notify: || {},
-            request_repaint: || {},
-            mapped_drives: Vec::new,
-            config_file: |n| std::env::temp_dir().join(n),
-        };
-        sc_api::set_host(&HOST);
-    }
-
     struct Quiet;
     impl JobProgress for Quiet {
         fn set_total(&self, _: u64) {}
@@ -701,7 +710,7 @@ mod tests {
 
     #[test]
     fn move_keeps_both_of_a_taken_name() {
-        test_host();
+        sc_net::testing::host();
         let d = std::env::temp_dir().join("sc_dupes_move");
         let _ = std::fs::remove_dir_all(&d);
         let (a, b) = (d.join("a"), d.join("b"));
@@ -768,6 +777,16 @@ mod tests {
         assert_eq!(h.app.0.tab, 0);
     }
 
+    #[test]
+    fn the_chosen_folder_goes_into_its_row() {
+        let answer = Arc::new(Mutex::new(Some(PathBuf::from("D:/pictures"))));
+        let mut v = View::new(vec![PathBuf::from("C:/p")]);
+        v.picking = Some((0, answer));
+        v.poll_pick();
+        assert_eq!(v.roots, ["D:/pictures"]);
+        assert!(v.picking.is_none());
+    }
+
     /// Pictures of the window: SC_PICS=<folder> cargo test -p ext_dupes pictures -- --ignored
     #[test]
     #[ignore]
@@ -788,7 +807,7 @@ mod tests {
 
     #[test]
     fn rules_mark_and_renamed_copies_are_asked() {
-        test_host();
+        sc_net::testing::host();
         let mut v = View::new(vec![PathBuf::from("C:/p")]);
         v.groups = vec![vec![
             row("C:/p/a.png", 800, None, None),

@@ -44,3 +44,4 @@ dup_ask_yes = Include
 dup_ask_no = Leave them
 dup_add_folder = Add folder
 dup_mark = Mark
+dup_browse = Browse
