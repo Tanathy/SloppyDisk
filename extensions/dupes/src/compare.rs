@@ -11,16 +11,33 @@
 use image::imageops::FilterType;
 use image::{DynamicImage, GrayImage, RgbImage};
 
-/// Side of the compared version: downscaling averages noise away.
-pub const SIDE: u32 = 256;
-/// Blocks per side; a block is SIDE / GRID px.
-const GRID: usize = 32;
-const BLOCK: usize = SIDE as usize / GRID;
-/// A pixel is compared with the other picture's pixels this far around its place.
-const SHIFT: usize = 2;
+/// A block of the compared version, in its pixels.
+const BLOCK: usize = 8;
 /// A block's difference is the mean of this many of its most differing pixels: a thin
 /// line through it counts in full.
 const TOP: usize = BLOCK * BLOCK / 4;
+/// A pixel this close to the one at its own place needs no search around it.
+const CLOSE: f32 = 3.0;
+
+/// Side of the compared version for a picture's longer side: (longer side, compared side),
+/// in between by a straight line. Small enough to average noise away, large enough to
+/// keep the thin lines of a large picture.
+const SIDES: [(f32, f32); 9] = [(256.0, 128.0), (512.0, 256.0), (1024.0, 512.0), (1400.0, 1024.0), (2000.0, 1024.0), (3000.0, 1500.0), (4000.0, 1500.0), (6000.0, 1800.0), (8000.0, 2500.0)];
+
+pub fn side_for(longer: u32) -> usize {
+    let l = longer as f32;
+    let s = match SIDES.iter().position(|&(from, _)| l <= from) {
+        Some(0) => SIDES[0].1,
+        Some(i) => {
+            let ((l0, s0), (l1, s1)) = (SIDES[i - 1], SIDES[i]);
+            s0 + (s1 - s0) * (l - l0) / (l1 - l0)
+        }
+        None => SIDES[SIDES.len() - 1].1,
+    };
+    // Whole blocks.
+    s as usize / BLOCK * BLOCK
+}
+
 /// A block differs above this mean difference (0..255 per channel)...
 const ABS_LIMIT: f32 = 16.0;
 /// ...and above this many times the image's typical (median) block difference.
@@ -49,12 +66,18 @@ pub fn distance(a: u64, b: u64) -> u32 {
     (a ^ b).count_ones()
 }
 
-/// The compared version: SIDE x SIDE, colour, box-blurred, as floats.
-pub struct Probe(Vec<[f32; 3]>);
+/// The compared version: `n` x `n`, colour, box-blurred, as floats.
+pub struct Probe {
+    n: usize,
+    px: Vec<[f32; 3]>,
+}
 
 pub fn probe(img: &DynamicImage) -> Probe {
-    let small: RgbImage = img.resize_exact(SIDE, SIDE, FilterType::Triangle).to_rgb8();
-    let n = SIDE as usize;
+    probe_at(img, side_for(img.width().max(img.height())))
+}
+
+fn probe_at(img: &DynamicImage, n: usize) -> Probe {
+    let small: RgbImage = img.resize_exact(n as u32, n as u32, FilterType::Triangle).to_rgb8();
     let at = |x: usize, y: usize| small.get_pixel(x as u32, y as u32).0;
     let mut v = vec![[0f32; 3]; n * n];
     for y in 0..n {
@@ -73,7 +96,33 @@ pub fn probe(img: &DynamicImage) -> Probe {
             v[y * n + x] = s.map(|t| t / k);
         }
     }
-    Probe(v)
+    Probe { n, px: v }
+}
+
+impl Probe {
+    /// The same picture at a smaller side (area averages), to compare with a smaller one.
+    fn shrunk(&self, n: usize) -> Probe {
+        let from = self.n;
+        let mut px = vec![[0f32; 3]; n * n];
+        for y in 0..n {
+            let (y0, y1) = (y * from / n, ((y + 1) * from / n).max(y * from / n + 1));
+            for x in 0..n {
+                let (x0, x1) = (x * from / n, ((x + 1) * from / n).max(x * from / n + 1));
+                let mut s = [0f32; 3];
+                for yy in y0..y1 {
+                    for xx in x0..x1 {
+                        let p = self.px[yy * from + xx];
+                        for c in 0..3 {
+                            s[c] += p[c];
+                        }
+                    }
+                }
+                let k = ((y1 - y0) * (x1 - x0)) as f32;
+                px[y * n + x] = s.map(|t| t / k);
+            }
+        }
+        Probe { n, px }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -288,46 +337,69 @@ pub fn crop_of(whole: &Shape, part: &Shape) -> Option<[f32; 4]> {
 
 /// `b` compared with `a` (the image kept); None: not the same picture at all.
 pub fn verdict(a: &Probe, b: &Probe) -> Option<Verdict> {
+    // At the smaller one's side: a picture has no finer detail than its own.
+    let n = a.n.min(b.n);
+    let (sa, sb);
+    let a = if a.n > n {
+        sa = a.shrunk(n);
+        &sa
+    } else {
+        a
+    };
+    let b = if b.n > n {
+        sb = b.shrunk(n);
+        &sb
+    } else {
+        b
+    };
+    let (a, b) = (&a.px, &b.px);
     // b's channels matched to a's mean and spread: a lighter or contrastier copy is no change.
-    let mut bb = b.0.clone();
+    let mut bb = b.clone();
     for c in 0..3 {
         let stats = |v: &[[f32; 3]]| {
             let m = v.iter().map(|p| p[c]).sum::<f32>() / v.len() as f32;
             let s = (v.iter().map(|p| (p[c] - m).powi(2)).sum::<f32>() / v.len() as f32).sqrt();
             (m, s)
         };
-        let ((ma, sa), (mb, sb)) = (stats(&a.0), stats(&b.0));
+        let ((ma, sa), (mb, sb)) = (stats(a), stats(b));
         let k = if sb > 1.0 { sa / sb } else { 1.0 };
         for p in bb.iter_mut() {
             p[c] = (p[c] - mb) * k + ma;
         }
     }
-    let n = SIDE as usize;
+    // Blocks per side, and how far around its place a pixel is matched (a share of the side).
+    let (grid, shift) = (n / BLOCK, (n / 128).max(1));
     // How far `p` is from the closest pixel of `other` around (x, y).
+    let far = |p: [f32; 3], q: [f32; 3]| (0..3).map(|c| (p[c] - q[c]).abs()).sum::<f32>() / 3.0;
     let closest = |p: [f32; 3], other: &[[f32; 3]], x: usize, y: usize| {
-        let mut best = f32::MAX;
-        for yy in y.saturating_sub(SHIFT)..(y + SHIFT + 1).min(n) {
-            for xx in x.saturating_sub(SHIFT)..(x + SHIFT + 1).min(n) {
-                let q = other[yy * n + xx];
-                best = best.min((0..3).map(|c| (p[c] - q[c]).abs()).sum::<f32>() / 3.0);
+        let mut best = far(p, other[y * n + x]);
+        if best < CLOSE {
+            return best;
+        }
+        for yy in y.saturating_sub(shift)..(y + shift + 1).min(n) {
+            for xx in x.saturating_sub(shift)..(x + shift + 1).min(n) {
+                best = best.min(far(p, other[yy * n + xx]));
+            }
+            if best < CLOSE {
+                break;
             }
         }
         best
     };
-    let mut blocks = [0f32; GRID * GRID];
+    let mut blocks = vec![0f32; grid * grid];
     let mut px = [0f32; BLOCK * BLOCK];
-    for by in 0..GRID {
-        for bx in 0..GRID {
+    for by in 0..grid {
+        for bx in 0..grid {
             for (i, d) in px.iter_mut().enumerate() {
                 let (x, y) = (bx * BLOCK + i % BLOCK, by * BLOCK + i / BLOCK);
                 // Both ways: what only one of the two has finds no match in the other.
-                *d = closest(a.0[y * n + x], &bb, x, y).max(closest(bb[y * n + x], &a.0, x, y));
+                *d = closest(a[y * n + x], &bb, x, y).max(closest(bb[y * n + x], a, x, y));
             }
             px.sort_by(|p, q| q.total_cmp(p));
-            blocks[by * GRID + bx] = px[..TOP].iter().sum::<f32>() / TOP as f32;
+            blocks[by * grid + bx] = px[..TOP].iter().sum::<f32>() / TOP as f32;
         }
     }
-    let mut sorted = blocks;
+    let mut sorted = blocks.clone();
     sorted.sort_by(f32::total_cmp);
     let (median, max) = (sorted[sorted.len() / 2], sorted[sorted.len() - 1]);
     if max < SAME {
@@ -339,7 +411,8 @@ pub fn verdict(a: &Probe, b: &Probe) -> Option<Verdict> {
     let limit = ABS_LIMIT.max(median * NOISE_FACTOR);
     let hot: Vec<usize> = (0..blocks.len()).filter(|&i| blocks[i] > limit).collect();
     // A lone differing block is a speck of noise unless it is strong; neighbours make it real.
-    let near = |i: usize, j: usize| i != j && (i % GRID).abs_diff(j % GRID) <= 1 && (i / GRID).abs_diff(j / GRID) <= 1;
+    let reach = reach(grid);
+    let near = |i: usize, j: usize| i != j && (i % grid).abs_diff(j % grid) <= reach && (i / grid).abs_diff(j / grid) <= reach;
     let real: Vec<usize> = hot.iter().copied().filter(|&i| blocks[i] > STRONG || hot.iter().any(|&j| near(i, j))).collect();
     if real.is_empty() {
         return Some(Verdict::Worse);
@@ -347,25 +420,31 @@ pub fn verdict(a: &Probe, b: &Probe) -> Option<Verdict> {
     if real.len() as f32 > OTHER * blocks.len() as f32 {
         return None;
     }
-    Some(Verdict::Differs(regions(&real)))
+    Some(Verdict::Differs(regions(&real, grid)))
 }
 
-/// The differing blocks as separate regions: touching blocks (also diagonally) are one,
+/// How many blocks apart two differing blocks still belong together: the same share of
+/// the picture at every compared size (the letters of a caption are one region).
+fn reach(grid: usize) -> usize {
+    ((grid + 12) / 24).max(1)
+}
+
+/// The differing blocks as separate regions: blocks within reach of each other are one,
 /// each with its bounding box in 0..1.
-fn regions(blocks: &[usize]) -> Vec<[f32; 4]> {
+fn regions(blocks: &[usize], grid: usize) -> Vec<[f32; 4]> {
     let mut left: Vec<usize> = blocks.to_vec();
     let mut out = Vec::new();
     while let Some(first) = left.pop() {
-        let (mut x0, mut x1, mut y0, mut y1) = (first % GRID, first % GRID, first / GRID, first / GRID);
+        let (mut x0, mut x1, mut y0, mut y1) = (first % grid, first % grid, first / grid, first / grid);
         let mut todo = vec![first];
         while let Some(i) = todo.pop() {
-            let (x, y) = (i % GRID, i / GRID);
+            let (x, y) = (i % grid, i / grid);
             (x0, x1, y0, y1) = (x0.min(x), x1.max(x), y0.min(y), y1.max(y));
-            let (touching, rest): (Vec<usize>, Vec<usize>) = left.iter().partition(|&&j| (j % GRID).abs_diff(x) <= 1 && (j / GRID).abs_diff(y) <= 1);
+            let (touching, rest): (Vec<usize>, Vec<usize>) = left.iter().partition(|&&j| (j % grid).abs_diff(x) <= reach(grid) && (j / grid).abs_diff(y) <= reach(grid));
             todo.extend(touching);
             left = rest;
         }
-        let g = GRID as f32;
+        let g = grid as f32;
         out.push([x0 as f32 / g, y0 as f32 / g, (x1 + 1) as f32 / g, (y1 + 1) as f32 / g]);
     }
     // Top to bottom, left to right: a stable order.
