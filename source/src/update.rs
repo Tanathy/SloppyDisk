@@ -127,6 +127,8 @@ fn bootstrap(src: &Source, data: bool, exts: bool) {
     let Ok(m) = fetch_manifest(src) else { return };
     if data {
         let _ = install_data(src, &m.data);
+        // No data yet: this exe was just downloaded, so it is the manifest's.
+        mark(src, &m.exe);
     }
     if exts {
         for e in m.exts.iter().filter(|e| DEFAULT_EXTS.contains(&e.id.as_str())) {
@@ -184,13 +186,14 @@ fn parse(text: &str) -> Result<Manifest, String> {
     Ok(Manifest { version: j.get("version").str().to_string(), exe: pkg(j.get("exe"), "exe"), data: pkg(j.get("data"), "data"), exts })
 }
 
-/// What an update would fetch: a new exe, changed data/, changed installed extensions.
+/// What an update would fetch: the exe, data/ and installed extensions whose package changed
+/// (an exe with no record counts as changed).
 pub fn pending(m: &Manifest) -> Vec<Package> {
     let src = source();
     let done = installed(&src);
     let changed = |p: &Package| !p.asset.is_empty() && done.iter().all(|(k, v)| k != &p.id || v != &p.sha256);
     let mut v = Vec::new();
-    if m.version != crate::util::VERSION && !m.exe.asset.is_empty() {
+    if changed(&m.exe) {
         v.push(m.exe.clone());
     }
     if changed(&m.data) {
@@ -245,6 +248,7 @@ fn install_exe(src: &Source, p: &Package) -> Result<(), String> {
         return Err(e.to_string());
     }
     let _ = std::fs::remove_dir_all(&tmp);
+    mark(src, p);
     Ok(())
 }
 
@@ -472,13 +476,14 @@ mod tests {
         assert!(app.join("langs").join("en").join("core.lang").is_file());
         assert_eq!(std::fs::read_to_string(app.join("config").join("mine.ini")).unwrap(), "keep", "the user's config stays");
         assert!(app.join("cache").join("update").join("sddemo").join("extension.ini").is_file(), "staged");
-        assert_eq!(pending(&m).len(), 1, "only the exe: this test binary is not 9.9");
+        assert!(pending(&m).is_empty(), "everything is current");
 
         // An exe that came alone: data/ and only the default extensions.
         let fresh = root.join("fresh").join("data");
         set_source(format!("{url}manifest.json"), url.clone(), fresh.clone(), my_exe.clone());
         bootstrap(&source(), true, true);
         assert!(fresh.join("langs").join("en").join("core.lang").is_file());
+        assert!(!pending(&m).iter().any(|p| p.id == "exe"), "a freshly downloaded exe is current");
         assert!(fresh.join("extensions").join("mtp").join("extension.ini").is_file(), "a default");
         assert!(!fresh.join("extensions").join("sddemo").exists(), "not a default");
         set_source(format!("{url}manifest.json"), url, app.clone(), my_exe.clone());

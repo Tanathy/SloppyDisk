@@ -1,11 +1,11 @@
 {
     "name":  "Sloppy Disk",
-    "version":  "0.89b",
+    "version":  "0.89c",
     "platform":  "win-x64",
     "exe":  {
                 "asset":  "releases/win-x64/sloppydisk-win-x64.zip",
-                "size":  3386470,
-                "sha256":  "ba1802c7801e05916b9a4de105bcc8fdcc3af0f67ef46f07cf8664e2c30ab0d7"
+                "size":  3386377,
+                "sha256":  "4903fcc77d0d2fd05e127e47fbb049167f41f6051eb267c8e6b994d600921fff"
             },
     "data":  {
                  "asset":  "data/releases/data.zip",

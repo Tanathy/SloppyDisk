@@ -63,7 +63,7 @@ pub fn exe_dir() -> PathBuf {
 
 pub const APP_NAME: &str = "Sloppy Disk";
 /// Shown version; Cargo needs semver, this one is the release name.
-pub const VERSION: &str = "0.89b";
+pub const VERSION: &str = "0.89c";
 pub const AUTHOR: &str = "Tanathy";
 
 /// Everything but the executable lives in one folder next to it: `<exe>/data/`.

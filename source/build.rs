@@ -22,7 +22,7 @@ fn embed(ico: &std::path::Path) {
     // Explorer: Properties -> Details.
     res.set("ProductName", "Sloppy Disk");
     res.set("FileDescription", "Sloppy Disk");
-    res.set("ProductVersion", "0.89b");
+    res.set("ProductVersion", "0.89c");
     res.set("CompanyName", "Tanathy");
     res.set("LegalCopyright", "© 2026 Tanathy");
     res.compile().unwrap();
