@@ -1,6 +1,6 @@
 # Sloppy Disk
 
-Sloppy Disk is a two-panel file manager for Windows, inspired by Total Commander. It is written in Rust, fast and light on resources.
+Sloppy Disk is a two-panel file manager for Windows, inspired by Total Commander. Not exactly lightweight, just runs well, packed with genuinely useful features. Written in Rust.
 
 Developed and vibed by Tanathy, with Roxxy and Claude.
 
