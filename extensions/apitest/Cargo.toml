@@ -14,7 +14,7 @@ sc_api = { path = "../../source/crates/sc_api" }
 sc_net = { path = "../../source/crates/sc_net" }
 # The workspace (collections, environments, history, cookies, tokens) is stored encrypted.
 sc_vault = { path = "../../source/crates/sc_vault" }
-guirust = { path = "../../../GUIRUST" }
+guirust = { path = "../../../../GUI Systems/RUST GUI" }
 # HTTP(S) requests with any method; no "gzip": responses are shown as the server sent them.
 ureq = { version = "3", default-features = false, features = ["rustls-no-provider", "platform-verifier"] }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12", "logging"] }

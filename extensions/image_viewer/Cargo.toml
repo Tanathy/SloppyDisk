@@ -11,6 +11,6 @@ crate-type = ["cdylib"]
 
 [dependencies]
 sc_api = { path = "../../source/crates/sc_api" }
-guirust = { path = "../../../GUIRUST" }
+guirust = { path = "../../../../GUI Systems/RUST GUI" }
 # Pure-Rust decoders.
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "bmp", "webp", "ico", "tga", "tiff"] }

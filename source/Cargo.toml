@@ -17,7 +17,7 @@ sc_vault = { path = "crates/sc_vault" }
 # Loads native extensions (LoadLibrary / dlopen); small, no dependencies of its own.
 libloading = "0.8"
 # Own CPU-only UI toolkit (no GPU): redraws only what changed.
-guirust = { path = "../../GUIRUST" }
+guirust = { path = "../../../GUI Systems/RUST GUI" }
 # Pure-Rust decoders for icons and the image viewer extension.
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "bmp", "webp", "ico", "tga", "tiff"] }
 # Free/total disk space, cross-platform (tiny, no transitive deps beyond libc/winapi).

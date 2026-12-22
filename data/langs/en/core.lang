@@ -442,6 +442,7 @@ errors = Errors
 pref_about = About
 about_version = Version
 about_author = Made by
+about_donate = Support
 ext_check = Check
 ext_checking = Checking…
 ext_downloading = Downloading…

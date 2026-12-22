@@ -442,6 +442,7 @@ errors = Fouten
 pref_about = Over
 about_version = Versie
 about_author = Gemaakt door
+about_donate = Steunen
 ext_check = Controleren
 ext_checking = Bezig met controleren…
 ext_downloading = Bezig met downloaden…

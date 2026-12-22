@@ -65,6 +65,7 @@ pub const APP_NAME: &str = "Sloppy Disk";
 /// Shown version; Cargo needs semver, this one is the release name.
 pub const VERSION: &str = "0.89c";
 pub const AUTHOR: &str = "Tanathy";
+pub const DONATE_URL: &str = "https://ko-fi.com/tanathy";
 
 /// Everything but the executable lives in one folder next to it: `<exe>/data/`.
 pub fn app_dir() -> PathBuf {

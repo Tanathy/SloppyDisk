@@ -1105,7 +1105,7 @@ impl App {
     /// Keeps the open dialogs' own windows alive (they draw in their own frames).
     fn keep_windows(&mut self, f: &mut Frame) {
         for id in self.window_ids() {
-            let opts = guirust::ViewportOptions { title: util::APP_NAME.into(), size: (460.0, 300.0), min_size: None, resizable: false, center_on_main: theme::l().popup_center, decorations: false, modal: true };
+            let opts = guirust::ViewportOptions { title: util::APP_NAME.into(), size: (460.0, 300.0), min_size: None, resizable: false, placement: if theme::l().popup_center { guirust::Placement::OverMain } else { guirust::Placement::Os }, decorations: false, modal: true, ..Default::default() };
             f.show_viewport(&format!("win:{id}"), opts);
         }
     }
@@ -3013,6 +3013,7 @@ impl App {
         let (c, lay) = (theme::p(), theme::l());
         let mut open = true;
         let mut changed = false;
+        let mut donate = false;
         let mut keys_changed = false;
         // Shortcut capture takes the next key press (Esc alone cancels it).
         let capture_on = self.capture.is_some();
@@ -3384,6 +3385,11 @@ impl App {
                         };
                         ui.form_row(tr("about_version"), LW, |ui| value(ui, util::VERSION));
                         ui.form_row(tr("about_author"), LW, |ui| value(ui, util::AUTHOR));
+                        ui.form_row(tr("about_donate"), LW, |ui| {
+                            if ui.button("Ko-fi").clicked {
+                                donate = true;
+                            }
+                        });
                         ui.form_row("", LW, |ui| {
                             ui.horizontal(|ui| {
                                 if ui.button(tr("about_check")).clicked {
@@ -3444,6 +3450,10 @@ impl App {
         }
         if rules_changed {
             self.rules.save();
+        }
+        if donate {
+            let r = util::open_system(Path::new(util::DONATE_URL));
+            self.report(r);
         }
     }
 
@@ -3890,10 +3900,10 @@ impl guirust::App for App {
         }
         self.ext_windows.retain(|w| !w.1.closed() && !f.viewport_closed(&w.0));
         for (id, v) in &self.ext_windows {
-            f.show_viewport(id, guirust::ViewportOptions { title: v.title(), size: (760.0, 600.0), min_size: Some((420.0, 320.0)), resizable: true, center_on_main: theme::l().popup_center, decorations: false, modal: false });
+            f.show_viewport(id, guirust::ViewportOptions { title: v.title(), size: (760.0, 600.0), min_size: Some((420.0, 320.0)), resizable: true, placement: if theme::l().popup_center { guirust::Placement::OverMain } else { guirust::Placement::Os }, decorations: false, modal: false, ..Default::default() });
         }
         if self.prefs_open {
-            f.show_viewport("prefs", guirust::ViewportOptions { title: tr("preferences").into(), size: (760.0, 600.0), min_size: None, resizable: false, center_on_main: theme::l().popup_center, decorations: false, modal: true });
+            f.show_viewport("prefs", guirust::ViewportOptions { title: tr("preferences").into(), size: (760.0, 600.0), min_size: None, resizable: false, placement: if theme::l().popup_center { guirust::Placement::OverMain } else { guirust::Placement::Os }, decorations: false, modal: true, ..Default::default() });
         }
         self.repaint = Some(f.repaint_handle());
         if let Some(h) = &self.repaint {

@@ -537,7 +537,7 @@ impl Jobs {
             self.window = false;
         }
         if self.window && !self.tasks.is_empty() {
-            f.show_viewport(VIEWPORT, ViewportOptions { title: tr("jobs").into(), size: (720.0, 460.0), min_size: Some((420.0, 260.0)), resizable: true, center_on_main: theme::l().popup_center, decorations: false, modal: false });
+            f.show_viewport(VIEWPORT, ViewportOptions { title: tr("jobs").into(), size: (720.0, 460.0), min_size: Some((420.0, 260.0)), resizable: true, placement: if theme::l().popup_center { guirust::Placement::OverMain } else { guirust::Placement::Os }, decorations: false, modal: false, ..Default::default() });
         }
         false
     }

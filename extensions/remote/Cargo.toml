@@ -11,7 +11,7 @@ crate-type = ["cdylib"]
 
 [dependencies]
 sc_api = { path = "../../source/crates/sc_api" }
-guirust = { path = "../../../GUIRUST" }
+guirust = { path = "../../../../GUI Systems/RUST GUI" }
 # FTP + FTPS (explicit / implicit TLS) over rustls; "deprecated" = implicit FTPS.
 suppaftp = { version = "13", default-features = false, features = ["rustls-ring", "deprecated"] }
 # SFTP and SCP (libssh2 with OpenSSL built in: CNG lacks curve25519, ECDH and ed25519, which current servers require).

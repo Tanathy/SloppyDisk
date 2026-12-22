@@ -5,4 +5,4 @@ edition = "2021"
 description = "Interface between Sloppy Disk and its native extensions (DLL)"
 
 [dependencies]
-guirust = { path = "../../../../GUIRUST" }
+guirust = { path = "../../../../../GUI Systems/RUST GUI" }

@@ -11,7 +11,7 @@ crate-type = ["cdylib"]
 
 [dependencies]
 sc_api = { path = "../../source/crates/sc_api" }
-guirust = { path = "../../../GUIRUST" }
+guirust = { path = "../../../../GUI Systems/RUST GUI" }
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
 # All pure Rust: no C toolchain needed.
 zip = { version = "9.9", default-features = false, features = ["aes-crypto", "bzip2", "deflate-flate2", "deflate64", "lzma", "xz", "ppmd", "time", "zstd-rs"] }

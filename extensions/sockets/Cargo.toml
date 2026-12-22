@@ -12,5 +12,5 @@ crate-type = ["cdylib"]
 [dependencies]
 sc_api = { path = "../../source/crates/sc_api" }
 sc_net = { path = "../../source/crates/sc_net" }
-guirust = { path = "../../../GUIRUST" }
+guirust = { path = "../../../../GUI Systems/RUST GUI" }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12", "logging"] }
