@@ -65,6 +65,7 @@ pref_extensions = Rozszerzenia
 viewer_external = Zewnętrzna przeglądarka
 viewer_builtin = Wbudowana przeglądarka
 quick_view = Szybki podgląd
+nothing_to_show = Nie ma nic do pokazania
 pref_programs = Programy
 pref_shortcuts = Skróty klawiszowe
 image_viewer = Przeglądarka obrazów (F3)

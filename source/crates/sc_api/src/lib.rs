@@ -4,7 +4,8 @@
 //! `extensions/<id>/`, built from the same workspace as the app. It runs at native
 //! speed inside the app and draws with GUIRUST directly. The interface is plain Rust
 //! (trait objects), so the library must come from the same compiler and the same
-//! sources of this crate and GUIRUST: `ABI` is compared at load time. Bump the version on every trait or struct change.
+//! sources of this crate and GUIRUST: `ABI` is compared at load time. A change of GUIRUST changes it by itself;
+//! bump this crate's version on every trait or struct change here.
 //!
 //! An extension implements `Plugin` and calls `export!(MyPlugin)`. What it needs from
 //! the app (translations, colors, sizes...) it gets through `host()`.
@@ -17,11 +18,28 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 use std::time::SystemTime;
 
-/// Compared at load: a library from another compiler, build profile or API version is refused.
 #[cfg(not(debug_assertions))]
-pub const ABI: &str = concat!(env!("CARGO_PKG_VERSION"), " | ", env!("SC_RUSTC"), " | release");
+const BUILD: &str = concat!(env!("CARGO_PKG_VERSION"), " | ", env!("SC_RUSTC"), " | release | guirust ");
 #[cfg(debug_assertions)]
-pub const ABI: &str = concat!(env!("CARGO_PKG_VERSION"), " | ", env!("SC_RUSTC"), " | debug");
+const BUILD: &str = concat!(env!("CARGO_PKG_VERSION"), " | ", env!("SC_RUSTC"), " | debug | guirust ");
+
+const ABI_BYTES: [u8; BUILD.len() + guirust::SOURCE_ID.len()] = {
+    let (a, b) = (BUILD.as_bytes(), guirust::SOURCE_ID.as_bytes());
+    let mut out = [0; BUILD.len() + guirust::SOURCE_ID.len()];
+    let mut i = 0;
+    while i < out.len() {
+        out[i] = if i < a.len() { a[i] } else { b[i - a.len()] };
+        i += 1;
+    }
+    out
+};
+
+/// Compared at load: a library from another compiler, build profile, API version or
+/// GUIRUST is refused.
+pub const ABI: &str = match std::str::from_utf8(&ABI_BYTES) {
+    Ok(s) => s,
+    Err(_) => panic!("two strings joined"),
+};
 
 /// What a command sees of the app. Not every extension reads every field.
 pub struct Ctx<'a> {
@@ -182,6 +200,11 @@ pub trait Plugin: Send + Sync {
     fn view_formats(&self) -> &'static [&'static str] {
         &[]
     }
+    /// A picture of `view_formats` scaled to fit `side` × `side`: straight RGBA, width,
+    /// height. Run on a thread.
+    fn thumbnail(&self, _file: &Path, _side: u32) -> Option<(Vec<u8>, u32, u32)> {
+        None
+    }
     /// A quick view for the other panel's area (None: no viewer).
     fn viewer(&self) -> Option<Box<dyn Viewer>> {
         None
@@ -286,9 +309,9 @@ pub trait Archiver: Send + Sync {
 /// Quick view (Ctrl+Q, F3 on a viewable file): fills the other panel's area and
 /// follows the cursor of the active one.
 pub trait Viewer {
-    /// Points the view at `file`; `viewable` = one of `view_formats`. Heavy work
+    /// Points the view at `file`, one of `view_formats`, or at nothing. Heavy work
     /// (decoding) belongs on a thread that asks for a frame with `repaint` when done.
-    fn set(&mut self, file: Option<&Path>, viewable: bool, repaint: &RepaintHandle);
+    fn set(&mut self, file: Option<&Path>, repaint: &RepaintHandle);
     fn ui(&mut self, ui: &mut Ui);
 }
 
@@ -491,4 +514,17 @@ macro_rules! export {
             Box::new($plugin)
         }
     };
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn abi_names_every_part_it_depends_on() {
+        let parts: Vec<&str> = super::ABI.split(" | ").collect();
+        assert_eq!(parts.len(), 4, "{parts:?}");
+        assert_eq!(parts[0], env!("CARGO_PKG_VERSION"));
+        assert!(parts[1].starts_with("rustc "));
+        assert_eq!(parts[3], format!("guirust {}", guirust::SOURCE_ID));
+        assert_eq!(guirust::SOURCE_ID.len(), 16);
+    }
 }

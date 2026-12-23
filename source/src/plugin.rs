@@ -172,6 +172,12 @@ pub fn viewable(ext: &str) -> bool {
     enabled().any(|p| p.view_formats().contains(&ext.as_str()))
 }
 
+/// A thumbnail by the first enabled extension that shows such files.
+pub fn thumbnail(file: &Path, side: u32) -> Option<(Vec<u8>, u32, u32)> {
+    let ext = file.extension()?.to_string_lossy().to_lowercase();
+    enabled().filter(|p| p.view_formats().contains(&ext.as_str())).find_map(|p| p.thumbnail(file, side))
+}
+
 /// The quick view of the first enabled extension that has one.
 pub fn new_viewer() -> Option<Box<dyn Viewer>> {
     enabled().find_map(|p| p.viewer())

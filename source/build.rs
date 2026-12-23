@@ -1,17 +1,24 @@
-//! Windows: the exe gets the app icon as a resource (Explorer, taskbar pinning).
-//! The pixels come from src/appicon.rs (src/icon.png), the same code the window icon uses.
+//! The app icon (src/icon.png) in the sizes in use: a resource of the exe (Explorer,
+//! taskbar pinning) and the pixels src/appicon.rs embeds.
 
-include!("src/appicon.rs");
+use image::{imageops::FilterType, ImageFormat, RgbaImage};
+use std::path::Path;
 
 fn main() {
-    println!("cargo:rerun-if-changed=src/appicon.rs");
     println!("cargo:rerun-if-changed=src/icon.png");
     println!("cargo:rerun-if-changed=build.rs");
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows") {
         return;
     }
-    let out = std::path::PathBuf::from(std::env::var("OUT_DIR").unwrap()).join("app.ico");
-    std::fs::write(&out, ico(&[16, 24, 32, 48, 64, 256])).unwrap();
+    let png = image::load_from_memory(include_bytes!("src/icon.png")).unwrap().into_rgba8();
+    let icon = |s: u32| image::imageops::resize(&png, s, s, FilterType::Lanczos3);
+    let dir = std::env::var("OUT_DIR").unwrap();
+    let dir = Path::new(&dir);
+    for s in [32, 64] {
+        std::fs::write(dir.join(format!("icon{s}.rgba")), icon(s).as_raw()).unwrap();
+    }
+    let out = dir.join("app.ico");
+    std::fs::write(&out, ico(&[16, 24, 32, 48, 64, 256].map(icon))).unwrap();
     embed(&out);
 }
 
@@ -22,7 +29,7 @@ fn embed(ico: &std::path::Path) {
     // Explorer: Properties -> Details.
     res.set("ProductName", "Sloppy Disk");
     res.set("FileDescription", "Sloppy Disk");
-    res.set("ProductVersion", "0.89c");
+    res.set("ProductVersion", "0.89d");
     res.set("CompanyName", "Tanathy");
     res.set("LegalCopyright", "© 2026 Tanathy");
     res.compile().unwrap();
@@ -31,15 +38,16 @@ fn embed(ico: &std::path::Path) {
 #[cfg(not(windows))]
 fn embed(_ico: &std::path::Path) {}
 
-/// ICO file with uncompressed 32-bit BGRA images (bottom-up DIB + AND mask).
-fn ico(sizes: &[u32]) -> Vec<u8> {
-    let images: Vec<Vec<u8>> = sizes.iter().map(|&s| dib(s)).collect();
+/// ICO file: the 256 px image as PNG, smaller ones as 32-bit DIBs.
+fn ico(icons: &[RgbaImage]) -> Vec<u8> {
+    let images: Vec<Vec<u8>> = icons.iter().map(|i| if i.width() >= 256 { png(i) } else { dib(i) }).collect();
     let mut v = Vec::new();
     v.extend_from_slice(&[0, 0, 1, 0]);
-    v.extend_from_slice(&(sizes.len() as u16).to_le_bytes());
-    let mut offset = 6 + 16 * sizes.len() as u32;
-    for (&s, img) in sizes.iter().zip(&images) {
-        let b = if s >= 256 { 0 } else { s as u8 };
+    v.extend_from_slice(&(icons.len() as u16).to_le_bytes());
+    let mut offset = 6 + 16 * icons.len() as u32;
+    for (icon, img) in icons.iter().zip(&images) {
+        // 0 stands for 256.
+        let b = icon.width() as u8;
         v.extend_from_slice(&[b, b, 0, 0, 1, 0, 32, 0]);
         v.extend_from_slice(&(img.len() as u32).to_le_bytes());
         v.extend_from_slice(&offset.to_le_bytes());
@@ -51,8 +59,15 @@ fn ico(sizes: &[u32]) -> Vec<u8> {
     v
 }
 
-fn dib(s: u32) -> Vec<u8> {
-    let (px, w, h) = app_icon(s);
+fn png(icon: &RgbaImage) -> Vec<u8> {
+    let mut v = std::io::Cursor::new(Vec::new());
+    icon.write_to(&mut v, ImageFormat::Png).unwrap();
+    v.into_inner()
+}
+
+/// Bottom-up BGRA rows, then the AND mask.
+fn dib(icon: &RgbaImage) -> Vec<u8> {
+    let (px, w, h) = (icon.as_raw(), icon.width(), icon.height());
     let mut v = Vec::new();
     // BITMAPINFOHEADER: height counts the colour rows and the mask rows.
     for x in [40u32, w, h * 2] {

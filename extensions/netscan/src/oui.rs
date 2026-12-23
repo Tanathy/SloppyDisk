@@ -1,109 +1,175 @@
-//! Maker of a network card by its MAC prefix (IEEE MA-L, MA-M and MA-S blocks).
-//! Table lines: `HEX<TAB>country<TAB>organization`, HEX = 6, 7 or 9 digits (24, 28 or
-//! 36 bits). Built from Wireshark's `manuf` export of the IEEE registry merged with
-//! github.com/Tanathy/OUI-lookup (countries, and blocks the export lacks).
+//! Maker of a network card by its MAC prefix, from the public IEEE lists.
+//!
+//! `vendors.bin`, little endian: the number of 24, 28 and 36 bit blocks (u32 each),
+//! their records, the makers. A record is a u64, `prefix << 24 | maker's offset`,
+//! sorted within its length. A maker is its country (two letters or spaces), the
+//! name's length (a byte) and the name in UTF-8. Offset 0 is an empty name: the
+//! block is assigned, but the list names no maker.
 
-use std::collections::HashMap;
-use std::sync::OnceLock;
+const BUILT_IN: &[u8] = include_bytes!("vendors.bin");
 
-const BUILT_IN: &str = include_str!("vendors.txt");
+/// Prefix bits, in the order of the file.
+const BITS: [u32; 3] = [24, 28, 36];
+const HEADER: usize = 4 * BITS.len();
+const RECORD: usize = 8;
+const OFFSET_BITS: u32 = 24;
 
-pub struct Table {
-    map: HashMap<String, (String, String)>,
+/// (maker, country or ""); the longest assigned block decides.
+pub fn find(mac: &[u8; 6]) -> Option<(&'static str, &'static str)> {
+    find_in(BUILT_IN, mac)
 }
 
-impl Table {
-    pub fn parse(text: &str) -> Table {
-        let map = text
-            .lines()
-            .filter_map(|l| {
-                let mut f = l.splitn(3, '\t');
-                Some((f.next()?.to_string(), (f.next()?.to_string(), f.next()?.to_string())))
-            })
-            .collect();
-        Table { map }
-    }
-
-    /// (organization, country); the longest matching block wins.
-    pub fn find(&self, mac: &[u8; 6]) -> Option<(&str, &str)> {
-        let hex: String = mac.iter().map(|b| format!("{b:02X}")).collect();
-        [9, 7, 6].iter().find_map(|&n| self.map.get(&hex[..n])).map(|(cc, org)| (org.as_str(), cc.as_str()))
-    }
+fn count(table: &[u8], i: usize) -> usize {
+    u32::from_le_bytes(table[i * 4..][..4].try_into().unwrap()) as usize
 }
 
-pub fn table() -> &'static Table {
-    static T: OnceLock<Table> = OnceLock::new();
-    T.get_or_init(|| Table::parse(BUILT_IN))
-}
-
-/// Wireshark `manuf` + an older table → table text: countries come from `old`,
-/// and its blocks the export lacks stay.
-#[cfg(test)]
-fn convert(manuf: &str, old: &Table) -> String {
-    let mut rows: Vec<(String, String, String)> = Vec::new();
-    for l in manuf.lines().filter(|l| !l.starts_with('#')) {
-        let mut f = l.split('\t').map(str::trim);
-        let (Some(prefix), Some(short)) = (f.next(), f.next()) else { continue };
-        let org = f.next().filter(|s| !s.is_empty()).unwrap_or(short);
-        let (addr, bits) = prefix.split_once('/').map(|(a, b)| (a, b.parse().unwrap_or(24))).unwrap_or((prefix, 24usize));
-        let hex: String = addr.chars().filter(char::is_ascii_hexdigit).collect::<String>().to_uppercase();
-        let n = bits.div_ceil(4);
-        if ![6, 7, 9].contains(&n) || hex.len() < n || org.is_empty() {
-            continue;
+fn find_in<'a>(table: &'a [u8], mac: &[u8; 6]) -> Option<(&'a str, &'a str)> {
+    let mac = mac.iter().fold(0u64, |a, &b| a << 8 | b as u64);
+    let makers = HEADER + RECORD * (0..BITS.len()).map(|i| count(table, i)).sum::<usize>();
+    let mut end = makers;
+    for (i, bits) in BITS.iter().enumerate().rev() {
+        let start = end - RECORD * count(table, i);
+        let (records, _) = table[start..end].as_chunks::<RECORD>();
+        if let Ok(r) = records.binary_search_by_key(&(mac >> (48 - bits)), |r| u64::from_le_bytes(*r) >> OFFSET_BITS) {
+            let offset = u64::from_le_bytes(records[r]) & ((1 << OFFSET_BITS) - 1);
+            let maker = &table[makers + offset as usize..];
+            let text = |b| std::str::from_utf8(b).unwrap_or_default();
+            let name = text(&maker[3..][..maker[2] as usize]);
+            return (!name.is_empty()).then_some((name, text(&maker[..2]).trim_end()));
         }
-        let hex = hex[..n].to_string();
-        let cc = if n == 6 { old.map.get(&hex).map(|v| v.0.clone()).unwrap_or_default() } else { String::new() };
-        rows.push((hex, cc, org.to_string()));
+        end = start;
     }
-    let have: std::collections::HashSet<String> = rows.iter().map(|r| r.0.clone()).collect();
-    rows.extend(old.map.iter().filter(|(k, _)| !have.contains(*k)).map(|(k, (c, o))| (k.clone(), c.clone(), o.clone())));
-    rows.sort();
-    rows.dedup_by(|a, b| a.0 == b.0);
-    rows.iter().map(|(h, c, o)| format!("{h}\t{c}\t{o}\n")).collect()
+    None
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::collections::{BTreeMap, HashMap};
+
+    /// ISO 3166-1.
+    const COUNTRIES: &str = "AD AE AF AG AI AL AM AO AQ AR AS AT AU AW AX AZ BA BB BD BE BF BG BH BI BJ BL BM BN BO BQ BR BS BT BV BW BY BZ CA CC CD CF CG CH CI CK CL CM CN CO CR CU CV CW CX CY CZ DE DJ DK DM DO DZ EC EE EG EH ER ES ET FI FJ FK FM FO FR GA GB GD GE GF GG GH GI GL GM GN GP GQ GR GS GT GU GW GY HK HM HN HR HT HU ID IE IL IM IN IO IQ IR IS IT JE JM JO JP KE KG KH KI KM KN KP KR KW KY KZ LA LB LC LI LK LR LS LT LU LV LY MA MC MD ME MF MG MH MK ML MM MN MO MP MQ MR MS MT MU MV MW MX MY MZ NA NC NE NF NG NI NL NO NP NR NU NZ OM PA PE PF PG PH PK PL PM PN PR PS PT PW PY QA RE RO RS RU RW SA SB SC SD SE SG SH SI SJ SK SL SM SN SO SR SS ST SV SX SY SZ TC TD TF TG TH TJ TK TL TM TN TO TR TT TV TW TZ UA UG UM US UY UZ VA VC VE VG VI VN VU WF WS YE YT ZA ZM ZW";
+
+    /// The last country code of "street city state country postcode"; "" without one.
+    fn country(address: &str) -> &str {
+        let mut words: Vec<&str> = address.split_whitespace().collect();
+        // A Dutch postcode ends in two letters of its own.
+        if let [.., digits, letters] = words[..] {
+            if digits.len() == 4 && digits.bytes().all(|b| b.is_ascii_digit()) && letters.len() == 2 {
+                words.truncate(words.len() - 2);
+            }
+        }
+        words.into_iter().rev().find(|w| COUNTRIES.split(' ').any(|c| c == *w)).unwrap_or_default()
+    }
+
+    /// Fields may be quoted, and then hold commas, line breaks and doubled quotes.
+    fn csv(text: &str) -> Vec<Vec<String>> {
+        let (mut rows, mut row, mut field, mut quoted) = (Vec::new(), Vec::new(), String::new(), false);
+        let mut chars = text.chars().peekable();
+        while let Some(c) = chars.next() {
+            match c {
+                '"' if quoted && chars.peek() == Some(&'"') => field.extend(chars.next()),
+                '"' => quoted = !quoted,
+                ',' if !quoted => row.push(std::mem::take(&mut field)),
+                '\n' if !quoted => {
+                    row.push(std::mem::take(&mut field));
+                    rows.push(std::mem::take(&mut row));
+                }
+                '\r' if !quoted => {}
+                _ => field.push(c),
+            }
+        }
+        if !row.is_empty() {
+            row.push(field);
+            rows.push(row);
+        }
+        rows
+    }
+
+    /// The IEEE lists → the table. Of a prefix listed twice the first row stays.
+    fn build(lists: &[String]) -> Vec<u8> {
+        let mut blocks: [BTreeMap<u64, (String, String)>; 3] = Default::default();
+        for row in lists.iter().flat_map(|l| csv(l)) {
+            let [_, prefix, name, address, ..] = &row[..] else { continue };
+            let Some(i) = BITS.iter().position(|b| *b as usize == prefix.len() * 4) else { continue };
+            let Ok(prefix) = u64::from_str_radix(prefix, 16) else { continue };
+            let mut name = name.split_whitespace().collect::<Vec<_>>().join(" ");
+            // Private: withheld. The authority itself: the block is split into longer ones.
+            if ["Private", "IEEE Registration Authority"].iter().any(|n| name.eq_ignore_ascii_case(n)) {
+                name.clear();
+            }
+            name.truncate(name.floor_char_boundary(u8::MAX as usize));
+            let cc = if name.is_empty() { "" } else { country(address) };
+            blocks[i].entry(prefix).or_insert((name, cc.into()));
+        }
+        let mut makers = vec![b' ', b' ', 0];
+        let mut at = HashMap::from([((String::new(), String::new()), 0)]);
+        let mut out: Vec<u8> = blocks.iter().flat_map(|b| (b.len() as u32).to_le_bytes()).collect();
+        for (prefix, maker) in blocks.into_iter().flatten() {
+            let offset = *at.entry(maker).or_insert_with_key(|(name, cc)| {
+                let o = makers.len() as u64;
+                makers.extend(format!("{cc:2}").bytes());
+                makers.push(name.len() as u8);
+                makers.extend(name.bytes());
+                o
+            });
+            out.extend((prefix << OFFSET_BITS | offset).to_le_bytes());
+        }
+        assert!(makers.len() < 1 << OFFSET_BITS);
+        out.extend(makers);
+        out
+    }
+
+    fn mac(s: &str) -> [u8; 6] {
+        u64::from_str_radix(s, 16).unwrap().to_be_bytes()[2..].try_into().unwrap()
+    }
 
     #[test]
-    fn longest_block_wins_and_the_old_table_is_merged() {
-        let old = Table::parse("001BC5\tUS\tOld name\nC0EAC3\tUS\tIEEE Registration Authority\n");
-        let manuf = "# comment\n00:1B:C5\tIEEE\tIEEE Registration Authority\n00:1B:C5:00:00:00/36\tConverg\tConverging Systems Inc.\n00:1B:C6:00:00:00/28\tShort\t\n";
-        let t = Table::parse(&convert(manuf, &old));
-        assert_eq!(t.find(&[0x00, 0x1B, 0xC5, 0x00, 0x0F, 0x01]), Some(("Converging Systems Inc.", "")));
-        assert_eq!(t.find(&[0x00, 0x1B, 0xC5, 0x10, 0, 0]), Some(("IEEE Registration Authority", "US")));
-        assert_eq!(t.find(&[0x00, 0x1B, 0xC6, 0x0A, 0, 0]), Some(("Short", "")));
-        assert_eq!(t.find(&[0xC0, 0xEA, 0xC3, 1, 2, 3]), Some(("IEEE Registration Authority", "US")));
-        assert_eq!(t.find(&[0x12, 0x34, 0x56, 0, 0, 0]), None);
+    fn longest_block_decides() {
+        let t = build(&[
+            "Registry,Assignment,Organization Name,Organization Address\r\nMA-L,286FB9,\"Nokia  Bell, \"\"Ltd\"\"\",\"No.388 Road,\r\nShanghai  CN 201206 \"\r\nMA-L,286FB9,Second,x\r\nMA-L,741AE0,IEEE Registration Authority,445 Hoes Lane Piscataway NJ US 08554 \r\n".into(),
+            "MA-M,741AE01,B\u{fc}hler AG,Street 1  \r\nMA-M,741AE09,Private,\r\n".into(),
+            "MA-S,741AE0123,Inner,Amsterdam NL 1011 DK \r\n".into(),
+        ]);
+        let find = |s: &str| find_in(&t, &mac(s));
+        assert_eq!(find("286fb9000001"), Some(("Nokia Bell, \"Ltd\"", "CN")));
+        assert_eq!(find("741ae01fffff"), Some(("B\u{fc}hler AG", "")));
+        assert_eq!(find("741ae0123456"), Some(("Inner", "NL")));
+        assert_eq!(find("741ae0900000"), None, "private");
+        assert_eq!(find("741ae0f00000"), None, "split block, part not assigned");
+        assert_eq!(find("000000000000"), None);
+        assert_eq!(find("ffffffffffff"), None);
     }
 
     #[test]
     fn built_in_table_reads() {
-        let t = table();
-        assert!(t.map.len() > 50_000);
-        assert_eq!(t.find(&[0x00, 0x00, 0x0C, 1, 2, 3]), Some(("Cisco Systems, Inc", "US")));
+        assert_eq!(find(&mac("00000c010203")), Some(("Cisco Systems, Inc", "US")));
+        assert_eq!(find(&mac("001bc5000f01")), Some(("Converging Systems Inc.", "US")));
+        assert_eq!(find(&mac("0050c2f71001")), Some(("RF Code", "US")));
+        let blocks: usize = (0..BITS.len()).map(|i| count(BUILT_IN, i)).sum();
+        assert!(blocks > 55_000);
+        // Every record leads to a maker that is whole.
+        let mut start = HEADER;
+        for (i, bits) in BITS.iter().enumerate() {
+            let end = start + RECORD * count(BUILT_IN, i);
+            for r in BUILT_IN[start..end].as_chunks::<RECORD>().0 {
+                let first = (u64::from_le_bytes(*r) >> OFFSET_BITS) << (48 - bits);
+                if let Some((name, cc)) = find(&first.to_be_bytes()[2..].try_into().unwrap()) {
+                    assert!(!name.is_empty() && matches!(cc.len(), 0 | 2), "{first:012x}");
+                }
+            }
+            start = end;
+        }
     }
 
-    /// Rebuilds src/vendors.txt: `MANUF=<manuf file> OUI_JSON=<oui_macs.json>
-    /// cargo test -p ext_netscan rebuild -- --ignored`.
+    /// Rebuilds src/vendors.bin from the folder with the four lists of
+    /// https://standards-oui.ieee.org: oui/oui.csv, oui28/mam.csv, oui36/oui36.csv, iab/iab.csv.
+    /// `IEEE=<folder> cargo test -p ext_netscan rebuild -- --ignored`
     #[test]
     #[ignore]
     fn rebuild() {
-        let (Some(m), Some(j)) = (std::env::var_os("MANUF"), std::env::var_os("OUI_JSON")) else { return };
-        let v: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(j).unwrap()).unwrap();
-        let (ccs, orgs) = (v["countries"].as_array().unwrap(), v["organizations"].as_array().unwrap());
-        let old: String = v["ouis"]
-            .as_object()
-            .unwrap()
-            .iter()
-            .filter_map(|(k, e)| {
-                let cc = ccs.get(e["cc"].as_u64()? as usize)?.as_str()?;
-                let org = orgs.get(e["org"].as_u64()? as usize)?.as_str()?;
-                Some(format!("{}\t{cc}\t{org}\n", k.to_uppercase()))
-            })
-            .collect();
-        let text = convert(&std::fs::read_to_string(m).unwrap(), &Table::parse(&old));
-        std::fs::write(concat!(env!("CARGO_MANIFEST_DIR"), "/src/vendors.txt"), text).unwrap();
+        let Some(dir) = std::env::var_os("IEEE").map(std::path::PathBuf::from) else { return };
+        let lists = ["oui.csv", "mam.csv", "oui36.csv", "iab.csv"].map(|f| String::from_utf8_lossy(&std::fs::read(dir.join(f)).unwrap()).into_owned());
+        std::fs::write(concat!(env!("CARGO_MANIFEST_DIR"), "/src/vendors.bin"), build(&lists)).unwrap();
     }
 }

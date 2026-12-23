@@ -15,6 +15,3 @@ guirust = { path = "../../../../GUI Systems/RUST GUI" }
 # HTTPS front pages of devices (self-signed certificates accepted: only their title is read).
 sc_net = { path = "../../source/crates/sc_net" }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12", "logging"] }
-
-[dev-dependencies]
-serde_json = "1"

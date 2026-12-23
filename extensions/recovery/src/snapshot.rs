@@ -157,6 +157,7 @@ fn fs_name(s: &str) -> &'static str {
     KNOWN.into_iter().find(|k| *k == s).unwrap_or_else(|| Box::leak(s.to_owned().into_boxed_str()))
 }
 
+/// `scan` has ended: unless stopped, it is kept as complete.
 pub fn encode(map: &Map, scan: Option<(&Job, &Part)>, manual: &[(Vol, Vec<u8>)]) -> Vec<u8> {
     let mut w = W::default();
     w.0.extend_from_slice(MAGIC);
@@ -186,7 +187,7 @@ pub fn encode(map: &Map, scan: Option<(&Job, &Part)>, manual: &[(Vol, Vec<u8>)])
     w.u64(job.to);
     w.u64(job.done.load(Ordering::Relaxed));
     w.u64(job.total.load(Ordering::Relaxed));
-    w.u8(job.finished.load(Ordering::Relaxed) as u8 & !job.stop.load(Ordering::Relaxed) as u8);
+    w.u8(!job.stop.load(Ordering::Relaxed) as u8);
     let vols = lock(&job.vols);
     w.u64(vols.len() as u64);
     for v in vols.iter() {

@@ -34,6 +34,12 @@ impl Plugin for ImageViewer {
     fn viewer(&self) -> Option<Box<dyn Viewer>> {
         Some(Box::new(QuickView::new()))
     }
+    fn thumbnail(&self, file: &Path, side: u32) -> Option<(Vec<u8>, u32, u32)> {
+        // A panic must not leave the library: the app cannot catch it.
+        let t = std::panic::catch_unwind(|| load(file)).ok()?.ok()?.thumbnail(side, side).into_rgba8();
+        let (w, h) = t.dimensions();
+        Some((t.into_raw(), w, h))
+    }
 }
 
 /// Text starting at `x`, vertically centered on `cy`.
@@ -101,7 +107,7 @@ impl QuickView {
 }
 
 impl Viewer for QuickView {
-    fn set(&mut self, path: Option<&Path>, viewable: bool, repaint: &RepaintHandle) {
+    fn set(&mut self, path: Option<&Path>, repaint: &RepaintHandle) {
         if self.path.as_deref() == path {
             return;
         }
@@ -109,7 +115,7 @@ impl Viewer for QuickView {
         self.img = None;
         self.err = None;
         self.loading = false;
-        let Some(p) = path.filter(|_| viewable) else { return };
+        let Some(p) = path else { return };
         self.loading = true;
         let job = (p.to_path_buf(), self.tx.clone(), repaint.clone());
         let _ = worker().lock().unwrap_or_else(|e| e.into_inner()).send(job);
@@ -149,18 +155,16 @@ impl Viewer for QuickView {
             p.image(ir, img, 255);
             text_left(&p, status.left() + 8.0, status.center().y, &format!("{} × {}", self.size[0], self.size[1]), c.text_dim);
         } else {
-            let (msg, col) = match (&self.err, self.loading, &self.path) {
-                (Some(e), _, _) => (e.clone(), c.error),
-                (_, true, _) => ("…".to_string(), c.text_dim),
-                (_, _, Some(_)) => (tr("no_preview").to_string(), c.text_dim),
-                _ => (String::new(), c.text_dim),
-            };
-            text_center(&p, body.center(), &msg, col);
+            match &self.err {
+                Some(e) => text_center(&p, body.center(), e, c.error),
+                None if self.loading => text_center(&p, body.center(), "…", c.text_dim),
+                None => {}
+            }
         }
     }
 }
 
-fn decode(path: &Path) -> Result<(Image, [u32; 2]), String> {
+fn load(path: &Path) -> Result<image::DynamicImage, String> {
     if std::fs::metadata(path).map(|m| m.len()).unwrap_or(0) > MAX_FILE {
         return Err(tr("image_too_large").into());
     }
@@ -170,10 +174,14 @@ fn decode(path: &Path) -> Result<(Image, [u32; 2]), String> {
     limits.max_image_height = Some(MAX_DIM);
     limits.max_alloc = Some(MAX_ALLOC);
     r.limits(limits);
-    let img = r.decode().map_err(|e| match e {
+    r.decode().map_err(|e| match e {
         image::ImageError::Limits(_) => tr("image_too_large").to_string(),
         e => e.to_string(),
-    })?;
+    })
+}
+
+fn decode(path: &Path) -> Result<(Image, [u32; 2]), String> {
+    let img = load(path)?;
     let orig = [img.width(), img.height()];
     let img = if orig[0] > MAX_SIDE || orig[1] > MAX_SIDE {
         img.resize(MAX_SIDE, MAX_SIDE, image::imageops::FilterType::Triangle)

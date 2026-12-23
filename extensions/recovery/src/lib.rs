@@ -263,6 +263,10 @@ pub struct View {
     msg: String,
 }
 
+/// A scan and a surface pass that end together save one after the other: the later one
+/// sees whether the other has finished.
+static SAVING: Mutex<()> = Mutex::new(());
+
 impl Drop for View {
     fn drop(&mut self) {
         if let Some(r) = &self.run {
@@ -574,8 +578,11 @@ impl View {
                 *lock(&j.error) = Some(denied(&e));
             }
             *lock(&j.phase) = String::new();
-            j.finished.store(true, Ordering::Relaxed);
+            // Saved first: once finished, the app may close, or Continue take the finds.
+            let saving = lock(&SAVING);
             keep(Some((&j, &part)));
+            j.finished.store(true, Ordering::Relaxed);
+            drop(saving);
             (sc_api::host().request_repaint)();
         });
         if let Some(old) = self.run.take() {
@@ -910,9 +917,11 @@ impl View {
                 lock(&j.store).assess(&m);
             }
             *lock(&s.phase) = String::new();
-            s.finished.store(true, Ordering::Relaxed);
             // The finished pass's results are kept; a scan still running keeps its own.
+            let saving = lock(&SAVING);
             keep(job.as_ref().filter(|j| j.0.finished.load(Ordering::Relaxed)).map(|(j, s)| (&**j, s)));
+            s.finished.store(true, Ordering::Relaxed);
+            drop(saving);
             (sc_api::host().request_repaint)();
         });
     }
@@ -2166,8 +2175,12 @@ mod tests {
             h.app.0.cursor.is_some()
         });
         let y = y.expect("a list row takes a click");
+        let row = guirust::ui::Style::default().table_row_height;
+        // The search clicked the header on its way: an odd number of times turned the order.
+        if h.app.0.cursor == Some(vol) {
+            h.click(pos(x, y - row));
+        }
         // Folders by name: "Found by signature", then the volume.
-        let row = 24.0;
         h.double_click(pos(x, y + row));
         h.step();
         assert_eq!(h.app.0.cwd, vol, "double click opens the volume");

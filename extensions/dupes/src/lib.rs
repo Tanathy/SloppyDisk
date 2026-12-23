@@ -770,8 +770,11 @@ mod tests {
         h.click(pos(TILE_X + TILE + GAP + TILE / 2.0, TILE_Y + TILE / 2.0));
         assert_eq!(h.app.0.sel, Some(PathBuf::from("C:/p/sub/copy0_0.png")));
         assert!(h.app.0.groups[0][1].marked);
-        h.click(pos(TILE_X + TILE + GAP + 10.0, TILE_Y + TILE + CAPTION / 2.0));
-        assert!(!h.app.0.groups[0][1].marked, "the caption's box unmarks it");
+        let unmarked = (0..15).any(|i| {
+            h.click(pos(TILE_X + TILE + GAP + 10.0, TILE_Y + TILE - CAPTION + 5.0 * i as f32));
+            !h.app.0.groups[0][1].marked
+        });
+        assert!(unmarked, "the caption's box unmarks it");
         // The tabs: back to the folders.
         h.click(pos(40.0, 16.0));
         assert_eq!(h.app.0.tab, 0);

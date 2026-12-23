@@ -910,7 +910,6 @@ dependencies = [
  "rustls",
  "sc_api",
  "sc_net",
- "serde_json",
 ]
 
 [[package]]
@@ -3087,7 +3086,7 @@ dependencies = [
 
 [[package]]
 name = "sc_api"
-version = "0.10.0"
+version = "0.11.0"
 dependencies = [
  "guirust",
 ]

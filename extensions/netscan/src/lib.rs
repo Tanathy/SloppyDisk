@@ -703,14 +703,14 @@ fn lookup(q: &str, adapters: &[win::Adapter]) -> Vec<(String, String)> {
     let mut rows = Vec::new();
     if let Some(m) = parse_mac(q) {
         rows.push((tr("ns_f_mac").into(), scan::fmt_mac(&m)));
-        let v = vendor_of(&m, oui::table()).map(|v| vendor_text(&v));
+        let v = vendor_of(&m).map(|v| vendor_text(&v));
         rows.push((tr("ns_f_vendor").into(), v.unwrap_or_else(|| tr("ns_unknown").into())));
         return rows;
     }
     if let Ok(ip) = q.parse::<Ipv4Addr>() {
         let local = adapters.iter().find(|a| u32::from(a.ip) & u32::from(a.mask) == u32::from(ip) & u32::from(a.mask));
         let n = match local {
-            Some(a) => scan::probe(ip, a, oui::table()),
+            Some(a) => scan::probe(ip, a),
             None => None,
         };
         return facts(&n.unwrap_or_else(|| scan::inspect(ip, win::ping(ip, Duration::from_secs(2)))));
@@ -788,7 +788,7 @@ mod tests {
         assert_eq!(parse_mac("00-1b-c5-00-0f-01"), Some([0, 0x1B, 0xC5, 0, 0x0F, 1]));
         assert_eq!(parse_mac("001B.C500.0F01"), Some([0, 0x1B, 0xC5, 0, 0x0F, 1]));
         assert_eq!(parse_mac("example.com"), None);
-        assert_eq!(vendor_of(&[0x02, 0, 0, 0, 0, 1], &oui::Table::parse("")), Some((tr("ns_private_mac").into(), String::new())));
+        assert_eq!(vendor_of(&[0x02, 0, 0, 0, 0, 1]), Some((tr("ns_private_mac").into(), String::new())));
     }
 
     struct App<'a>(&'a mut View);

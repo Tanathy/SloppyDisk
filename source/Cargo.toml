@@ -18,8 +18,6 @@ sc_vault = { path = "crates/sc_vault" }
 libloading = "0.8"
 # Own CPU-only UI toolkit (no GPU): redraws only what changed.
 guirust = { path = "../../../GUI Systems/RUST GUI" }
-# Pure-Rust decoders for icons and the image viewer extension.
-image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "bmp", "webp", "ico", "tga", "tiff"] }
 # Free/total disk space, cross-platform (tiny, no transitive deps beyond libc/winapi).
 fs2 = "0.4"
 # Regular expressions in masks ("<regex") and Multi-Rename; tiny, no dependencies.
@@ -37,7 +35,7 @@ sha2 = "0.10"
 drag = "2.2"
 raw-window-handle = "0.6"
 
-# Exe icon resource (build time only); image decodes src/icon.png.
+# Exe icon resource (build time only); image scales src/icon.png.
 [build-dependencies]
 image = { version = "0.25", default-features = false, features = ["png"] }
 

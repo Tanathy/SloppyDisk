@@ -65,6 +65,7 @@ pref_extensions = Erweiterungen
 viewer_external = Externer Betrachter
 viewer_builtin = Eingebauter Betrachter
 quick_view = Schnellansicht
+nothing_to_show = Nichts anzuzeigen
 pref_programs = Programme
 pref_shortcuts = Tastenkürzel
 image_viewer = Bildbetrachter (F3)

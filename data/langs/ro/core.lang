@@ -65,6 +65,7 @@ pref_extensions = Extensii
 viewer_external = Vizualizator extern
 viewer_builtin = Vizualizator integrat
 quick_view = Previzualizare rapidă
+nothing_to_show = Nimic de afișat
 pref_programs = Programe
 pref_shortcuts = Scurtături
 image_viewer = Vizualizator de imagini (F3)

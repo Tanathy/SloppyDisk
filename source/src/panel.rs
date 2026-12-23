@@ -36,15 +36,13 @@ pub enum View {
 /// Files whose own icon is shown (Windows; from the icon cache).
 const OWN_ICON: &[&str] = if cfg!(windows) { &["exe", "ico", "lnk", "cur", "scr"] } else { &[] };
 
-/// Extensions that get a picture in the thumbnail view.
-const PICTURES: &[&str] = &["jpg", "jpeg", "png", "gif", "bmp", "webp", "ico", "tga", "tif", "tiff"];
 const THUMB: u32 = 96;
 
-/// A picture's thumbnail (THUMB px), from the cache or decoded.
+/// A picture's thumbnail (THUMB px), from the cache or an extension.
 fn thumbnail(path: &Path) -> Option<crate::iconcache::Pic> {
     crate::iconcache::get_or(crate::iconcache::Kind::Thumb, path, || {
-        let i = image::ImageReader::open(path).ok()?.with_guessed_format().ok()?.decode().ok()?.thumbnail(THUMB, THUMB).to_rgba8();
-        Some(crate::iconcache::Pic { w: i.width() as usize, h: i.height() as usize, rgba: i.into_raw() })
+        let (rgba, w, h) = crate::plugin::thumbnail(path, THUMB)?;
+        Some(crate::iconcache::Pic { w: w as usize, h: h as usize, rgba })
     })
 }
 
@@ -2089,7 +2087,7 @@ impl Panel {
     /// cache or a thread, None meanwhile.
     fn own_icon(&self, ui: &Ui, i: usize) -> Option<Arc<guirust::image::Image>> {
         let e = &self.entries[i];
-        let pic = PICTURES.contains(&e.lext.as_str());
+        let pic = crate::plugin::viewable(&e.lext);
         if e.is_dir || !(pic || OWN_ICON.contains(&e.lext.as_str())) || self.arc.is_some() {
             return None;
         }
@@ -2353,7 +2351,7 @@ impl Panel {
                         p.rect(cell, lay.radius, c.cursor_inactive);
                     }
                     let frame = Rect::from_center_size(pos(cell.center().x, cell.top() + 6.0 + box_s / 2.0), vec2(box_s, box_s));
-                    let pic = PICTURES.contains(&e.lext.as_str()) && !e.is_dir;
+                    let pic = !e.is_dir && crate::plugin::viewable(&e.lext);
                     match self.thumbs.get(&e.path) {
                         Some(Some(img)) => {
                             // Fit inside the square, keep the aspect ratio.

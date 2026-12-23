@@ -65,6 +65,7 @@ pref_extensions = Rozšírenia
 viewer_external = Externý prehliadač
 viewer_builtin = Vstavaný prehliadač
 quick_view = Rýchly náhľad
+nothing_to_show = Nie je čo zobraziť
 pref_programs = Programy
 pref_shortcuts = Klávesové skratky
 image_viewer = Prehliadač obrázkov (F3)

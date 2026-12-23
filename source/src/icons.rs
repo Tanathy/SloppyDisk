@@ -52,10 +52,10 @@ impl Icons {
         }
     }
 
-    fn rgba(&self, name: &str) -> Option<image::RgbaImage> {
+    fn load(&self, name: &str) -> Option<Image> {
         self.dirs.iter().find_map(|d| {
             let bytes = std::fs::read(d.join(format!("{name}.png"))).ok()?;
-            Some(image::load_from_memory_with_format(&bytes, image::ImageFormat::Png).ok()?.to_rgba8())
+            Image::from_png(&bytes).ok()
         })
     }
 
@@ -63,7 +63,7 @@ impl Icons {
         if let Some(t) = self.cache.get(name) {
             return t.clone();
         }
-        let img = self.rgba(name).map(|i| Arc::new(Image::from_rgba(i.width() as usize, i.height() as usize, i.as_raw())));
+        let img = self.load(name).map(Arc::new);
         self.cache.insert(name.to_string(), img.clone());
         img
     }
@@ -79,12 +79,13 @@ impl Icons {
         if let Some(t) = self.tinted.get(&key) {
             return t.clone();
         }
-        let img = self.rgba(name).map(|mut i| {
-            for px in i.pixels_mut() {
-                let m = |v: u8, t: u8| (v as u16 * t as u16 / 255) as u8;
-                px.0 = [m(px.0[0], tint.r), m(px.0[1], tint.g), m(px.0[2], tint.b), m(px.0[3], tint.a)];
+        let img = self.load(name).map(|mut i| {
+            // Premultiplied: the colours take the tint's alpha too.
+            let m = |v: u8, t: u8| ((v as u32 * t as u32 * tint.a as u32 + 32512) / 65025) as u8;
+            for px in &mut i.px {
+                *px = [m(px[0], tint.r), m(px[1], tint.g), m(px[2], tint.b), m(px[3], 255)];
             }
-            Arc::new(Image::from_rgba(i.width() as usize, i.height() as usize, i.as_raw()))
+            Arc::new(i)
         });
         self.tinted.insert(key, img.clone());
         img

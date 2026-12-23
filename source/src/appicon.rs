@@ -1,10 +1,8 @@
-// Compiled into the app and into build.rs: crate paths are not available here.
+/// App icon (src/icon.png, scaled by build.rs): straight RGBA, width, height.
+pub fn icon_32() -> (Vec<u8>, u32, u32) {
+    (include_bytes!(concat!(env!("OUT_DIR"), "/icon32.rgba")).to_vec(), 32, 32)
+}
 
-/// App icon (src/icon.png) scaled to `s`×`s` RGBA.
-pub fn app_icon(s: u32) -> (Vec<u8>, u32, u32) {
-    let png = image::load_from_memory_with_format(include_bytes!("icon.png"), image::ImageFormat::Png)
-        .expect("src/icon.png")
-        .into_rgba8();
-    let px = image::imageops::resize(&png, s, s, image::imageops::FilterType::Lanczos3);
-    (px.into_raw(), s, s)
+pub fn icon_64() -> (Vec<u8>, u32, u32) {
+    (include_bytes!(concat!(env!("OUT_DIR"), "/icon64.rgba")).to_vec(), 64, 64)
 }

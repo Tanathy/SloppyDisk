@@ -82,7 +82,7 @@ fn main() -> Result<(), guirust::Error> {
         min_size: Some((720.0, 420.0)),
         // Our own title bar and border (chrome.rs) so the frame follows the style.
         decorations: false,
-        icon: Some(app_icon(64)),
+        icon: Some(icon_64()),
         // Closing asks first while background jobs run (App::request_quit).
         confirm_close: true,
         ..Default::default()
@@ -431,10 +431,6 @@ fn shots(dir: &std::path::Path) {
                 h.step();
             }
         }
-    }
-    let (px, w, hh) = app_icon(64);
-    if let Some(img) = image::RgbaImage::from_raw(w, hh, px) {
-        let _ = img.save(dir.join("s8_icon.png"));
     }
 }
 
@@ -898,7 +894,7 @@ struct App {
     /// Caret of the command line while typing is redirected to it (None: end).
     cmd_caret: Option<usize>,
     /// Ctrl+Q: (panel side the preview covers, view).
-    qv: Option<(usize, Box<dyn plugin::Viewer>)>,
+    qv: Option<(usize, Option<Box<dyn plugin::Viewer>>)>,
     keymap: Vec<Vec<keys::Combo>>,
     /// Preferences shortcut capture: ACTIONS index waiting for a key press.
     capture: Option<usize>,
@@ -1476,7 +1472,7 @@ impl App {
             Cmd::QuickView => {
                 self.qv = match self.qv.take() {
                     Some(_) => None,
-                    None => plugin::new_viewer().map(|v| (self.active ^ 1, v)),
+                    None => Some((self.active ^ 1, None)),
                 };
             }
             Cmd::Edit => {
@@ -1932,9 +1928,7 @@ impl App {
             let r = extensions::run_program(&s.viewer_path, &s.viewer_args, &file, &p.path, &self.panels[self.active ^ 1].path, &[]);
             self.report(r);
         } else if self.qv.is_none() {
-            if let Some(v) = plugin::new_viewer() {
-                self.qv = Some((self.active ^ 1, v));
-            }
+            self.qv = Some((self.active ^ 1, None));
         }
     }
 
@@ -3989,15 +3983,17 @@ impl guirust::App for App {
         });
 
         // Quick view follows the active panel's cursor and covers the other side.
-        if let Some((side, _)) = &mut self.qv {
+        let mut qv_shows = false;
+        if let Some((side, viewer)) = &mut self.qv {
             *side = self.active ^ 1;
-        }
-        let qv_target = self.qv.as_ref().map(|_| {
-            let e = self.panels[self.active].current().filter(|e| !e.is_dir);
-            (e.map(|e| e.path.clone()), e.is_some_and(|e| self.viewable(&e.ext)))
-        });
-        if let (Some((_, qv)), Some((path, ok))) = (&mut self.qv, qv_target) {
-            qv.set(path.as_deref(), ok, &f.repaint_handle());
+            let file = self.panels[self.active].current().filter(|e| !e.is_dir && plugin::viewable(&e.ext));
+            if file.is_some() && viewer.is_none() {
+                *viewer = plugin::new_viewer();
+            }
+            if let Some(v) = viewer {
+                v.set(file.map(|e| e.path.as_path()), &f.repaint_handle());
+                qv_shows = file.is_some();
+            }
         }
         // No bottom margin: the gap above the command line is cmdline_gap alone.
         f.central_panel_m(guirust::Margins { left: pad, top: pad, right: pad, bottom: 0.0 }, |ui| {
@@ -4031,7 +4027,10 @@ impl guirust::App for App {
                         return;
                     }
                     if let Some((_, v)) = qv.as_mut().filter(|(s, _)| *s == i) {
-                        v.ui(ui);
+                        match v.as_mut().filter(|_| qv_shows) {
+                            Some(v) => v.ui(ui),
+                            None => nothing_to_show(ui),
+                        }
                         return;
                     }
                     panels[i].ui(ui, i, active == i, roots, icons, scratch);
@@ -4149,6 +4148,16 @@ impl guirust::App for App {
             f.close();
         }
     }
+}
+
+/// The quick view's area when no extension shows the item under the cursor.
+fn nothing_to_show(ui: &mut guirust::ui::Ui) {
+    let (c, r) = (theme::p(), ui.available_rect());
+    ui.allocate(r.size());
+    let p = ui.painter().with_clip(r);
+    p.rect(r, theme::l().radius, c.panel);
+    let s = tr("nothing_to_show");
+    gfx::text_left(&p, r.center().x - gfx::width(&p, s) * 0.5, r.center().y, s, c.text_dim);
 }
 
 /// Column rects from boundary fractions, with a draggable splitter in each gap.
@@ -4648,8 +4657,25 @@ mod find_and_bar_tests {
     fn help_menu_opens_the_about_page() {
         let mut h = guirust::testing::Harness::new(App::new(), (1280.0, 820.0));
         h.step();
-        h.click(guirust::geom::pos(312.0, 42.0)); // "Help" menu
-        h.click(guirust::geom::pos(340.0, 96.0)); // "About"
+        // The menu whose list holds "About", then that entry in it.
+        let about = tr("pref_about");
+        let listed = |h: &guirust::testing::Harness<App>| h.texts().iter().any(|t| t.starts_with(&*about));
+        assert!(!listed(&h));
+        let x = (10..600).step_by(10).find(|&x| {
+            h.click(guirust::geom::pos(x as f32, 42.0));
+            listed(&h)
+        });
+        let x = x.expect("a menu with About") as f32;
+        // From below: About is the last entry, the update check above it must not run.
+        for y in (60..300).rev().step_by(10) {
+            if !listed(&h) {
+                h.click(guirust::geom::pos(x, 42.0));
+            }
+            h.click(guirust::geom::pos(x + 20.0, y as f32));
+            if h.app.prefs_open {
+                break;
+            }
+        }
         assert!(h.app.prefs_open, "About opens the preferences window");
         assert_eq!(h.app.prefs_tab, ABOUT_TAB);
     }
@@ -4676,6 +4702,34 @@ mod find_and_bar_tests {
         }
         assert_eq!(h.app.panels[0].path, arc, "Enter opens the zip");
         assert!(h.app.panels[0].entries.iter().any(|e| e.name == "sub" && e.is_dir));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The quick view opens for any file; only an extension's formats fill it.
+    #[test]
+    fn quick_view_and_thumbnails_come_from_extensions() {
+        INLINE.store(true, std::sync::atomic::Ordering::Relaxed);
+        let dir = tree("quickview");
+        let png = dir.join("p.png");
+        std::fs::copy(concat!(env!("CARGO_MANIFEST_DIR"), "/src/icon.png"), &png).unwrap();
+        let mut h = guirust::testing::Harness::new(App::new(), (1280.0, 820.0));
+        h.app.active = 0;
+        let empty = |h: &guirust::testing::Harness<App>| h.texts().iter().any(|t| t == tr("nothing_to_show"));
+        h.app.panels[0].load(&dir, Some("a.txt")).unwrap();
+        h.step();
+        assert!(!empty(&h));
+        h.key(Key::Character("q".into()), Mods { ctrl: true, ..Default::default() });
+        h.step();
+        assert!(empty(&h), "no extension shows text files");
+        h.app.panels[0].load(&dir, Some("p.png")).unwrap();
+        h.step();
+        h.step();
+        assert_eq!(empty(&h), !plugin::viewable("PNG"), "a picture is shown when an extension can");
+        assert_eq!(plugin::thumbnail(&png, 96).map(|t| (t.0.len(), t.1, t.2)), plugin::viewable("png").then_some((96 * 96 * 4, 96, 96)));
+        assert!(plugin::thumbnail(&dir.join("a.txt"), 96).is_none());
+        h.key(Key::Character("q".into()), Mods { ctrl: true, ..Default::default() });
+        h.step();
+        assert!(!empty(&h) && h.app.qv.is_none(), "Ctrl+Q closes it");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

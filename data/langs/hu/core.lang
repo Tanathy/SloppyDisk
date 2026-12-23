@@ -65,6 +65,7 @@ pref_extensions = Bővítmények
 viewer_external = Külső néző
 viewer_builtin = Beépített néző
 quick_view = Gyorsnézet
+nothing_to_show = Nincs mit megjeleníteni
 pref_programs = Programok
 pref_shortcuts = Gyorsbillentyűk
 image_viewer = Képnéző (F3)

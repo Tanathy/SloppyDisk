@@ -65,6 +65,7 @@ pref_extensions = Extensions
 viewer_external = External viewer
 viewer_builtin = Built-in viewer
 quick_view = Quick view
+nothing_to_show = Nothing to show
 pref_programs = Programs
 pref_shortcuts = Shortcuts
 image_viewer = Image viewer (F3)

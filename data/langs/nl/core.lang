@@ -65,6 +65,7 @@ pref_extensions = Extensies
 viewer_external = Externe viewer
 viewer_builtin = Ingebouwde viewer
 quick_view = Snelle weergave
+nothing_to_show = Niets om te tonen
 pref_programs = Programma's
 pref_shortcuts = Sneltoetsen
 image_viewer = Afbeeldingsviewer (F3)

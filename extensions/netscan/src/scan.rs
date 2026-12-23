@@ -192,7 +192,6 @@ pub fn run(a: win::Adapter, st: Arc<State>) {
     let list = hosts(a.ip, a.mask);
     st.total.store(list.len(), Ordering::Relaxed);
     let next = AtomicUsize::new(0);
-    let vendors = crate::oui::table();
     let upnp: Mutex<Option<HashMap<Ipv4Addr, String>>> = Mutex::new(None);
     std::thread::scope(|s| {
         // UPnP devices answer one search; the sweep meanwhile finds who is there.
@@ -205,7 +204,7 @@ pub fn run(a: win::Adapter, st: Arc<State>) {
                     if st.cancel.load(Ordering::Relaxed) {
                         break;
                     }
-                    if let Some(n) = probe(ip, &a, vendors) {
+                    if let Some(n) = probe(ip, &a) {
                         let mut v = st.nodes.lock().unwrap_or_else(|e| e.into_inner());
                         v.push(n);
                         v.sort_by_key(|n| n.ip);
@@ -284,7 +283,7 @@ pub fn watch(hosts: Vec<(Ipv4Addr, bool)>, w: Arc<Watch>) {
 }
 
 /// One address; None: nothing answered.
-pub fn probe(ip: Ipv4Addr, a: &win::Adapter, vendors: &crate::oui::Table) -> Option<Node> {
+pub fn probe(ip: Ipv4Addr, a: &win::Adapter) -> Option<Node> {
     let this = ip == a.ip;
     let mac = if this { Some(a.mac) } else { win::arp(ip) };
     let echo = if this { None } else { win::ping(ip, Duration::from_millis(700)) };
@@ -292,7 +291,7 @@ pub fn probe(ip: Ipv4Addr, a: &win::Adapter, vendors: &crate::oui::Table) -> Opt
         return None;
     }
     let mut n = inspect(ip, echo);
-    n.vendor = mac.and_then(|m| vendor_of(&m, vendors));
+    n.vendor = mac.and_then(|m| vendor_of(&m));
     n.mac = mac;
     n.gateway = a.gateway == Some(ip);
     n.this = this;
@@ -320,14 +319,14 @@ const VIRTUAL: [(&[u8], &str); 2] = [(&[0x52, 0x54, 0x00], "QEMU/KVM virtual NIC
 
 /// (maker, country); another locally administered address (phones make one up per
 /// network for privacy) has no maker.
-pub fn vendor_of(mac: &[u8; 6], vendors: &crate::oui::Table) -> Option<(String, String)> {
+pub fn vendor_of(mac: &[u8; 6]) -> Option<(String, String)> {
     if let Some(v) = VIRTUAL.iter().find(|v| mac.starts_with(v.0)) {
         return Some((v.1.into(), String::new()));
     }
     if mac[0] & 2 != 0 {
         return Some((sc_api::tr("ns_private_mac").into(), String::new()));
     }
-    vendors.find(mac).map(|(o, c)| (o.to_string(), c.to_string()))
+    crate::oui::find(mac).map(|(o, c)| (o.to_string(), c.to_string()))
 }
 
 /// The `PORTS` that accept a TCP connection, all tried at once.
@@ -390,7 +389,7 @@ mod tests {
     #[test]
     fn this_computer_is_found() {
         let Some(a) = win::adapters().into_iter().find(|a| a.gateway.is_some()) else { return };
-        let n = probe(a.ip, &a, &crate::oui::Table::parse("")).unwrap();
+        let n = probe(a.ip, &a).unwrap();
         assert!(n.this && n.mac == Some(a.mac));
         assert!(win::ping(Ipv4Addr::LOCALHOST, Duration::from_secs(1)).is_some());
     }

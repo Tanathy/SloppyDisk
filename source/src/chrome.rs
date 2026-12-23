@@ -39,7 +39,7 @@ pub fn title_bar(f: &mut Frame, title: &str) -> bool {
         // The app's icon before the title, as an OS title bar has it.
         static ICON: std::sync::OnceLock<std::sync::Arc<guirust::image::Image>> = std::sync::OnceLock::new();
         let icon = ICON.get_or_init(|| {
-            let (px, w, h) = crate::app_icon(32);
+            let (px, w, h) = crate::icon_32();
             std::sync::Arc::new(guirust::image::Image::from_rgba(w as usize, h as usize, &px))
         });
         let isz = 16.0;
