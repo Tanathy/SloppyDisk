@@ -175,7 +175,7 @@ fn request_in(name: &str, r: &Value, item: &Value) -> Request {
             "graphql" => Body { kind: BodyKind::GraphQl, gql_query: b.pointer("/graphql/query").and_then(Value::as_str).unwrap_or("").into(), gql_vars: b.pointer("/graphql/variables").and_then(Value::as_str).unwrap_or("").into(), ..Default::default() },
             _ => Body::default(),
         };
-        // Postman lets a raw JSON body go without a Content-Type header; so do we (prepare adds it).
+        // A raw JSON body may come without a Content-Type header; prepare adds it.
     }
     req.docs = format!("{}{}", description(r), scripts(item.get("event")));
     req

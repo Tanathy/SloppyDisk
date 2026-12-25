@@ -54,7 +54,7 @@ impl Plugin for Media {
         let before = cfg.start;
         let label = |s: Start| tr(START.iter().find(|x| x.0 == s).map_or("", |x| x.2));
         ui.form_row(tr("media_start"), 230.0, |ui| {
-            ui.combo_box("media_start", label(cfg.start), 240.0, |ui| {
+            ui.combo_box("media_start", label(cfg.start), ui.available_width(), |ui| {
                 for (s, ..) in START {
                     ui.selectable_value(&mut cfg.start, s, label(s));
                 }

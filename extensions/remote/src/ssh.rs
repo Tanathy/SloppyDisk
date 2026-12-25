@@ -127,7 +127,7 @@ impl ssh2::KeyboardInteractivePrompt for Answer<'_> {
     }
 }
 
-/// Logs in with what the connection has and the server takes, in WinSCP's order:
+/// Logs in with what the connection has and the server takes, in this order:
 /// key file, agent (Pageant), password, keyboard-interactive.
 fn login(sess: &ssh2::Session, c: &Conn, user: &str) -> io::Result<()> {
     let offered = sess.auth_methods(user).unwrap_or("").to_string();

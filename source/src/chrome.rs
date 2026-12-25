@@ -21,6 +21,16 @@ fn maximized(f: &Frame) -> bool {
 /// Title bar as a top panel: just the app name (the path is already in the panels).
 /// Returns true when its close button was clicked: the app decides whether to exit.
 pub fn title_bar(f: &mut Frame, title: &str) -> bool {
+    bar(f, title, 0)
+}
+
+/// The title bar of a dialog: it only closes.
+pub fn dialog_bar(f: &mut Frame, title: &str) -> bool {
+    bar(f, title, 2)
+}
+
+/// `from`: the first of the three window buttons that is there.
+fn bar(f: &mut Frame, title: &str, from: usize) -> bool {
     let (c, lay) = (theme::p(), theme::l());
     let h = lay.row_height + 8.0;
     let max = maximized(f);
@@ -28,9 +38,9 @@ pub fn title_bar(f: &mut Frame, title: &str) -> bool {
     f.top_panel("titlebar", 0.0, |ui| {
         let r = ui.allocate(vec2(ui.available_width(), h));
         let bw = 46.0;
-        let drag_rect = Rect::from_min_max(r.min, pos(r.max.x - bw * 3.0, r.max.y));
+        let drag_rect = Rect::from_min_max(r.min, pos(r.max.x - bw * (3 - from) as f32, r.max.y));
         let drag = ui.interact(drag_rect, ui.make_id("drag"), Sense::CLICK_AND_DRAG);
-        if drag.double_clicked {
+        if drag.double_clicked && from == 0 {
             act = Some(WinAct::ToggleMax);
         } else if drag.drag_started {
             act = Some(WinAct::Drag);
@@ -47,7 +57,7 @@ pub fn title_bar(f: &mut Frame, title: &str) -> bool {
         gfx::text_left(&p, r.left() + 10.0 + isz + 8.0, r.center().y, title, c.text);
 
         // Buttons are drawn as lines, not glyphs: crisp at any font.
-        for i in 0..3usize {
+        for i in from..3usize {
             let br = Rect::from_min_size(pos(r.max.x - bw * (3 - i) as f32, r.min.y), vec2(bw, h));
             let resp = ui.interact(br, ui.make_id(("wbtn", i)), Sense::CLICK);
             if resp.hovered {

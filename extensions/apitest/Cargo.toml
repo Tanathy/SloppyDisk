@@ -3,7 +3,7 @@ workspace = "../../source"
 name = "ext_apitest"
 version = "0.1.0"
 edition = "2021"
-description = "Sloppy Disk extension: API testing in the style of Postman (HTTP, GraphQL, SSE; collections, environments, auth, runner)"
+description = "Sloppy Disk extension: API testing (HTTP, GraphQL, SSE; collections, environments, auth, runner)"
 
 [lib]
 name = "apitest"

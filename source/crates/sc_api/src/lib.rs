@@ -10,6 +10,8 @@
 //! An extension implements `Plugin` and calls `export!(MyPlugin)`. What it needs from
 //! the app (translations, colors, sizes...) it gets through `host()`.
 
+pub mod look;
+
 use guirust::geom::Color;
 use guirust::ui::Ui;
 use guirust::RepaintHandle;
@@ -375,6 +377,22 @@ pub struct Palette {
     pub button: Color,
 }
 
+impl Palette {
+    /// The accent for text: a style whose accent is a fill too close to its page
+    /// (contrast under 3:1, WCAG's least for large text) gets the text colour.
+    pub fn accent_text(&self) -> Color {
+        let light = |c: Color| {
+            let k = |v: u8| {
+                let v = v as f32 / 255.0;
+                if v <= 0.04045 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) }
+            };
+            0.2126 * k(c.r) + 0.7152 * k(c.g) + 0.0722 * k(c.b) + 0.05
+        };
+        let (a, b) = (light(self.accent), light(self.panel));
+        if a.max(b) / a.min(b) >= 3.0 { self.accent } else { self.text }
+    }
+}
+
 #[derive(Clone, Copy)]
 pub struct Layout {
     pub font_size: f32,
@@ -485,6 +503,8 @@ pub fn vault() -> &'static dyn Vault {
 
 /// Set by the app for its own copy, and by `export!` for a library's.
 pub fn set_host(h: &'static Host) {
+    // The toolkit's setting is each library's own, too: table headers as written.
+    guirust::set_capitals(Some(str::to_string));
     let _ = HOST.set(h);
 }
 

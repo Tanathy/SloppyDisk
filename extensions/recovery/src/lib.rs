@@ -42,7 +42,7 @@ mod zstd;
 
 use guirust::geom::{pos, vec2, Color, Rect};
 use guirust::ui::{Cell, Column, LineChart, RichText, ScrollArea, Series, Sort, Table, TextEdit, Ui};
-use sc_api::{tr, trf, Command, Ctx, JobProgress, Outcome, Pane, Plugin, RemoteFs, VEntry};
+use sc_api::{look, tr, trf, Command, Ctx, JobProgress, Outcome, Pane, Plugin, RemoteFs, VEntry};
 use scan::{lock, Job, Origin, Search, Vol};
 use sigs::{sigs, Group};
 use std::collections::{BTreeSet, HashMap};
@@ -53,7 +53,10 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime};
 use store::{Data, State, Store, NONE};
 
-const LW: f32 = 230.0;
+/// Least width of a disk's tile.
+const DISK_W: f32 = 220.0;
+/// Label column, less in a narrow window.
+const LW: f32 = 170.0;
 
 pub struct Recovery;
 
@@ -772,22 +775,25 @@ impl View {
     /// The physical disks: recovery works on a disk, not on a drive letter.
     fn disk_picker(&mut self, ui: &mut Ui) {
         let fmt = sc_api::host().fmt_size;
-        let busy = self.scanning();
-        ui.form_section(tr("rec_disk"));
+        look::heading(ui, tr("rec_disk"), |_| {});
         let disks = self.disks.clone();
-        let cur = self.n;
-        let lock_disk = busy || self.searching();
-        let cols = [Column::new(tr("rec_col_name"), 90.0), Column::new(tr("rec_part_size"), 120.0).right(), Column::new(tr("rec_col_model"), 220.0), Column::new(tr("rec_col_bus"), 60.0), Column::new(tr("rec_drive"), 90.0)];
-        let mut pick_disk = None;
-        table_box(ui, "rec_disks", disks.len().min(6), |ui| {
-            let out = Table::new("rec_disks", &cols).show(ui, disks.len(), |i| disks[i].n == cur, |i| {
-                let d = &disks[i];
-                let letters = d.letters.iter().map(|c| format!("{c}:")).collect::<Vec<_>>().join(", ");
-                vec![trf("rec_whole_disk", &[&d.n.to_string()]).into(), fmt(d.size).into(), d.model.clone().into(), if d.trim { format!("{}, {}", d.bus, tr("rec_trim")).into() } else { d.bus.into() }, letters.into()]
+        let (cur, locked) = (self.n, self.scanning() || self.searching());
+        let across = ((ui.available_width() / DISK_W) as usize).clamp(1, 4).min(disks.len().max(1));
+        let pick = look::tile_grid(ui, &disks, across, |d| d.n == cur, |ui, d| {
+            let n = trf("rec_whole_disk", &[&d.n.to_string()]);
+            let letters = d.letters.iter().map(|c| format!("{c}:")).collect::<Vec<_>>().join(" ");
+            let bus = if d.trim { format!("{}, {}", d.bus, tr("rec_trim")) } else { d.bus.to_string() };
+            look::tile_title(ui, if letters.is_empty() { &n } else { &letters }, &bus, |_| {});
+            ui.label_wrapped_color(&d.model, sc_api::palette().text_dim);
+            ui.horizontal(|ui| {
+                let size = (ui.style().font_size * 1.2).round();
+                ui.label(RichText::new(fmt(d.size)).size(size).strong());
+                if !letters.is_empty() {
+                    ui.label_dim(&n);
+                }
             });
-            pick_disk = out.clicked.map(|i| disks[i].n).filter(|_| !lock_disk);
         });
-        if let Some(n) = pick_disk.filter(|&n| n != cur) {
+        if let Some(n) = pick.map(|i| disks[i].n).filter(|&n| n != cur && !locked) {
             self.load(n);
         }
     }
@@ -795,31 +801,28 @@ impl View {
     /// A volume whose boot sectors are all gone, from what the user knows of it;
     /// added to the found ones, read like them.
     fn manual_form(&mut self, ui: &mut Ui, disk: u64, busy: bool) {
-        ui.form_section(tr("rec_manual"));
-        ui.form_row(tr("rec_col_fs"), LW, |ui| {
-            ui.horizontal(|ui| {
-                for fs in ["NTFS", "FAT32", "exFAT"] {
-                    ui.radio_value(&mut self.manual_fs, fs, fs);
-                }
-            });
+        let add = look::heading(ui, tr("rec_manual"), |ui| {
+            ui.set_enabled(!busy);
+            ui.button(tr("rec_manual_add")).clicked
         });
-        let at = match self.manual_fs {
-            "FAT32" => "rec_manual_fat",
-            "exFAT" => "rec_manual_heap",
-            _ => "rec_manual_mft",
-        };
-        for (i, l) in ["rec_part_start", "rec_part_size", "rec_manual_cluster", at].into_iter().enumerate() {
-            ui.form_row(tr(l), LW, |ui| {
-                TextEdit::new(&mut self.manual[i]).width(160.0).show(ui);
+        look::card(ui, |ui| {
+            field(ui, tr("rec_col_fs"), |ui| {
+                ui.horizontal(|ui| {
+                    for fs in ["NTFS", "FAT32", "exFAT"] {
+                        ui.radio_value(&mut self.manual_fs, fs, fs);
+                    }
+                });
             });
-        }
-        let mut add = false;
-        ui.form_row("", LW, |ui| {
-            ui.right_to_left(|ui| {
-                ui.set_enabled(!busy);
-                add = ui.button(tr("rec_manual_add")).clicked;
-                ui.set_enabled(true);
-            });
+            let at = match self.manual_fs {
+                "FAT32" => "rec_manual_fat",
+                "exFAT" => "rec_manual_heap",
+                _ => "rec_manual_mft",
+            };
+            for (i, l) in ["rec_part_start", "rec_part_size", "rec_manual_cluster", at].into_iter().enumerate() {
+                field(ui, tr(l), |ui| {
+                    TextEdit::new(&mut self.manual[i]).width(160.0).show(ui);
+                });
+            }
         });
         if add {
             self.msg = self.add_manual(disk).map_or_else(|k| tr(k).to_string(), |_| String::new());
@@ -828,26 +831,41 @@ impl View {
 
     /// Any sector of the disk in hex, read off the UI thread.
     fn sector_view(&mut self, ui: &mut Ui, size: u64) {
-        ui.form_section(tr("rec_sectors"));
+        look::heading(ui, tr("rec_sectors"), |_| {});
         let shown = lock(&self.sector).as_ref().map(|x| x.0);
         let mut go = None;
         let mut bad = false;
-        ui.form_row(tr("rec_part_start"), LW, |ui| {
-            ui.horizontal(|ui| {
-                TextEdit::new(&mut self.sector_at).width(160.0).show(ui);
-                if ui.button(tr("rec_show_sector")).clicked {
-                    go = parse_size(&self.sector_at);
-                    bad = go.is_none();
-                }
-                if let Some(at) = shown {
-                    if ui.button(tr("rec_prev")).clicked && at >= 512 {
-                        go = Some(at - 512);
+        look::card(ui, |ui| {
+            field(ui, tr("rec_part_start"), |ui| {
+                ui.horizontal(|ui| {
+                    TextEdit::new(&mut self.sector_at).width(160.0).show(ui);
+                    if ui.button(tr("rec_show_sector")).clicked {
+                        go = parse_size(&self.sector_at);
+                        bad = go.is_none();
                     }
-                    if ui.button(tr("rec_next")).clicked && at + 512 < size {
-                        go = Some(at + 512);
-                    }
-                }
+                });
             });
+            if let Some(at) = shown {
+                field(ui, "", |ui| {
+                    ui.horizontal(|ui| {
+                        if ui.button(tr("rec_prev")).clicked && at >= 512 {
+                            go = Some(at - 512);
+                        }
+                        if ui.button(tr("rec_next")).clicked && at + 512 < size {
+                            go = Some(at + 512);
+                        }
+                    });
+                });
+            }
+            match lock(&self.sector).as_ref() {
+                Some((_, Ok(lines))) => look::full(ui, |ui| {
+                    for l in lines {
+                        ui.label(RichText::new(l.as_str()).monospace());
+                    }
+                }),
+                Some((_, Err(e))) => look::full(ui, |ui| look::value_color(ui, e, sc_api::palette().error)),
+                None => {}
+            }
         });
         if bad {
             self.msg = tr("rec_offset_give").into();
@@ -862,16 +880,6 @@ impl View {
                 *lock(&out) = Some((at, r));
                 (sc_api::host().request_repaint)();
             });
-        }
-        let pal = sc_api::palette();
-        match lock(&self.sector).as_ref() {
-            Some((_, Ok(lines))) => ui.form_row("", LW, |ui| {
-                for l in lines {
-                    ui.label(RichText::new(l.as_str()).monospace());
-                }
-            }),
-            Some((_, Err(e))) => ui.form_row("", LW, |ui| ui.label_wrapped_color(e, pal.error)),
-            None => {}
         }
     }
 
@@ -938,64 +946,52 @@ impl View {
         let s = self.surface.clone();
         let busy = self.surfacing();
         let other = self.scanning() || self.searching();
-        ui.form_section(tr("rec_surface"));
-        let (totals, cells_of) = {
+        let (totals, map) = {
             let m = lock(&s.map);
             (m.totals(), m.clone())
         };
         let zeros = self.zeros();
-        ui.form_row("", LW, |ui| surface_map(ui, &cells_of, &zeros));
         let pal = sc_api::palette();
-        for st in map::St::ALL {
-            let b = totals[st as usize];
-            if b > 0 {
-                let (label, color) = st_text(st, &pal);
-                ui.form_row(label, LW, |ui| ui.label_wrapped_color(&fmt(b), color));
+        look::section(ui, tr("rec_surface"), |ui| {
+            look::full(ui, |ui| surface_map(ui, &map, &zeros));
+            for st in map::St::ALL {
+                let b = totals[st as usize];
+                if b > 0 {
+                    let (label, color) = st_text(st, &pal);
+                    field(ui, label, |ui| look::value_color(ui, &fmt(b), color));
+                }
             }
-        }
-        let z: u64 = zeros.iter().map(|z| z.1 - z.0).sum();
-        if z > 0 {
-            let line = format!("{} ({}%)", fmt(z), z * 100 / s.size.max(1));
-            ui.form_row(tr("rec_s_zeros"), LW, |ui| ui.label_wrapped_color(&line, zero_color(&pal)));
-        }
-        if busy {
-            let (done, total) = (s.done.load(Ordering::Relaxed), s.total.load(Ordering::Relaxed));
-            let phase = if s.waiting.load(Ordering::Relaxed) { tr("rec_waiting").to_string() } else { lock(&s.phase).clone() };
-            ui.form_row(tr("rec_progress"), LW, |ui| ui.progress_bar(if total > 0 { done as f32 / total as f32 } else { 0.0 }, None));
-            ui.form_row(tr("rec_phase"), LW, |ui| ui.label_wrapped(&phase));
-        }
-        if let Some(e) = lock(&s.error).as_deref() {
-            ui.form_row("", LW, |ui| ui.label_wrapped_color(e, pal.error));
-        }
+            let z: u64 = zeros.iter().map(|z| z.1 - z.0).sum();
+            if z > 0 {
+                let line = format!("{} ({}%)", fmt(z), z * 100 / s.size.max(1));
+                field(ui, tr("rec_s_zeros"), |ui| look::value_color(ui, &line, zero_color(&pal)));
+            }
+            if busy {
+                let (done, total) = (s.done.load(Ordering::Relaxed), s.total.load(Ordering::Relaxed));
+                let phase = if s.waiting.load(Ordering::Relaxed) { tr("rec_waiting").to_string() } else { lock(&s.phase).clone() };
+                field(ui, tr("rec_progress"), |ui| ui.progress_bar(if total > 0 { done as f32 / total as f32 } else { 0.0 }, None));
+                field(ui, tr("rec_phase"), |ui| look::value(ui, &phase));
+            }
+            if let Some(e) = lock(&s.error).as_deref() {
+                look::full(ui, |ui| look::value_color(ui, e, pal.error));
+            }
+        });
         let failed = totals.iter().zip(map::St::ALL).any(|(b, st)| *b > 0 && st.failed());
         let mut pass: Option<fn(&passes::Surface, &mut disk::Reopen<'_>) -> io::Result<()>> = None;
         let mut export = false;
-        ui.form_row("", LW, |ui| {
-            ui.horizontal(|ui| {
-                if busy {
-                    if ui.button(tr("rec_stop")).clicked {
-                        s.stop.store(true, Ordering::Relaxed);
-                    }
-                    return;
-                }
-                ui.set_enabled(!other);
-                if ui.button(tr("rec_pass_sample_b")).clicked {
-                    pass = Some(|s, r| passes::sampled(s, r));
-                }
-                if ui.button(tr("rec_pass_full_b")).clicked {
-                    pass = Some(|s, r| passes::full(s, r));
-                }
-                ui.set_enabled(!other && failed);
-                if ui.button(tr("rec_pass_rescue_b")).clicked {
-                    pass = Some(|s, r| passes::rescue(s, r));
-                }
-                ui.set_enabled(self.target.is_some());
-                if ui.button(tr("rec_mapfile")).clicked {
-                    export = true;
-                }
-                ui.set_enabled(true);
-            });
-        });
+        if busy {
+            if look::buttons(ui, &[(tr("rec_stop"), true)]).is_some() {
+                s.stop.store(true, Ordering::Relaxed);
+            }
+        } else {
+            match look::buttons(ui, &[(tr("rec_pass_full_b"), !other), (tr("rec_pass_sample_b"), !other), (tr("rec_pass_rescue_b"), !other && failed), (tr("rec_mapfile"), self.target.is_some())]) {
+                Some(0) => pass = Some(|s, r| passes::full(s, r)),
+                Some(1) => pass = Some(|s, r| passes::sampled(s, r)),
+                Some(2) => pass = Some(|s, r| passes::rescue(s, r)),
+                Some(_) => export = true,
+                None => {}
+            }
+        }
         if let Some(p) = pass {
             self.start_pass(p);
         }
@@ -1020,53 +1016,49 @@ impl View {
     /// Copying what is read into an image file: once read, a stretch is read from
     /// the file, not from the failing drive again.
     fn copy_section(&mut self, ui: &mut Ui, busy: bool) {
-        let fmt = sc_api::host().fmt_size;
-        let pal = sc_api::palette();
-        ui.form_section(tr("rec_copy"));
-        ui.form_row("", LW, |ui| {
+        look::section(ui, tr("rec_copy"), |ui| {
             ui.set_enabled(!busy);
-            ui.checkbox(&mut self.copy_on, tr("rec_copy_on"));
+            look::full(ui, |ui| ui.checkbox(&mut self.copy_on, tr("rec_copy_on")));
+            if !self.copy_on {
+                disk::set_copy(self.n, None);
+                return;
+            }
+            field(ui, tr("rec_copy_file"), |ui| {
+                let w = ui.available_width();
+                TextEdit::new(&mut self.copy_path).width(w).show(ui);
+            });
             ui.set_enabled(true);
+            let path = self.copy_path.trim().trim_matches('"');
+            let letter = path.chars().next().filter(|_| path.get(1..2) == Some(":")).map(|c| c.to_ascii_uppercase());
+            if letter.is_some_and(|c| !self.targets.contains(&c)) {
+                look::full(ui, |ui| look::value_color(ui, tr("rec_copy_on_source"), sc_api::palette().error));
+                disk::set_copy(self.n, None);
+                return;
+            }
+            disk::set_copy(self.n, (!path.is_empty()).then(|| PathBuf::from(path)));
+            if let Some(b) = disk::copied(self.n) {
+                field(ui, tr("rec_copied"), |ui| look::value(ui, &(sc_api::host().fmt_size)(b)));
+            }
         });
-        if !self.copy_on {
-            disk::set_copy(self.n, None);
-            return;
-        }
-        ui.form_row(tr("rec_copy_file"), LW, |ui| {
-            ui.set_enabled(!busy);
-            let w = ui.available_width();
-            TextEdit::new(&mut self.copy_path).width(w).show(ui);
-            ui.set_enabled(true);
-        });
-        let path = self.copy_path.trim().trim_matches('"');
-        let letter = path.chars().next().filter(|_| path.get(1..2) == Some(":")).map(|c| c.to_ascii_uppercase());
-        if letter.is_some_and(|c| !self.targets.contains(&c)) {
-            ui.form_row("", LW, |ui| ui.label_wrapped_color(tr("rec_copy_on_source"), pal.error));
-            disk::set_copy(self.n, None);
-            return;
-        }
-        disk::set_copy(self.n, (!path.is_empty()).then(|| PathBuf::from(path)));
-        if let Some(b) = disk::copied(self.n) {
-            ui.form_row(tr("rec_copied"), LW, |ui| ui.label_wrapped(&fmt(b)));
-        }
     }
 
     fn scan_tab(&mut self, ui: &mut Ui) {
         let fmt = sc_api::host().fmt_size;
         let busy = self.scanning();
         let sources = self.sources();
-        ui.form_section(tr("rec_source"));
         if sources.is_empty() {
             if let Err(e) = &self.disk {
-                ui.form_row("", LW, |ui| ui.label_wrapped(e));
+                ui.add_space(look::GAP);
+                ui.label_wrapped(e);
             }
             return;
         }
-        let cols = [Column::new(tr("rec_col_name"), 190.0), Column::new(tr("rec_part_type"), 210.0), Column::new(tr("rec_part_size"), 110.0).right()];
+        look::heading(ui, tr("rec_source"), |_| {});
+        let cols = [Column::new(tr("rec_col_name"), 160.0), Column::new(tr("rec_part_type"), 260.0).stretch(), Column::new(tr("rec_part_size"), 110.0).right()];
         let cur = self.source;
         let mut pick = None;
         table_box(ui, "rec_src", sources.len().min(8), |ui| {
-            let out = Table::new("rec_src", &cols).show(ui, sources.len(), |i| i == cur, |i| {
+            let out = Table::new("rec_src", &cols).inset(look::INSET).show(ui, sources.len(), |i| i == cur, |i| {
                 let s = &sources[i];
                 vec![s.name.clone().into(), s.kind.clone().into(), fmt(s.len).into()]
             });
@@ -1076,83 +1068,71 @@ impl View {
             self.source = i;
         }
 
-        ui.form_section(tr("rec_mode"));
-        ui.form_row("", LW, |ui| {
-            ui.set_enabled(!busy);
-            ui.horizontal(|ui| {
-                ui.radio_value(&mut self.deep, false, tr("rec_quick"));
-                ui.radio_value(&mut self.deep, true, tr("rec_deep"));
-            });
-            ui.set_enabled(true);
-        });
-        if self.deep {
-            ui.form_section(tr("rec_types"));
-            ui.form_row("", LW, |ui| {
+        let mut load = false;
+        look::section(ui, tr("rec_mode"), |ui| {
+            look::full(ui, |ui| {
                 ui.set_enabled(!busy);
-                // Side by side, wrapped to the row's width.
-                const ITEM: f32 = 150.0;
-                let per_row = ((ui.available_width() / ITEM) as usize).max(1);
-                let mut it = Group::ALL.iter().zip(self.groups.iter_mut()).peekable();
-                while it.peek().is_some() {
-                    ui.horizontal(|ui| {
-                        for (g, on) in it.by_ref().take(per_row) {
-                            let x = ui.cursor().x;
-                            ui.checkbox(on, tr(g.key()));
-                            let used = ui.cursor().x - x;
-                            ui.allocate(vec2((ITEM - used).max(8.0), 1.0));
-                        }
-                    });
-                }
-                ui.set_enabled(true);
-            });
-            ui.form_row(tr("rec_text_find"), LW, |ui| {
-                ui.set_enabled(!busy);
-                let w = ui.available_width();
-                TextEdit::new(&mut self.text).width(w).show(ui);
-                ui.set_enabled(true);
-            });
-            ui.form_row("", LW, |ui| ui.label_wrapped_color(tr("rec_text_sep"), sc_api::palette().text_dim));
-        }
-        ui.form_row("", LW, |ui| {
-            ui.right_to_left(|ui| {
-                if busy {
-                    if ui.button(tr("rec_stop")).clicked {
-                        if let Some(r) = &self.run {
-                            r.job.stop.store(true, Ordering::Relaxed);
-                        }
-                    }
-                } else if ui.button(tr("rec_scan")).clicked {
-                    self.start_scan();
-                }
-            });
-            // The usual case in one step: what a format left lies anywhere on
-            // the disk, in any kind.
-            if !busy && ui.button(tr("rec_formatted")).clicked {
-                self.source = 0;
-                self.deep = true;
-                self.groups = [true; Group::ALL.len()];
-                self.rescue_after = true;
-                self.start_scan();
-            }
-        });
-        if let Some(t) = self.saved.filter(|_| self.run.is_none()) {
-            let mut load = false;
-            ui.form_row(tr("rec_saved"), LW, |ui| {
                 ui.horizontal(|ui| {
-                    ui.label(disk::local_time(t));
-                    load = ui.button(tr("rec_saved_load")).clicked;
+                    ui.radio_value(&mut self.deep, false, tr("rec_quick"));
+                    ui.radio_value(&mut self.deep, true, tr("rec_deep"));
                 });
             });
-            if load {
-                self.load_saved();
+            if let Some(t) = self.saved.filter(|_| self.run.is_none()) {
+                field(ui, tr("rec_saved"), |ui| {
+                    ui.horizontal(|ui| {
+                        ui.label(disk::local_time(t));
+                        load = ui.button(tr("rec_saved_load")).clicked;
+                    });
+                });
             }
+        });
+        if self.deep {
+            look::section(ui, tr("rec_types"), |ui| {
+                ui.set_enabled(!busy);
+                look::full(ui, |ui| {
+                    // Side by side, wrapped to the row's width.
+                    const ITEM: f32 = 150.0;
+                    let per_row = ((ui.available_width() / ITEM) as usize).max(1);
+                    let mut it = Group::ALL.iter().zip(self.groups.iter_mut()).peekable();
+                    while it.peek().is_some() {
+                        ui.horizontal(|ui| {
+                            for (g, on) in it.by_ref().take(per_row) {
+                                let x = ui.cursor().x;
+                                ui.checkbox(on, tr(g.key()));
+                                let used = ui.cursor().x - x;
+                                ui.allocate(vec2((ITEM - used).max(8.0), 1.0));
+                            }
+                        });
+                    }
+                });
+                field(ui, tr("rec_text_find"), |ui| {
+                    let w = ui.available_width();
+                    TextEdit::new(&mut self.text).hint(tr("rec_text_sep")).width(w).show(ui);
+                });
+            });
         }
-        let stopped = self.run.as_ref().is_some_and(|r| !busy && r.job.deep && r.job.stop.load(Ordering::Relaxed) && r.job.from + r.job.done.load(Ordering::Relaxed) < r.job.to);
-        if stopped {
-            let mut go = false;
-            ui.form_row("", LW, |ui| go = ui.button(tr("rec_continue")).clicked);
-            if go {
-                self.continue_scan();
+        if load {
+            self.load_saved();
+        }
+        if busy {
+            if look::buttons(ui, &[(tr("rec_stop"), true)]).is_some() {
+                if let Some(r) = &self.run {
+                    r.job.stop.store(true, Ordering::Relaxed);
+                }
+            }
+        } else {
+            match look::buttons(ui, &[(tr("rec_scan"), true), (tr("rec_formatted"), true)]) {
+                Some(0) => self.start_scan(),
+                // The usual case in one step: what a format left lies anywhere on
+                // the disk, in any kind.
+                Some(_) => {
+                    self.source = 0;
+                    self.deep = true;
+                    self.groups = [true; Group::ALL.len()];
+                    self.rescue_after = true;
+                    self.start_scan();
+                }
+                None => {}
             }
         }
         msg_row(ui, &self.msg);
@@ -1163,14 +1143,24 @@ impl View {
         if busy && job.deep {
             self.tick(done);
         }
-        ui.form_section(&name);
-        progress_rows(ui, &job, busy);
+        let stopped = !busy && job.deep && job.stop.load(Ordering::Relaxed) && job.from + done < job.to;
+        if look::heading(ui, &name, |ui| stopped && ui.button(tr("rec_continue")).clicked) {
+            self.continue_scan();
+        }
+        look::card(ui, |ui| self.scan_rows(ui, &job, busy));
+    }
+
+    /// How far the scan is, its speed and what it met.
+    fn scan_rows(&self, ui: &mut Ui, job: &Job, busy: bool) {
+        let fmt = sc_api::host().fmt_size;
+        let done = job.done.load(Ordering::Relaxed);
+        progress_rows(ui, job, busy);
         if job.deep {
             let total = job.to - job.from;
-            ui.form_row(tr("rec_scanned"), LW, |ui| ui.label(format!("{} / {}", fmt(done), fmt(total))));
-            ui.form_row(tr("rec_speed"), LW, |ui| ui.label(if self.speed > 0.0 { format!("{}/s", fmt(self.speed as u64)) } else { "–".into() }));
+            field(ui, tr("rec_scanned"), |ui| look::value(ui, &format!("{} / {}", fmt(done), fmt(total))));
+            field(ui, tr("rec_speed"), |ui| look::value(ui, &if self.speed > 0.0 { format!("{}/s", fmt(self.speed as u64)) } else { "–".into() }));
             let left = if busy && self.speed > 0.0 { hms((total.saturating_sub(done) as f64 / self.speed) as u64) } else { "–".into() };
-            ui.form_row(tr("rec_elapsed"), LW, |ui| ui.label(format!("{} · {} {left}", hms(self.started.elapsed().as_secs()), tr("rec_left"))));
+            field(ui, tr("rec_elapsed"), |ui| look::value(ui, &format!("{} · {} {left}", hms(self.started.elapsed().as_secs()), tr("rec_left"))));
             if self.history.len() > 1 {
                 let pal = sc_api::palette();
                 let mbs = |v: f32| format!("{v:.0} MB/s");
@@ -1179,28 +1169,28 @@ impl View {
                 let peak = h.iter().copied().fold(0.0f32, f32::max);
                 let avg = h.iter().sum::<f32>() / h.len() as f32;
                 let one = |v: f32| format!("{v:.1}");
-                ui.form_row(tr("rec_graph"), LW, |ui| {
+                field(ui, tr("rec_graph"), |ui| {
                     ui.label_wrapped(&format!("{} · {} · {}", trf("rec_speed_now", &[&one(now)]), trf("rec_speed_peak", &[&one(peak)]), trf("rec_speed_avg", &[&one(avg)])));
                     LineChart::new("rec_speed", 180.0).y_range(0.0, (peak * 1.1).max(1.0)).format(&mbs).show(ui, &[Series { name: tr("rec_speed"), color: pal.accent, values: h, area: true }]);
                 });
             }
-            ui.form_row(tr("rec_map"), LW, |ui| sector_map(ui, &job, done));
+            field(ui, tr("rec_map"), |ui| sector_map(ui, job, done));
         } else {
-            ui.form_row(tr("rec_elapsed"), LW, |ui| ui.label(hms(self.started.elapsed().as_secs())));
+            field(ui, tr("rec_elapsed"), |ui| look::value(ui, &hms(self.started.elapsed().as_secs())));
         }
         let vols = lock(&job.vols).len();
-        ui.form_row(tr("rec_vols_n"), LW, |ui| ui.label(vols.to_string()));
-        ui.form_row(tr("rec_bad"), LW, |ui| ui.label(fmt(job.bad.load(Ordering::Relaxed))));
+        field(ui, tr("rec_vols_n"), |ui| look::value(ui, &vols.to_string()));
+        field(ui, tr("rec_bad"), |ui| look::value(ui, &fmt(job.bad.load(Ordering::Relaxed))));
         let later: u64 = lock(&job.later).iter().map(|r| r.1 - r.0).sum();
         let slow = job.slow.load(Ordering::Relaxed);
         if later > 0 || slow > 0 {
             let warn = sc_api::palette().warn;
-            ui.form_row(tr("rec_later"), LW, |ui| ui.label_wrapped_color(&trf("rec_later_v", &[&fmt(later), &slow.to_string()]), warn));
+            field(ui, tr("rec_later"), |ui| look::value_color(ui, &trf("rec_later_v", &[&fmt(later), &slow.to_string()]), warn));
         }
         let head = job.head.load(Ordering::Relaxed);
         if head > 0 {
             let warn = sc_api::palette().warn;
-            ui.form_row("", LW, |ui| ui.label_wrapped_color(&trf("rec_head", &[&fmt(head)]), warn));
+            look::full(ui, |ui| look::value_color(ui, &trf("rec_head", &[&fmt(head)]), warn));
         }
     }
 
@@ -1252,7 +1242,8 @@ impl View {
 
     fn results_tab(&mut self, ui: &mut Ui) {
         let Some(run) = &self.run else {
-            ui.form_row("", LW, |ui| ui.label_wrapped(tr("rec_no_results")));
+            ui.add_space(look::GAP);
+            ui.label(tr("rec_no_results"));
             return;
         };
         let (job, session) = (run.job.clone(), run.session);
@@ -1263,43 +1254,53 @@ impl View {
         let ctrl = ui.input().mods.ctrl;
         let fmt = sc_api::host().fmt_size;
         let pal = sc_api::palette();
-        if busy {
-            progress_rows(ui, &job, true);
-        }
+        ui.add_space(look::GAP);
         let s = lock(&job.store);
-        ui.form_row(tr("rec_found_n"), LW, |ui| {
-            let damaged = s.bad.iter().zip(&s.e).filter(|(b, e)| **b > 0 && !e.dir && e.parent != NONE).count();
-            ui.label(trf("rec_found_of", &[&s.files.to_string(), &s.deleted.to_string(), &damaged.to_string()]))
-        });
         let flat = self.flat();
         let here = if flat { tr("rec_search_all").to_string() } else { format!("\\{}", s.path(self.cwd).join("\\")) };
-        ui.form_row(tr("rec_folder"), LW, |ui| ui.label_wrapped(&here));
-        ui.form_row(tr("rec_filter"), LW, |ui| {
-            ui.right_to_left(|ui| {
-                ui.checkbox(&mut self.damaged_only, tr("rec_damaged_only"));
-                ui.checkbox(&mut self.deleted_only, tr("rec_deleted_only"));
-                let days = if self.days == 0 { tr("rec_any_time").to_string() } else { trf("rec_last_days", &[&self.days.to_string()]) };
-                ui.combo_box("rec_days", &days, 130.0, |ui| {
-                    ui.selectable_value(&mut self.days, 0, tr("rec_any_time"));
-                    for d in [1u64, 7, 30, 365] {
-                        ui.selectable_value(&mut self.days, d, trf("rec_last_days", &[&d.to_string()]));
-                    }
-                });
-                let least = if self.min_size == 0 { tr("rec_any_size").to_string() } else { trf("rec_at_least", &[&fmt(self.min_size)]) };
-                ui.combo_box("rec_min_size", &least, 130.0, |ui| {
-                    ui.selectable_value(&mut self.min_size, 0, tr("rec_any_size"));
-                    for b in [10u64 << 10, 100 << 10, 1 << 20, 10 << 20, 100 << 20] {
-                        ui.selectable_value(&mut self.min_size, b, trf("rec_at_least", &[&fmt(b)]));
-                    }
-                });
-                ui.combo_box("rec_kind", self.kind.map_or(tr("rec_all_kinds"), |g| tr(g.key())), 150.0, |ui| {
-                    ui.selectable_value(&mut self.kind, None, tr("rec_all_kinds"));
-                    for g in Group::ALL {
-                        ui.selectable_value(&mut self.kind, Some(g), tr(g.key()));
-                    }
-                });
+        look::card(ui, |ui| {
+            if busy {
+                progress_rows(ui, &job, true);
+            }
+            field(ui, tr("rec_found_n"), |ui| {
+                let damaged = s.bad.iter().zip(&s.e).filter(|(b, e)| **b > 0 && !e.dir && e.parent != NONE).count();
+                look::value(ui, &trf("rec_found_of", &[&s.files.to_string(), &s.deleted.to_string(), &damaged.to_string()]))
+            });
+            field(ui, tr("rec_folder"), |ui| look::value(ui, &here));
+            field(ui, tr("rec_filter"), |ui| {
                 let w = ui.available_width();
                 TextEdit::new(&mut self.filter).width(w).show(ui);
+            });
+            look::full(ui, |ui| {
+                ui.horizontal(|ui| {
+                    let w = ((ui.available_width() - ui.style().spacing.x * 2.0) / 3.0).floor();
+                    ui.combo_box("rec_kind", self.kind.map_or(tr("rec_all_kinds"), |g| tr(g.key())), w, |ui| {
+                        ui.selectable_value(&mut self.kind, None, tr("rec_all_kinds"));
+                        for g in Group::ALL {
+                            ui.selectable_value(&mut self.kind, Some(g), tr(g.key()));
+                        }
+                    });
+                    let least = if self.min_size == 0 { tr("rec_any_size").to_string() } else { trf("rec_at_least", &[&fmt(self.min_size)]) };
+                    ui.combo_box("rec_min_size", &least, w, |ui| {
+                        ui.selectable_value(&mut self.min_size, 0, tr("rec_any_size"));
+                        for b in [10u64 << 10, 100 << 10, 1 << 20, 10 << 20, 100 << 20] {
+                            ui.selectable_value(&mut self.min_size, b, trf("rec_at_least", &[&fmt(b)]));
+                        }
+                    });
+                    let days = if self.days == 0 { tr("rec_any_time").to_string() } else { trf("rec_last_days", &[&self.days.to_string()]) };
+                    ui.combo_box("rec_days", &days, w, |ui| {
+                        ui.selectable_value(&mut self.days, 0, tr("rec_any_time"));
+                        for d in [1u64, 7, 30, 365] {
+                            ui.selectable_value(&mut self.days, d, trf("rec_last_days", &[&d.to_string()]));
+                        }
+                    });
+                });
+            });
+            look::full(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.checkbox(&mut self.deleted_only, tr("rec_deleted_only"));
+                    ui.checkbox(&mut self.damaged_only, tr("rec_damaged_only"));
+                });
             });
         });
         self.rows(&s, busy);
@@ -1315,27 +1316,26 @@ impl View {
         // Folder tree beside the list; under it when the window is narrow.
         let st = ui.style().clone();
         let list_rows = if self.focus.is_some() { 10.0 } else { 16.0 };
-        let list_h = list_rows * st.row_height + st.scrollbar_width.max(2.0) + st.spacing.y * 2.0 + 2.0;
+        let list_h = list_rows * st.table_row_height + st.scrollbar_width.max(2.0) + st.spacing.y + 2.0;
         let w = ui.available_width();
         let side = w >= 640.0;
         let tree_w = if side { (w * 0.34).clamp(200.0, 340.0) } else { w };
         let tree_h = if side { list_h + st.row_height } else { 200.0 };
-        let area = ui.allocate(vec2(w, if side { tree_h } else { tree_h + st.spacing.y + list_h + st.row_height }));
+        let gap = sc_api::layout().gap;
+        let area = ui.allocate(vec2(w, if side { tree_h } else { tree_h + gap + list_h + st.row_height }));
         let tree_r = Rect::from_min_size(area.min, vec2(tree_w, tree_h));
         let list_r = if side {
-            Rect::from_min_max(pos(tree_r.right() + st.spacing.x, area.top()), area.max)
+            Rect::from_min_max(pos(tree_r.right() + gap, area.top()), area.max)
         } else {
-            Rect::from_min_max(pos(area.left(), tree_r.bottom() + st.spacing.y), area.max)
+            Rect::from_min_max(pos(area.left(), tree_r.bottom() + gap), area.max)
         };
         let mut tree_pick = None;
         ui.scope_at(tree_r, "rec_tree", |ui| {
-            let r = ui.available_rect();
-            ui.painter().rect(r, st.radius.min(6.0), pal.panel);
-            ScrollArea::vertical().id("rec_tree_scroll").show(ui, |ui| folder_tree(ui, &s, 0, cwd, &pal, &mut tree_pick));
+            look::card_fill(ui, 0.0, 6.0, |ui| ScrollArea::vertical().id("rec_tree_scroll").show(ui, |ui| folder_tree(ui, &s, 0, cwd, &pal, &mut tree_pick)));
         });
         let mut out = None;
         ui.scope_at(list_r, "rec_list", |ui| {
-            out = Some(Table::new("rec_found", &cols).default_sort(0, true).show(ui, n, |i| row(i) == cursor.filter(|_| i > 0 || !up), |i| {
+            out = Some(look::card_fill(ui, 0.0, 0.0, |ui| Table::new("rec_found", &cols).inset(look::INSET).default_sort(0, true).show(ui, n, |i| row(i) == cursor.filter(|_| i > 0 || !up), |i| {
                 let Some(k) = row(i) else { return vec!["..".into()] };
                 let e = &s.e[k as usize];
                 let (text, color) = state_text(&s, k, &pal);
@@ -1345,7 +1345,7 @@ impl View {
                     v.push(format!("\\{}", s.path(e.parent).join("\\")).into());
                 }
                 v
-            }));
+            })));
         });
         let files = s.files;
         drop(s);
@@ -1382,61 +1382,59 @@ impl View {
                 _ => {}
             }
         }
-        ui.form_row("", LW, |ui| {
-            ui.horizontal(|ui| {
-                if up && ui.button(tr("rec_up")).clicked {
-                    self.go_up(&job);
-                }
-                if ui.button(tr("rec_all")).clicked {
-                    self.sel.extend(self.rows.iter().copied());
-                }
-                if ui.button(tr("rec_none")).clicked {
-                    self.sel.clear();
-                }
-                if ui.button(tr("rec_open_panel")).clicked {
-                    self.out = Some(Outcome::Navigate(vfs::path_of(session, &lock(&job.store).path(self.cwd))));
-                }
-            });
-        });
+        look::on_page(ui, |ui| ui.horizontal(|ui| {
+            if up && ui.button(tr("rec_up")).clicked {
+                self.go_up(&job);
+            }
+            if ui.button(tr("rec_all")).clicked {
+                self.sel.extend(self.rows.iter().copied());
+            }
+            if ui.button(tr("rec_none")).clicked {
+                self.sel.clear();
+            }
+            if ui.button(tr("rec_open_panel")).clicked {
+                self.out = Some(Outcome::Navigate(vfs::path_of(session, &lock(&job.store).path(self.cwd))));
+            }
+        }));
         if (files == 0 || job.deep) && !busy {
             if let Some(e) = lock(&job.error).as_deref() {
-                ui.form_row("", LW, |ui| ui.label_wrapped(e));
+                ui.label_wrapped(e);
             }
         }
         self.preview_ui(ui, &job);
 
-        ui.form_section(tr("rec_target"));
-        if self.targets.is_empty() {
-            ui.form_row("", LW, |ui| ui.label_wrapped(tr("rec_no_target")));
-        } else {
+        look::section(ui, tr("rec_target"), |ui| {
+            if self.targets.is_empty() {
+                look::full(ui, |ui| look::value(ui, tr("rec_no_target")));
+                return;
+            }
             let shown = self.target.map(|c| format!("{c}:")).unwrap_or_default();
-            let targets = self.targets.clone();
-            ui.form_row(tr("rec_target_drive"), LW, |ui| {
+            field(ui, tr("rec_target_drive"), |ui| {
                 let w = ui.available_width();
                 ui.combo_box("rec_target", &shown, w, |ui| {
-                    for c in targets {
+                    for &c in &self.targets {
                         ui.selectable_value(&mut self.target, Some(c), format!("{c}:"));
                     }
                 });
             });
-            ui.form_row(tr("rec_target_folder"), LW, |ui| {
+            field(ui, tr("rec_target_folder"), |ui| {
                 let w = ui.available_width();
                 TextEdit::new(&mut self.folder).width(w).show(ui)
             });
-        }
-        let label = match (self.sel.len(), self.cursor) {
+        });
+        msg_row(ui, &self.msg);
+        let mut label = match (self.sel.len(), self.cursor) {
             (0, Some(k)) => trf("rec_recover_one", &[&lock(&job.store).e[k as usize].name]),
             (n, _) => trf("rec_recover", &[&n.to_string()]),
         };
+        // A name too long for the button gives way to the count.
+        if ui.text_size(&label.as_str().into()).0 + 24.0 > ui.available_width() {
+            label = trf("rec_recover", &["1"]);
+        }
         let can = !self.picked().is_empty() && self.target.is_some();
-        ui.form_row("", LW, |ui| {
-            ui.set_enabled(can);
-            if ui.button(label.as_str()).clicked {
-                self.recover();
-            }
-            ui.set_enabled(true);
-        });
-        msg_row(ui, &self.msg);
+        if look::buttons(ui, &[(&label, can)]).is_some() {
+            self.recover();
+        }
     }
 
     /// Reads the cursor's file for its preview, off the UI thread, once per file.
@@ -1474,30 +1472,29 @@ impl View {
         let Some(k) = self.focus else { return };
         let pal = sc_api::palette();
         let name = lock(&job.store).e[k as usize].name.clone();
-        ui.form_section(&trf("rec_preview", &[&name]));
         let p = lock(&self.preview);
-        match p.as_ref().filter(|p| p.0 == k) {
-            None => ui.form_row("", LW, |ui| ui.label_wrapped(tr("rec_reading_file"))),
-            Some((_, Err(e))) => ui.form_row("", LW, |ui| ui.label_wrapped_color(e, pal.error)),
+        look::section(ui, &trf("rec_preview", &[&name]), |ui| match p.as_ref().filter(|p| p.0 == k) {
+            None => look::full(ui, |ui| look::value(ui, tr("rec_reading_file"))),
+            Some((_, Err(e))) => look::full(ui, |ui| look::value_color(ui, e, pal.error)),
             Some((_, Ok(v))) => {
                 if let Some(img) = &v.img {
-                    ui.form_row("", LW, |ui| {
+                    look::full(ui, |ui| {
                         // At most 240 px high and as wide as the row: the controls stay in view.
                         let f = (240.0 / img.h as f32).min(ui.available_width() / img.w as f32).min(1.0);
                         ui.image(img, vec2(img.w as f32 * f, img.h as f32 * f));
                     });
                 }
                 if let Some(n) = &v.note {
-                    ui.form_row(tr("rec_picture"), LW, |ui| ui.label_wrapped_color(&trf("rec_bad_picture", &[n]), pal.warn));
+                    field(ui, tr("rec_picture"), |ui| look::value_color(ui, &trf("rec_bad_picture", &[n]), pal.warn));
                 }
                 if let Some(t) = &v.text {
-                    ui.form_row(tr("rec_text"), LW, |ui| {
+                    field(ui, tr("rec_text"), |ui| {
                         for l in t.lines().take(16) {
                             ui.label_wrapped_color(l, pal.text);
                         }
                     });
                 }
-                ui.form_row(tr("rec_first_bytes"), LW, |ui| {
+                field(ui, tr("rec_first_bytes"), |ui| {
                     // As many bytes a line as fit: 16, 8 or 4.
                     let cw = ui.text_size(&RichText::new("0").monospace()).0.max(1.0);
                     let per = [16, 8, 4].into_iter().find(|&n| (8 + 4 * n + 1) as f32 * cw <= ui.available_width()).unwrap_or(4);
@@ -1506,7 +1503,7 @@ impl View {
                     }
                 });
             }
-        }
+        });
     }
 
     fn go_up(&mut self, job: &Job) {
@@ -1518,32 +1515,38 @@ impl View {
         let fmt = sc_api::host().fmt_size;
         let (size, scheme, disk_facts) = match &self.disk {
             Err(e) => {
-                ui.form_row("", LW, |ui| ui.label_wrapped(e));
+                ui.add_space(look::GAP);
+                ui.label_wrapped(e);
                 return;
             }
             Ok(d) => (d.size, d.scheme, d.facts.clone()),
         };
-        ui.form_row(tr("rec_scheme"), LW, |ui| ui.label_wrapped(if scheme.is_empty() { tr("rec_no_table") } else { scheme }));
-        for (k, v) in &disk_facts {
-            ui.form_row(tr(k), LW, |ui| ui.label_wrapped(v));
-        }
+        ui.add_space(look::GAP);
+        look::card(ui, |ui| {
+            field(ui, tr("rec_scheme"), |ui| look::value(ui, if scheme.is_empty() { tr("rec_no_table") } else { scheme }));
+            for (k, v) in &disk_facts {
+                field(ui, tr(k), |ui| look::value(ui, v));
+            }
+        });
         let rows = self.part_rows();
         self.ask_facts(&rows);
         let facts = lock(&self.facts).clone();
         let counts = self.counts().clone();
-        ui.form_section(&trf("rec_layout", &[&rows.len().to_string()]));
         let busy = self.searching();
-        if let Some(s) = self.search.as_ref().filter(|_| busy) {
-            let n = rows.iter().filter(|r| r.origin != Origin::Table).count();
-            let line = if s.waiting.load(Ordering::Relaxed) { tr("rec_waiting").to_string() } else { trf("rec_searching", &[&n.to_string(), &fmt(s.done.load(Ordering::Relaxed))]) };
-            let accent = sc_api::palette().accent;
-            ui.form_row("", LW, |ui| ui.label_wrapped_color(&line, accent));
-        }
-        ui.form_row("", LW, |ui| layout_bar(ui, size, &rows, self.part_sel));
+        let search = look::heading(ui, &trf("rec_layout", &[&rows.len().to_string()]), |ui| ui.button(tr(if busy { "rec_stop" } else { "rec_search" })).clicked);
+        look::card(ui, |ui| {
+            look::full(ui, |ui| layout_bar(ui, size, &rows, self.part_sel));
+            let Some(s) = self.search.as_ref().filter(|_| busy) else { return };
+            let (done, n) = (s.done.load(Ordering::Relaxed), rows.iter().filter(|r| r.origin != Origin::Table).count());
+            let line = if s.waiting.load(Ordering::Relaxed) { tr("rec_waiting").to_string() } else { trf("rec_searching", &[&n.to_string(), &fmt(done)]) };
+            look::full(ui, |ui| look::value(ui, &line));
+            field(ui, tr("rec_progress"), |ui| ui.progress_bar(if s.total > 0 { done as f32 / s.total as f32 } else { 0.0 }, None));
+            field(ui, tr("rec_scanned"), |ui| look::value(ui, &format!("{} / {}", fmt(done), fmt(s.total))));
+        });
         let label = |start: u64| facts.get(&start).and_then(|f| f.iter().find(|x| x.0 == "rec_f_label")).map(|x| x.1.clone()).unwrap_or_default();
         if !rows.is_empty() {
             let cols = [
-                Column::new(tr("rec_col_state"), 190.0),
+                Column::new(tr("rec_col_state"), 230.0),
                 Column::new(tr("rec_col_fs"), 100.0),
                 Column::new(tr("rec_col_label"), 120.0),
                 Column::new(tr("rec_part_type"), 170.0),
@@ -1556,7 +1559,7 @@ impl View {
             let mut pick = None;
             let pal = sc_api::palette();
             table_box(ui, "rec_parts", rows.len().min(10), |ui| {
-                pick = Table::new("rec_parts", &cols)
+                pick = Table::new("rec_parts", &cols).inset(look::INSET)
                     .show(ui, rows.len(), |i| cur == Some(i), |i| {
                         let r = &rows[i];
                         let (t, c) = origin_text(r.origin, &pal);
@@ -1569,87 +1572,74 @@ impl View {
                 self.part_sel = pick;
             }
         }
+        if let Some(s) = self.search.clone().filter(|_| !busy) {
+            if let Some(e) = lock(&s.error).as_deref() {
+                ui.label_wrapped(e);
+            } else if self.lost().is_empty() {
+                ui.label_wrapped(tr("rec_no_lost"));
+            }
+        }
+        if search && busy {
+            if let Some(s) = &self.search {
+                s.stop.store(true, Ordering::Relaxed);
+            }
+        } else if search {
+            self.start_search();
+        }
         let scanning = self.scanning();
-        let chosen = self.part_sel.and_then(|i| rows.get(i)).map(|r| r.start);
-        ui.form_row("", LW, |ui| {
-            ui.horizontal(|ui| {
-                if busy {
-                    if ui.button(tr("rec_stop")).clicked {
-                        if let Some(s) = &self.search {
-                            s.stop.store(true, Ordering::Relaxed);
-                        }
-                    }
-                } else if ui.button(tr("rec_search")).clicked {
-                    self.start_search();
-                }
-            });
-            ui.right_to_left(|ui| {
-                ui.set_enabled(chosen.is_some() && !scanning);
-                let deep = ui.button(tr("rec_deep")).clicked;
-                let quick = ui.button(tr("rec_quick")).clicked;
-                ui.set_enabled(true);
-                if let (Some(start), true) = (chosen, deep || quick) {
-                    if let Some(i) = self.sources().iter().skip(1).position(|s| s.base == start) {
-                        self.source = i + 1;
-                        self.deep = deep;
-                        self.start_scan();
-                    }
-                }
-            });
-        });
-        msg_row(ui, &self.msg);
-        self.manual_form(ui, size, scanning);
-        self.sector_view(ui, size);
         if let Some(r) = self.part_sel.and_then(|i| rows.get(i)) {
             let pal = sc_api::palette();
-            ui.form_section(&trf("rec_part_at", &[&fmt(r.start)]));
-            let (o, c) = origin_text(r.origin, &pal);
-            ui.form_row(tr("rec_col_state"), LW, |ui| ui.label_wrapped_color(o, c));
-            ui.form_row(tr("rec_col_fs"), LW, |ui| ui.label_wrapped(if r.fs.is_empty() { tr("rec_unknown") } else { r.fs }));
-            if !r.kind.is_empty() {
-                ui.form_row(tr("rec_part_type"), LW, |ui| ui.label_wrapped(&r.kind));
-            }
-            ui.form_row(tr("rec_place"), LW, |ui| ui.label_wrapped(&trf("rec_place_v", &[&fmt(r.start), &fmt(r.start + r.size), &fmt(r.size)])));
-            for (k, v) in facts.get(&r.start).into_iter().flatten() {
-                ui.form_row(tr(k), LW, |ui| ui.label_wrapped(v));
-            }
-            let bad = lock(&self.surface.map).failed_in(r.start, r.start + r.size);
-            if bad > 0 {
-                ui.form_row(tr("rec_damage"), LW, |ui| ui.label_wrapped_color(&trf("rec_unreadable", &[&fmt(bad)]), pal.error));
-            }
+            let (quick, deep) = look::heading(ui, &trf("rec_part_at", &[&fmt(r.start)]), |ui| {
+                ui.set_enabled(!scanning);
+                let deep = ui.button(tr("rec_deep")).clicked;
+                (ui.button(tr("rec_quick")).clicked, deep)
+            });
             let mut open = None;
-            ui.form_row(tr("rec_contents"), LW, |ui| match counts.get(&r.start) {
-                Some(&(f, d, node)) => {
-                    ui.horizontal(|ui| {
-                        ui.label(trf("rec_files_of", &[&f.to_string(), &d.to_string()]));
-                        if ui.button(tr("rec_show")).clicked {
-                            open = Some(node);
-                        }
-                    });
+            look::card(ui, |ui| {
+                let (o, c) = origin_text(r.origin, &pal);
+                field(ui, tr("rec_col_state"), |ui| look::value_color(ui, o, c));
+                field(ui, tr("rec_col_fs"), |ui| look::value(ui, if r.fs.is_empty() { tr("rec_unknown") } else { r.fs }));
+                if !r.kind.is_empty() {
+                    field(ui, tr("rec_part_type"), |ui| look::value(ui, &r.kind));
                 }
-                None => {
-                    ui.label_wrapped_color(tr("rec_not_read"), pal.text_dim);
+                field(ui, tr("rec_place"), |ui| look::value(ui, &trf("rec_place_v", &[&fmt(r.start), &fmt(r.start + r.size), &fmt(r.size)])));
+                for (k, v) in facts.get(&r.start).into_iter().flatten() {
+                    field(ui, tr(k), |ui| look::value(ui, v));
                 }
+                let bad = lock(&self.surface.map).failed_in(r.start, r.start + r.size);
+                if bad > 0 {
+                    field(ui, tr("rec_damage"), |ui| look::value_color(ui, &trf("rec_unreadable", &[&fmt(bad)]), pal.error));
+                }
+                field(ui, tr("rec_contents"), |ui| match counts.get(&r.start) {
+                    Some(&(f, d, node)) => {
+                        ui.horizontal(|ui| {
+                            ui.label(trf("rec_files_of", &[&f.to_string(), &d.to_string()]));
+                            if ui.button(tr("rec_show")).clicked {
+                                open = Some(node);
+                            }
+                        });
+                    }
+                    None => {
+                        ui.label_wrapped_color(tr("rec_not_read"), pal.text_dim);
+                    }
+                });
             });
             if let Some(node) = open {
                 self.cwd = node;
                 self.cursor = None;
                 self.tab = 1;
             }
+            if quick || deep {
+                if let Some(i) = self.sources().iter().skip(1).position(|s| s.base == r.start) {
+                    self.source = i + 1;
+                    self.deep = deep;
+                    self.start_scan();
+                }
+            }
         }
-        let Some(s) = self.search.clone() else { return };
-        let done = s.done.load(Ordering::Relaxed);
-        if busy {
-            let frac = if s.total > 0 { done as f32 / s.total as f32 } else { 0.0 };
-            ui.form_row(tr("rec_progress"), LW, |ui| ui.progress_bar(frac, None));
-            ui.form_row(tr("rec_scanned"), LW, |ui| ui.label(format!("{} / {}", fmt(done), fmt(s.total))));
-        }
-        let err = lock(&s.error).clone();
-        if let Some(e) = err {
-            ui.form_row("", LW, |ui| ui.label_wrapped(&e));
-        } else if !busy && self.lost().is_empty() {
-            ui.form_row("", LW, |ui| ui.label_wrapped(tr("rec_no_lost")));
-        }
+        self.manual_form(ui, size, scanning);
+        msg_row(ui, &self.msg);
+        self.sector_view(ui, size);
     }
 }
 
@@ -1768,10 +1758,10 @@ fn progress_rows(ui: &mut Ui, job: &Job, busy: bool) {
     } else {
         phase
     };
-    ui.form_row(tr("rec_progress"), LW, |ui| ui.progress_bar(frac.min(1.0), None));
-    ui.form_row(tr("rec_phase"), LW, |ui| ui.label_wrapped(&state));
+    field(ui, tr("rec_progress"), |ui| ui.progress_bar(frac.min(1.0), None));
+    field(ui, tr("rec_phase"), |ui| look::value(ui, &state));
     if let Some(e) = lock(&job.error).as_deref() {
-        ui.form_row("", LW, |ui| ui.label_wrapped(e));
+        look::full(ui, |ui| look::value(ui, e));
     }
 }
 
@@ -1786,12 +1776,12 @@ fn state_text(s: &Store, i: u32, c: &sc_api::Palette) -> (String, Color) {
     }
     let (t, color) = match e.state {
         State::Live => (tr("rec_st_live"), c.text_dim),
-        State::Good => (tr("rec_st_good"), c.accent),
+        State::Good => (tr("rec_st_good"), c.accent_text()),
         State::Partial => (tr("rec_st_partial"), c.warn),
         State::Overwritten => (tr("rec_st_overwritten"), c.error),
         State::Carved => (tr("rec_st_carved"), c.text),
         State::Broken => (tr("rec_st_broken"), c.error),
-        State::Checked => (tr("rec_st_checked"), c.accent),
+        State::Checked => (tr("rec_st_checked"), c.accent_text()),
     };
     (t.into(), color)
 }
@@ -1804,7 +1794,7 @@ fn readable(bad: u64, size: u64) -> String {
 fn origin_text(o: Origin, c: &sc_api::Palette) -> (&'static str, Color) {
     match o {
         Origin::Table => (tr("rec_o_table"), c.text_dim),
-        Origin::Boot => (tr("rec_o_boot"), c.accent),
+        Origin::Boot => (tr("rec_o_boot"), c.accent_text()),
         Origin::Backup => (tr("rec_o_backup"), c.warn),
         Origin::BackupGpt => (tr("rec_o_gpt"), c.warn),
         Origin::Mft => (tr("rec_o_mft"), c.warn),
@@ -1844,7 +1834,9 @@ impl Pane for View {
         let results = trf("rec_tab_results", &[&found.to_string()]);
         ScrollArea::vertical().id("rec").show(ui, |ui| {
             self.disk_picker(ui);
-            ui.tabs("rec_tabs", &mut self.tab, &[tr("rec_tab_scan"), &results, tr("rec_tab_parts"), tr("rec_tab_surface")]);
+            let gap = look::GAP - ui.style().spacing.y;
+            ui.add_space(gap);
+            look::tabs(ui, "rec_tabs", &mut self.tab, &[tr("rec_tab_scan"), &results, tr("rec_tab_parts"), tr("rec_tab_surface")]);
             match self.tab {
                 0 => self.scan_tab(ui),
                 1 => self.results_tab(ui),
@@ -1955,10 +1947,16 @@ fn sector_map(ui: &mut Ui, job: &Job, done: u64) {
     }
 }
 
+/// Label and value or control on a card, every label in the same column.
+fn field<R>(ui: &mut Ui, label: &str, f: impl FnOnce(&mut Ui) -> R) -> R {
+    let inner = ui.available_width() - ui.style().padding.x * 2.0;
+    ui.form_row(label, LW.min(inner * 0.4), f)
+}
+
 /// A long reason wraps on its own line instead of running off the row.
 fn msg_row(ui: &mut Ui, msg: &str) {
     if !msg.is_empty() {
-        ui.form_row("", LW, |ui| ui.label_wrapped(msg));
+        ui.label_wrapped(msg);
     }
 }
 
@@ -1976,7 +1974,7 @@ impl FilterStop for io::Result<()> {
 fn st_text(st: map::St, c: &sc_api::Palette) -> (&'static str, Color) {
     match st {
         map::St::Untried => (tr("rec_s_untried"), c.text_dim),
-        map::St::Good => (tr("rec_s_good"), c.accent),
+        map::St::Good => (tr("rec_s_good"), c.accent_text()),
         map::St::Slow => (tr("rec_s_slow"), c.warn),
         map::St::Deferred => (tr("rec_s_deferred"), c.warn),
         map::St::NonTrimmed => (tr("rec_s_nontrimmed"), c.warn),
@@ -2023,13 +2021,14 @@ fn surface_map(ui: &mut Ui, m: &map::Map, zeros: &[(u64, u64)]) {
     }
 }
 
-/// A table as tall as `rows` rows (a table fills what it is given), with room for
+/// A table on a card, as tall as `rows` rows (a table fills what it is given), with room for
 /// the sideways scrollbar of a narrow window.
 fn table_box(ui: &mut Ui, salt: &str, rows: usize, f: impl FnOnce(&mut Ui)) {
     let st = ui.style().clone();
-    let h = (rows + 1) as f32 * st.row_height + st.spacing.y * 2.0 + st.scrollbar_width.max(2.0) + 2.0;
+    let h = (rows + 1) as f32 * st.table_row_height + st.spacing.y + st.scrollbar_width.max(2.0) + 2.0;
     let r = ui.allocate(vec2(ui.available_width(), h));
-    ui.scope_at(r, salt, f);
+    ui.scope_at(r, salt, |ui| look::card_fill(ui, 0.0, 0.0, f));
+    ui.add_space(st.tile_gap - st.spacing.y);
 }
 
 #[cfg(test)]
@@ -2136,6 +2135,12 @@ mod tests {
     }
 
     /// The deep scan takes a remembered text fragment typed into its field.
+    /// Clicks what shows the text of `key`, the last one when there are several.
+    fn press(h: &mut guirust::testing::Harness<App>, key: &'static str) {
+        let at = h.text_rects(tr(key)).last().unwrap_or_else(|| panic!("{key} is not shown")).center();
+        h.click(at);
+    }
+
     #[test]
     fn deep_scan_takes_a_text_fragment() {
         sc_net::testing::host();
@@ -2143,14 +2148,9 @@ mod tests {
         v.deep = true;
         let mut h = guirust::testing::Harness::new(App(&mut v), (1100.0, 1500.0));
         h.step();
-        let hit = (100..1400).step_by(6).map(|y| y as f32).find(|&y| {
-            h.app.0.deep = true;
-            h.click(pos(600.0, y));
-            h.type_text("q");
-            h.step();
-            !h.app.0.text.is_empty()
-        });
-        assert!(hit.is_some(), "the text field takes typing");
+        let y = h.text_rects(tr("rec_text_find"))[0].center().y;
+        h.click(pos(600.0, y));
+        h.type_text("q");
         h.type_text("uarterly budget");
         h.step();
         assert_eq!(h.app.0.text, "quarterly budget");
@@ -2168,18 +2168,10 @@ mod tests {
         let vol = lock(&v.run.as_ref().unwrap().job.store).find(0, &["Partition at 1 MB (NTFS, 499 GB)"]).unwrap();
         let mut h = guirust::testing::Harness::new(App(&mut v), (1100.0, 1500.0));
         h.step();
-        // The list is right of the tree: its first row is the first click that sets the cursor.
+        // The list is right of the tree: its first row is under the header.
         let x = 520.0;
-        let y = (300..1000).step_by(4).map(|y| y as f32).find(|&y| {
-            h.click(pos(x, y));
-            h.app.0.cursor.is_some()
-        });
-        let y = y.expect("a list row takes a click");
         let row = guirust::ui::Style::default().table_row_height;
-        // The search clicked the header on its way: an odd number of times turned the order.
-        if h.app.0.cursor == Some(vol) {
-            h.click(pos(x, y - row));
-        }
+        let y = h.text_rects("Found by signature").iter().find(|r| r.left() > 345.0).expect("the list shows the folder").center().y;
         // Folders by name: "Found by signature", then the volume.
         h.double_click(pos(x, y + row));
         h.step();
@@ -2287,19 +2279,11 @@ mod tests {
         shoot(&mut v, "rec_parts", 1300.0);
         assert_eq!(v.counts().get(&(1 << 20)).map(|c| (c.0, c.1)), Some((31, 24)), "files and deleted files under the volume");
         // "Show in Results" opens the volume's folder.
-        // The Contents row ends the details: searched from the bottom up, over the
-        // facts only (a click on the table or the scan buttons would start real work).
         {
             let mut h = guirust::testing::Harness::new(App(&mut v), (900.0, 1300.0));
             h.step();
-            let hit = (700..1290).rev().step_by(6).any(|y| {
-                (260..880).step_by(20).any(|x| {
-                    h.click(pos(x as f32, y as f32));
-                    assert_eq!(h.app.0.part_sel, Some(0), "only the details take clicks");
-                    h.app.0.tab == 1
-                })
-            });
-            assert!(hit, "Show in Results takes a click");
+            press(&mut h, "rec_show");
+            assert_eq!(h.app.0.tab, 1, "Show in Results opens the results");
         }
         assert_eq!(lock(&v.run.as_ref().unwrap().job.store).e[v.cwd as usize].name, "Partition at 1 MB (NTFS, 499 GB)");
         v.tab = 2;
@@ -2333,15 +2317,8 @@ mod tests {
         v.manual = ["600G".into(), "1G".into(), "4K".into(), "16K".into()];
         let mut h = guirust::testing::Harness::new(App(&mut v), (1100.0, 1500.0));
         h.step();
-        // The Add button: at the form's right end, below the disk list and the
-        // partitions; a message above moves it, so it is looked for each time.
         let add = |h: &mut guirust::testing::Harness<App>| {
-            h.app.0.msg = "-".into();
-            let hit = (500..1100).step_by(4).flat_map(|y| (1000..1090).step_by(10).map(move |x| (x as f32, y as f32))).any(|(x, y)| {
-                h.click(pos(x, y));
-                h.app.0.msg != "-"
-            });
-            assert!(hit, "Add takes a click");
+            press(h, "rec_manual_add");
             h.app.0.msg.clone()
         };
         assert_eq!(add(&mut h), tr("rec_manual_give"), "past the disk's end");
@@ -2406,26 +2383,21 @@ mod tests {
         };
         let mut h = guirust::testing::Harness::new(App(&mut v), (1100.0, 1500.0));
         h.step();
-        // Show: right of the offset field, below the form by hand.
-        let at = (600..1400).step_by(4).flat_map(|y| (410..520).step_by(10).map(move |x| (x as f32, y as f32))).find(|&(x, y)| {
-            h.click(pos(x, y));
-            std::thread::sleep(Duration::from_millis(20));
-            lock(&sector).is_some()
-        });
-        let (x, y) = at.expect("Show takes a click");
+        press(&mut h, "rec_show_sector");
         let (off, lines) = wait(&mut h).unwrap();
         assert_eq!(off, 1024);
         assert!(lines.unwrap()[0].starts_with("000400  4D 41 52 4B 45 52"));
         *lock(&sector) = Some((1024, Ok(Vec::new())));
         h.step();
-        // Previous and Next follow Show.
-        let next = (1..30).map(|k| (x + 60.0 + k as f32 * 8.0, y)).find(|&(x, y)| {
-            h.click(pos(x, y));
-            std::thread::sleep(Duration::from_millis(20));
-            lock(&sector).as_ref().is_some_and(|s| s.0 == 1536)
-        });
+        press(&mut h, "rec_next");
+        for _ in 0..200 {
+            if lock(&sector).as_ref().is_some_and(|s| s.0 == 1536) {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
         std::fs::remove_file(&p).unwrap();
-        assert!(next.is_some(), "Next steps one sector");
+        assert_eq!(lock(&sector).as_ref().unwrap().0, 1536, "Next steps one sector");
         assert!(lock(&sector).as_ref().unwrap().1.as_ref().unwrap()[0].starts_with("000600  4E 58 54"));
     }
 
@@ -2473,12 +2445,7 @@ mod tests {
         v.groups = [false; Group::ALL.len()];
         let mut h = guirust::testing::Harness::new(App(&mut v), (1100.0, 1500.0));
         h.step();
-        // The button is left of Start, under the mode (above: the disk list, not to be clicked).
-        let hit = (380..1100).step_by(4).flat_map(|y| (250..460).step_by(20).map(move |x| (x as f32, y as f32))).any(|(x, y)| {
-            h.click(pos(x, y));
-            h.app.0.run.is_some()
-        });
-        assert!(hit, "the button takes a click");
+        press(&mut h, "rec_formatted");
         let r = h.app.0.run.as_ref().unwrap();
         assert!(r.job.deep && r.src.base == 0 && r.src.len == 4 << 20);
         assert!(h.app.0.groups.iter().all(|&g| g));
@@ -2508,12 +2475,7 @@ mod tests {
         let surface = v.surface.clone();
         let mut h = guirust::testing::Harness::new(App(&mut v), (1100.0, 1500.0));
         h.step();
-        // Read all: the second button under the map.
-        let hit = (480..560).step_by(4).flat_map(|y| (340..440).step_by(10).map(move |x| (x as f32, y as f32))).any(|(x, y)| {
-            h.click(pos(x, y));
-            !surface.finished.load(Ordering::Relaxed) || lock(&surface.map).totals()[map::St::Good as usize] > 0
-        });
-        assert!(hit, "Read all takes a click");
+        press(&mut h, "rec_pass_full_b");
         while !surface.finished.load(Ordering::Relaxed) {
             std::thread::sleep(Duration::from_millis(10));
         }
@@ -2528,25 +2490,23 @@ mod tests {
     fn image_copy_set_in_the_surface_tab() {
         sc_net::testing::host();
         let mut v = view();
+        // A number of its own: other tests' views reset the copy of disk 1.
+        let info = std::mem::replace(&mut v.disk, Err(String::new()));
+        v.set_disk(7, info);
         v.tab = 3;
         assert_eq!(v.copy_path, "D:\\Recovered_E\\Recovered_E.img");
         let mut h = guirust::testing::Harness::new(App(&mut v), (1100.0, 1500.0));
         h.step();
-        // From the bottom up: the checkbox is below the pass buttons, which are not
-        // to be clicked here (disk 1 is a real drive).
-        let hit = (300..1400).rev().step_by(4).any(|y| {
-            h.click(pos(252.0, y as f32));
-            h.app.0.copy_on
-        });
-        assert!(hit, "the checkbox takes a click");
+        press(&mut h, "rec_copy_on");
+        assert!(h.app.0.copy_on);
         h.step();
         h.app.0.copy_path = "E:\\copy.img".into();
         h.step();
-        assert!(!lock(&disk::COPIES).iter().any(|x| x.0 == 1), "not on the disk read");
+        assert!(!lock(&disk::COPIES).iter().any(|x| x.0 == 7), "not on the disk read");
         h.app.0.copy_path = "C:\\copy.img".into();
         h.step();
-        assert!(lock(&disk::COPIES).iter().any(|x| x.0 == 1 && x.1 == Path::new("C:\\copy.img")));
-        disk::set_copy(1, None);
+        assert!(lock(&disk::COPIES).iter().any(|x| x.0 == 7 && x.1 == Path::new("C:\\copy.img")));
+        disk::set_copy(7, None);
     }
 
     /// A stopped deep scan is kept; opened again, the disk offers it, Load brings
@@ -2591,22 +2551,13 @@ mod tests {
         assert!(v.saved.is_some(), "the disk offers what was kept");
         let mut h = guirust::testing::Harness::new(App(&mut v), (1100.0, 1500.0));
         h.step();
-        // Load: in the row under the mode and its buttons.
-        let hit = (466..520).step_by(4).flat_map(|y| (240..440).step_by(10).map(move |x| (x as f32, y as f32))).any(|(x, y)| {
-            h.click(pos(x, y));
-            h.app.0.run.is_some()
-        });
-        assert!(hit, "Load takes a click");
+        press(&mut h, "rec_saved_load");
         let j = h.app.0.run.as_ref().unwrap().job.clone();
         assert_eq!((lock(&j.store).files, j.done.load(Ordering::Relaxed)), (files, done));
         h.app.0.tab = 0;
         h.step();
-        // Continue: where Load was.
-        let hit = (466..520).step_by(4).flat_map(|y| (240..440).step_by(10).map(move |x| (x as f32, y as f32))).any(|(x, y)| {
-            h.click(pos(x, y));
-            !Arc::ptr_eq(&h.app.0.run.as_ref().unwrap().job, &j)
-        });
-        assert!(hit, "Continue takes a click");
+        press(&mut h, "rec_continue");
+        assert!(!Arc::ptr_eq(&h.app.0.run.as_ref().unwrap().job, &j));
         let k = h.app.0.run.as_ref().unwrap().job.clone();
         wait(&k);
         assert_eq!(k.from + k.done.load(Ordering::Relaxed), 16 << 20, "read to the end");

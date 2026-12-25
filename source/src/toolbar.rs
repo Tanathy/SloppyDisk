@@ -163,7 +163,7 @@ fn quote(s: &str) -> String {
     if s.contains(' ') && !s.starts_with('"') { format!("\"{s}\"") } else { s.to_string() }
 }
 
-/// %P %N %T %S (TC), %% for a literal percent sign.
+/// %P %N %T %S, %% for a literal percent sign.
 pub fn expand(args: &str, v: &Vars) -> String {
     let mut out = String::with_capacity(args.len());
     let mut it = args.chars().peekable();

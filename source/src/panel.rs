@@ -247,7 +247,7 @@ pub struct Panel {
     list_rect: Rect,
     /// The list without the scroll bar's strip, which stays free without a bar too.
     rows_rect: Rect,
-    /// During Shift+movement: the state every passed row gets (TC: the first row's new state).
+    /// During Shift+movement: the state every passed row gets (the first row's new state).
     shift_mark: Option<bool>,
     /// During a right-button drag: the state painted onto the rows under the pointer.
     right_mark: Option<bool>,
@@ -314,9 +314,9 @@ pub struct Panel {
     /// Horizontal scroll of the full view when its columns are wider than the panel.
     hoff: f32,
     hgrab: Option<f32>,
-    /// TC UseRightButton=0: left button marks, right click opens the menu.
+    /// Left button marks, right click opens the menu.
     pub left_mode: bool,
-    /// Space moves the cursor down after marking (TC); off: it stays.
+    /// Space moves the cursor down after marking; off: it stays.
     pub space_moves: bool,
     /// Bumped when another folder is shown: row ids include it, so a press that
     /// began on the old list (the 2nd click of a double click) cannot click the new one.
@@ -510,6 +510,10 @@ fn tab_label(p: &Path) -> String {
         .unwrap_or_else(|| p.to_string_lossy().into_owned())
 }
 
+/// How long `load` waits for a listing before it goes on in the background. A test acts on
+/// the files right after `load`: with the old folder still shown it would act on that.
+const QUICK_WAIT: Duration = Duration::from_millis(if cfg!(test) { 60_000 } else { 150 });
+
 impl Panel {
     pub fn new(path: PathBuf, s: &crate::settings::Settings) -> Self {
         let mut p = Panel {
@@ -608,7 +612,7 @@ impl Panel {
     /// Reads a directory (or a folder inside an archive); on failure the panel keeps
     /// its old content and `error` is set.
     pub fn load(&mut self, path: &Path, focus: Option<&str>) -> Result<(), ()> {
-        // A share mapped to a letter is shown under the letter, as in Explorer and TC.
+        // A share mapped to a letter is shown under the letter, as in Explorer.
         let mut mapped = crate::util::to_drive_path(path);
         // "c:\" from a launcher's working folder: shown as "C:\" like everywhere else.
         #[cfg(windows)]
@@ -639,7 +643,7 @@ impl Panel {
                 crate::plugin::request_repaint();
             }
         });
-        match rx.recv_timeout(Duration::from_millis(150)) {
+        match rx.recv_timeout(QUICK_WAIT) {
             Ok(Loaded::Dir(Ok((v, space)))) => {
                 self.arc = None;
                 self.finish_load(path, v, focus, space);
@@ -925,6 +929,10 @@ impl Panel {
             }
         }
         let moved = self.path != path;
+        let rows = self.page_rows().max(1) as usize;
+        // Scrolled away from the cursor: a reread does not pull the list back to it.
+        let away = !(self.top_idx..self.top_idx + rows).contains(&self.cursor);
+        let at = self.entries.get(self.cursor).map(|e| e.name.clone());
         if moved {
             self.list_gen = self.list_gen.wrapping_add(1);
             if self.scroll_mem.len() > 500 {
@@ -968,7 +976,6 @@ impl Panel {
         // a new folder starts at the top, a revisited one where it was left, otherwise
         // the focused entry is centred. A reread of the same folder keeps its place.
         if moved {
-            let rows = self.page_rows().max(1) as usize;
             let top = match (focus, self.scroll_mem.get(&self.path)) {
                 (None, _) => 0,
                 (Some(_), Some(&t)) if self.cursor >= t && self.cursor < t + rows => t,
@@ -977,7 +984,7 @@ impl Panel {
             self.scroll_top = Some(top);
             self.top_idx = top;
         }
-        self.scroll_to_cursor = true;
+        self.scroll_to_cursor = moved || !away || self.entries.get(self.cursor).map(|e| &e.name) != at.as_ref();
     }
 
     /// Password given in the prompt: remembered for this archive, listing retried.
@@ -1011,7 +1018,7 @@ impl Panel {
         }
         let focus = self.current().map(|e| e.name.clone());
         let path = self.path.clone();
-        // Reread keeps the selection (TC); applied when the listing arrives.
+        // Reread keeps the selection; applied when the listing arrives.
         self.keep_marks = self.entries.iter().filter(|e| e.marked).map(|e| e.name.clone()).collect();
         if self.load(&path, focus.as_deref()).is_err() {
             self.keep_marks.clear();
@@ -1137,7 +1144,7 @@ impl Panel {
         }
     }
 
-    /// Shift+movement as in TC: the rows passed (and with `include_target` the target too)
+    /// Shift+movement: the rows passed (and with `include_target` the target too)
     /// all get the state the first one toggles to.
     pub fn shift_move(&mut self, delta: isize, include_target: bool) {
         if self.entries.is_empty() {
@@ -1333,7 +1340,7 @@ impl Panel {
             _ => None,
         };
         let qmask = self.quick.as_deref().filter(|q| !q.is_empty()).map(|q| {
-            // Plain text matches anywhere in the name, as in TC's quick filter.
+            // Plain text matches anywhere in the name.
             let pat = if q.contains(['*', '?', '|', '<']) { q.to_string() } else { format!("*{q}*") };
             crate::util::Mask::new(&pat)
         });
@@ -1350,7 +1357,7 @@ impl Panel {
 
     pub fn set_filter(&mut self, f: Filter) {
         self.filter = f;
-        // Ctrl+F10 also ends the quick filter (TC).
+        // Ctrl+F10 also ends the quick filter.
         if self.filter == Filter::All {
             self.quick = None;
         }
@@ -2418,7 +2425,7 @@ impl Panel {
         ui.painter().rect(Rect::from_min_size(pos(thumb_x(self.hoff), track.top()), vec2(thumb_w, track.height())), 0.0, col);
     }
 
-    /// Ctrl+F1: names in columns (top to bottom, then the next column), as in TC.
+    /// Ctrl+F1: names in columns (top to bottom, then the next column).
     fn list_brief(&mut self, ui: &mut Ui, id: usize, active: bool, icons: &mut Icons, out: &mut Vec<PanelAction>) {
         let lay = theme::l();
         let row_h = lay.row_height;
@@ -2615,7 +2622,7 @@ impl Panel {
                 self.right_mark = Some(state);
                 self.set_mark(i, state);
                 self.cursor = i;
-                // Held for half a second on the same row: context menu (TC).
+                // Held for half a second on the same row: context menu.
                 self.right_hold = Some((i, Instant::now()));
                 ui.repaint_handle().request_after(Duration::from_millis(520));
             } else if let (true, Some(state)) = (r_down, self.right_mark) {
@@ -2680,7 +2687,7 @@ impl Panel {
         // Quick filter text first, in the accent so it is seen.
         let mut x = x;
         if let Some(q) = &self.quick {
-            let r = gfx::text_left(&p, x, cy, &trf("quick_filter", &[q]), c.accent);
+            let r = gfx::text_left(&p, x, cy, &trf("quick_filter", &[q]), c.accent_text());
             x = r.right() + 12.0;
         }
         let (mut files, mut dirs, mut bytes, mut marked, mut mbytes) = (0, 0, 0u64, 0, 0u64);
@@ -2734,7 +2741,7 @@ pub fn rows_of(slots: &[(f32, usize, f32)]) -> usize {
 }
 
 /// Cursor row background: solid accent, or (style `cursor_border`) an accent-tinted
-/// fill. Never an outline (CLAUDE.md 5). The inactive panel's cursor is a plain fill.
+/// fill. Never an outline. The inactive panel's cursor is a plain fill.
 fn cursor_fill(p: &guirust::paint::Painter, r: Rect, active: bool, base: guirust::geom::Color) {
     let (c, lay) = (theme::p(), theme::l());
     if !active {
@@ -2789,6 +2796,39 @@ mod touch_tests {
         h.step();
     }
 
+    /// The folder changes while the list is scrolled away from the cursor: it stays where it is.
+    #[test]
+    fn a_reread_keeps_the_scroll_position() {
+        crate::INLINE.store(true, std::sync::atomic::Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!("sc_reread_{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        for i in 0..200 {
+            fs::write(dir.join(format!("{i:03}.txt")), b"").unwrap();
+        }
+        let mut h = Harness::new(crate::App::new(), (900.0, 600.0));
+        h.step();
+        h.app.panels[0].load(&dir, None).unwrap();
+        h.app.panels[0].set_view(View::Full);
+        h.step();
+        h.app.panels[0].scroll_top = Some(100);
+        h.step();
+        h.step();
+        let at = h.app.panels[0].scroll_y;
+        assert!(at > 0.0 && h.app.panels[0].cursor == 0);
+        fs::write(dir.join("zzz.txt"), b"").unwrap();
+        h.app.panels[0].refresh();
+        h.step();
+        h.step();
+        assert!(h.app.panels[0].entries.iter().any(|e| e.name == "zzz.txt"));
+        assert_eq!(h.app.panels[0].scroll_y, at);
+        // A focus asked for is still scrolled to.
+        h.app.panels[0].load(&dir, Some("005.txt")).unwrap();
+        h.step();
+        h.step();
+        assert!(h.app.panels[0].scroll_y < at);
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
     /// A finger on a row scrolls the list, sideways too; the brief view turns by whole
     /// columns. Only a held finger drags the file.
     #[test]
@@ -2837,6 +2877,8 @@ mod touch_tests {
         h.step();
         h.app.drag = None;
 
+        // In the first column: a reread by the folder watcher moves nothing.
+        h.app.panels[0].cursor = 0;
         h.app.panels[0].set_view(View::Brief);
         h.step();
         h.step();

@@ -4,7 +4,7 @@
 //! offset, find (hex bytes or text), save and save as (temp file + rename).
 //! Rows are virtualized: only the visible ones are drawn.
 
-use sc_api::{tr, trf, Command, Ctx, Outcome, Pane, Plugin};
+use sc_api::{look, tr, trf, Command, Ctx, Outcome, Pane, Plugin};
 use guirust::geom::{pos, vec2, Rect};
 use guirust::input::KeyPress;
 use guirust::text::Family;
@@ -15,6 +15,10 @@ use std::path::{Path, PathBuf};
 
 /// Larger files are not loaded (the editor keeps the whole file in memory).
 const MAX_SIZE: u64 = 256 << 20;
+const GOTO_W: f32 = 90.0;
+const FIND_MIN: f32 = 170.0;
+/// Around the bytes on their card.
+const PAD: f32 = 6.0;
 
 pub struct Hex;
 
@@ -60,8 +64,14 @@ pub struct HexView {
     undo: Vec<Op>,
     redo: Vec<Op>,
     save_as: String,
+    /// The path of "Save as" is shown.
+    naming: bool,
+    /// It was just opened: its field takes the keyboard.
+    focus_path: bool,
     /// Save as onto an existing file: asked once more.
     overwrite: Option<PathBuf>,
+    /// Height of the status under the bytes at the last frame.
+    status_h: f32,
     cursor: usize,
     /// Editing the low nibble of the cursor byte (hex column).
     low: bool,
@@ -92,7 +102,10 @@ impl HexView {
             undo: Vec::new(),
             redo: Vec::new(),
             save_as: path.to_string_lossy().into_owned(),
+            naming: false,
+            focus_path: false,
             overwrite: None,
+            status_h: 0.0,
             cursor: 0,
             low: false,
             text_col: false,
@@ -201,6 +214,7 @@ impl HexView {
             Ok(()) => {
                 self.changed.clear();
                 self.resized = false;
+                self.naming = false;
                 self.path = to.to_path_buf();
                 self.save_as = to.to_string_lossy().into_owned();
                 self.msg = trf("hex_saved_to", &[&to.to_string_lossy()]);
@@ -210,6 +224,13 @@ impl HexView {
                 self.msg = e.to_string();
             }
         }
+    }
+
+    /// Opens the path row of "Save as".
+    fn name_file(&mut self) {
+        self.naming = true;
+        self.focus_path = true;
+        self.overwrite = None;
     }
 
     fn save_as(&mut self) {
@@ -285,7 +306,7 @@ impl HexView {
                 self.insert = !self.insert;
                 self.move_to(c);
             }
-            Key::Character(s) if k.mods.ctrl && k.mods.shift && s.eq_ignore_ascii_case("s") => self.save_as(),
+            Key::Character(s) if k.mods.ctrl && k.mods.shift && s.eq_ignore_ascii_case("s") => self.name_file(),
             Key::Character(s) if k.mods.ctrl && s.eq_ignore_ascii_case("s") => self.save(),
             Key::Character(s) if k.mods.ctrl && s.eq_ignore_ascii_case("z") => self.undo(),
             Key::Character(s) if k.mods.ctrl && s.eq_ignore_ascii_case("y") => self.redo(),
@@ -331,47 +352,59 @@ impl Pane for HexView {
 
     fn ui(&mut self, ui: &mut Ui) {
         let c = sc_api::palette();
-        // Toolbar: go to offset, find, save.
         let mut go = false;
         let mut find = false;
-        ui.horizontal(|ui| {
-            ui.label_dim(tr("hex_goto"));
-            let r = TextEdit::new(&mut self.goto).id(ui.make_id("hex_goto")).hint("0x1F40").width(90.0).show(ui);
-            go = r.lost_focus && ui.input().key_pressed(&Key::Named(NamedKey::Enter));
-        });
-        // Find on its own row: the third column is often narrow.
-        ui.horizontal(|ui| {
-            ui.label_dim(tr("hex_find"));
-            let r = TextEdit::new(&mut self.find).id(ui.make_id("hex_find")).hint("4D 5A / text").width(140.0).show(ui);
-            find = r.lost_focus && ui.input().key_pressed(&Key::Named(NamedKey::Enter));
-            if ui.button(tr("hex_next")).clicked {
-                find = true;
+        let enter = ui.input().key_pressed(&Key::Named(NamedKey::Enter));
+        look::card(ui, |ui| {
+            look::line(ui, |ui| {
+                let r = TextEdit::new(&mut self.goto).id(ui.make_id("hex_goto")).hint(tr("hex_goto")).width(GOTO_W).show(ui);
+                go = r.lost_focus && enter;
+                // The search field takes what the buttons leave; too little, and they go under it.
+                let (pad, gap) = (ui.style().padding.x * 2.0, ui.style().spacing.x);
+                let buttons: f32 = [tr("hex_next"), "↶", "↷", tr("hex_save"), tr("hex_save_as")].into_iter().map(|t| ui.text_size(&t.into()).0 + pad + gap).sum();
+                let left = ui.available_width();
+                let w = if left - buttons >= FIND_MIN { left - buttons } else { left };
+                let r = TextEdit::new(&mut self.find).id(ui.make_id("hex_find")).hint(tr("hex_find")).width(w).show(ui);
+                find = r.lost_focus && enter;
+                find |= ui.button(tr("hex_next")).clicked;
+                ui.set_enabled(!self.undo.is_empty());
+                if ui.button("↶").clicked {
+                    self.undo();
+                }
+                ui.set_enabled(!self.redo.is_empty());
+                if ui.button("↷").clicked {
+                    self.redo();
+                }
+                ui.set_enabled(self.dirty());
+                if ui.button(tr("hex_save")).clicked {
+                    self.save();
+                }
+                ui.set_enabled(true);
+                if ui.button(tr("hex_save_as")).clicked {
+                    if self.naming {
+                        self.naming = false;
+                    } else {
+                        self.name_file();
+                    }
+                }
+            });
+            if self.naming {
+                let mut ok = false;
+                look::line(ui, |ui| {
+                    let label = if self.overwrite.is_some() { tr("hex_overwrite_btn") } else { tr("hex_save") };
+                    let button = ui.text_size(&label.into()).0 + look::GAP * 4.0;
+                    let w = ui.available_width() - button;
+                    let id = ui.make_id("hex_save_as");
+                    if std::mem::take(&mut self.focus_path) {
+                        ui.memory().request_focus(id);
+                    }
+                    let r = TextEdit::new(&mut self.save_as).id(id).width(w).show(ui);
+                    ok = r.lost_focus && enter || ui.button(label).clicked;
+                });
+                if ok {
+                    self.save_as();
+                }
             }
-        });
-        // Save and save as (Ctrl+S, Ctrl+Shift+S); undo, redo (Ctrl+Z, Ctrl+Y).
-        ui.horizontal(|ui| {
-            ui.set_enabled(self.dirty());
-            if ui.button(tr("hex_save")).clicked {
-                self.save();
-            }
-            ui.set_enabled(true);
-            // Too narrow beside the buttons: the field takes a line of its own.
-            let rest = ui.available_width() - 230.0;
-            let w = if rest < 160.0 { ui.max_rect().width() } else { rest };
-            TextEdit::new(&mut self.save_as).id(ui.make_id("hex_save_as")).width(w).show(ui);
-            let label = if self.overwrite.is_some() { tr("hex_overwrite_btn") } else { tr("hex_save_as") };
-            if ui.button(label).clicked {
-                self.save_as();
-            }
-            ui.set_enabled(!self.undo.is_empty());
-            if ui.small_button("↶").clicked {
-                self.undo();
-            }
-            ui.set_enabled(!self.redo.is_empty());
-            if ui.small_button("↷").clicked {
-                self.redo();
-            }
-            ui.set_enabled(true);
         });
         if go {
             let t = self.goto.trim().to_lowercase();
@@ -386,19 +419,13 @@ impl Pane for HexView {
         if find {
             self.find_next();
         }
-        let mode = if self.text_col { tr("hex_mode_text") } else { tr("hex_mode_hex") };
-        let edit = if self.insert { tr("hex_mode_ins") } else { tr("hex_mode_ovr") };
-        ui.label_dim(format!("{}  •  0x{:08X} ({})  •  {mode}, {edit}", sc_api::fmt_size(self.data.len() as u64), self.cursor, self.cursor));
-        // Messages (paths) can be long: wrapped on their own line.
-        if !self.msg.is_empty() {
-            let m = self.msg.clone();
-            ui.label_wrapped(&m);
-        }
-
         // The byte grid takes the rest and the keyboard once clicked.
-        let area = ui.available_rect();
+        let room = ui.available_rect();
+        // Ids from the page, not the card: they stay when the path row moves the card.
         let id = ui.make_id(("hex_view", self.path.to_string_lossy().as_ref()));
-        let resp = ui.interact(area, id, Sense::FOCUS);
+        let card = look::card_fill(ui, self.status_h, 0.0, |ui| ui.max_rect());
+        let resp = ui.interact(card, id, Sense::FOCUS);
+        let area = Rect::from_min_max(card.min + vec2(PAD, PAD), card.max - vec2(0.0, PAD));
         if resp.has_focus {
             // Tab switches columns here, not focus.
             ui.memory().keep_tab();
@@ -431,7 +458,7 @@ impl Pane for HexView {
         let hex_x = |i: usize| x_hex + (i * 3 + usize::from(i >= per / 2)) as f32 * cw;
         let x_txt = hex_x(per) + 2.0 * cw;
         let focus = resp.has_focus;
-        sa.show_rows(ui, lh, rows, |ui, range| {
+        ui.scope_at(area, "hex_bytes", |ui| sa.show_rows(ui, lh, rows, |ui, range| {
             for row in range {
                 let w = ui.available_width();
                 let r = ui.allocate(vec2(w, lh));
@@ -478,7 +505,24 @@ impl Pane for HexView {
                 // Unchanged text cells in one string (cheaper than one shape per byte).
                 p.text(pos(r.left() + x_txt, y), &text, fs, Family::Monospace, c.text_dim);
             }
-        });
+        }));
+        let mut below = room;
+        below.min.y = card.bottom() + ui.style().spacing.y;
+        let h = ui.scope_at(below, "hex_status", |ui| {
+            let mode = if self.text_col { tr("hex_mode_text") } else { tr("hex_mode_hex") };
+            let edit = if self.insert { tr("hex_mode_ins") } else { tr("hex_mode_ovr") };
+            ui.label_dim(format!("{}  •  0x{:08X} ({})  •  {mode}, {edit}", sc_api::fmt_size(self.data.len() as u64), self.cursor, self.cursor));
+            // Messages (paths) can be long: wrapped on their own line.
+            if !self.msg.is_empty() {
+                let m = self.msg.clone();
+                ui.label_wrapped(&m);
+            }
+            ui.min_rect().height()
+        }) + ui.style().spacing.y;
+        if (h - self.status_h).abs() > 0.5 {
+            self.status_h = h;
+            ui.request_repaint();
+        }
     }
 }
 
@@ -486,24 +530,9 @@ impl Pane for HexView {
 mod tests {
     use super::*;
 
-    fn host() {
-        static H: sc_api::Host = sc_api::Host {
-            tr: |k| k,
-            palette: || unreachable!(),
-            layout: || unreachable!(),
-            fmt_size: |n| n.to_string(),
-            notify: || {},
-            request_repaint: || {},
-            mapped_drives: Vec::new,
-            config_file: |n| std::path::PathBuf::from(n),
-            players: |_| Vec::new(),
-        };
-        sc_api::set_host(&H);
-    }
-
     #[test]
     fn edit_find_and_save() {
-        host();
+        sc_net::testing::host();
         let f = std::env::temp_dir().join(format!("sc_hex_{}.bin", std::process::id()));
         std::fs::write(&f, b"MZ\x90\x00hello world").unwrap();
         let mut v = HexView::open(&f).unwrap();
@@ -552,37 +581,48 @@ mod tests {
         let _ = std::fs::remove_file(&f);
         let _ = std::fs::remove_file(&g);
     }
-}
 
-/// Picture of the editor: `HEX_PNG=<file> cargo test -p ext_hex picture -- --ignored`.
-#[cfg(test)]
-#[test]
-#[ignore]
-fn picture() {
-    use guirust::geom::Color;
-    fn pal() -> sc_api::Palette {
-        let g = Color::rgb(128, 128, 128);
-        sc_api::Palette { dark: true, bg: Color::BLACK, panel: Color::BLACK, panel_active: Color::BLACK, row_alt: g, hover: g, accent: g, cursor_text: Color::WHITE, cursor_inactive: g, text: Color::WHITE, text_dim: g, dir: g, marked: g, error: g, warn: g, button: g }
-    }
-    fn lay() -> sc_api::Layout {
-        sc_api::Layout { font_size: 12.0, row_height: 20.0, icon_size: 16.0, padding: 1.0, gap: 1.0, radius: 2.0, col_ext: 1.0, col_size: 1.0, col_date: 1.0, col_attr: 1.0, button_height: 24.0, toolbar_height: 44.0, dir_brackets: true, size_bytes: true, crumb_arrow: 0.0, radius_button: 4.0, radius_tab: 4.0, radius_cursor: 4.0, cursor_border: 0.0, bar_pad: 4.0, chip_pad_x: 8.0, chip_gap: 3.0, icon_gap: 6.0, cell_pad_x: 6.0, toolbar_pad_x: 7.0, toolbar_pad_y: 5.0, toolbar_gap: 2.0, toolbar_min_w: 52.0, cmdline_gap: 1.0, fkey_gap: 1.0, bottom_margin: 1.0, scrollbar_size: 10.0, popup_center: true }
-    }
-    static H: sc_api::Host = sc_api::Host { tr: |k| k, palette: pal, layout: lay, fmt_size: |n| n.to_string(), notify: || {}, request_repaint: || {}, mapped_drives: Vec::new, config_file: |n| std::path::PathBuf::from(n), players: |_| Vec::new() };
-    sc_api::set_host(&H);
-    let Some(out) = std::env::var_os("HEX_PNG") else { return };
-    let f = std::env::temp_dir().join("sc_hex_pic.bin");
-    std::fs::write(&f, b"MZ\x90\x00........is program cannot be run in DOS mode").unwrap();
     struct A(HexView);
     impl guirust::App for A {
         fn update(&mut self, fr: &mut guirust::Frame) {
             fr.central_panel(4.0, |ui| self.0.ui(ui));
         }
     }
-    let mut h = guirust::testing::Harness::new(A(HexView::open(&f).unwrap()), (420.0, 160.0));
-    h.step();
-    h.save_png(std::path::Path::new(&out));
+
+    /// "Save as" opens its path row; the bytes under it keep the keyboard and their
+    /// scrolling although the card moves, and take all the width at any size.
+    #[test]
+    fn path_row_keeps_the_bytes_state() {
+        sc_net::testing::host();
+        let f = std::env::temp_dir().join(format!("sc_hex_row_{}.bin", std::process::id()));
+        std::fs::write(&f, vec![0u8; 4000]).unwrap();
+        let mut h = guirust::testing::Harness::new(A(HexView::open(&f).unwrap()), (700.0, 500.0));
+        h.step();
+        h.step();
+        h.click(pos(300.0, 300.0));
+        h.step();
+        h.type_text("a");
+        h.step();
+        assert_eq!(h.app.0.data[0], 0xA0, "the bytes take typing once clicked");
+        h.app.0.naming = true;
+        h.step();
+        h.step();
+        h.type_text("b");
+        h.step();
+        assert_eq!(h.app.0.data[0], 0xAB, "still focused with the path row open");
+        assert_eq!(h.app.0.per_row, 16);
+        h.app.0.name_file();
+        h.step();
+        h.step();
+        h.type_text("c");
+        h.step();
+        assert!(h.app.0.data[1] == 0 && h.app.0.save_as.ends_with('c'), "opened by the user, the path takes the typing");
+        let _ = std::fs::remove_file(&f);
+    }
 }
 
+/// Pictures: `SC_PICS=<dir> cargo test -p ext_hex pictures -- --ignored`.
+#[cfg(test)]
 #[test]
 #[ignore]
 fn pictures() {
@@ -597,5 +637,7 @@ fn pictures() {
         v.msg = "C:\\Users\\Valaki\\Nagyon\\Hosszu\\Utvonal\\amiben\\nincs\\szokoz\\sehol\\file.bin: access denied (os error 5)".into();
         v.save_as = "C:\\Users\\Valaki\\Nagyon\\Hosszu\\Utvonal\\uj_nev.bin".into();
         sc_net::testing::shoot(&dir, &format!("hex_{w}"), (w, 600.0), &mut |ui| v.ui(ui));
+        v.naming = true;
+        sc_net::testing::shoot(&dir, &format!("hex_naming_{w}"), (w, 600.0), &mut |ui| v.ui(ui));
     }
 }

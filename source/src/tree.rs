@@ -167,9 +167,9 @@ impl Tree {
                 let nd = &nodes[i];
                 let p = ui.painter().clone();
                 if i == sel {
-                    p.rect(r, 3.0, if active { c.accent } else { c.cursor_inactive });
+                    p.rect(r, 0.0, if active { c.accent } else { c.cursor_inactive });
                 } else if resp.hovered {
-                    p.rect(r, 3.0, c.cursor_inactive);
+                    p.rect(r, 0.0, c.cursor_inactive);
                 }
                 let col = if i == sel && active { c.cursor_text } else { c.text };
                 let x = r.left() + 6.0 + nd.depth as f32 * 16.0;
@@ -227,14 +227,12 @@ impl Tree {
         }
         let mut open = true;
         let mut go = false;
-        Window::new(tr("tree_title")).id("tree_window").detached(crate::detached()).open(&mut open).width(480.0).show(ui, |ui| {
+        sc_api::look::dialog(ui, Window::new(tr("tree_title")).id("tree_window").detached(crate::detached()).open(&mut open).width(480.0), |ui| {
             if let Out::Go(p) = self.body(ui, hidden, 420.0, true) {
                 out = Out::Go(p);
             }
-            ui.horizontal(|ui| {
-                if ui.button(tr("ok")).clicked {
-                    go = true;
-                }
+            sc_api::look::footer(ui, |ui| {
+                go = sc_api::look::main_button(ui, tr("ok"), true).clicked;
                 if ui.button(tr("cancel")).clicked {
                     out = Out::Close;
                 }

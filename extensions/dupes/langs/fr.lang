@@ -45,3 +45,6 @@ dup_ask_no = Les laisser
 dup_add_folder = Ajouter un dossier
 dup_mark = Marquer
 dup_browse = Parcourir
+dup_folders = Dossiers
+dup_compare = Comparaison
+dup_match = Correspondance

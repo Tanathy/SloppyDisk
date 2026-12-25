@@ -17,8 +17,8 @@ use std::hash::Hash;
 use std::time::SystemTime;
 
 /// Inner size of the window with one job, and with the queue.
-const NARROW: (f32, f32) = (500.0, 430.0);
-const WIDE: (f32, f32) = (980.0, 640.0);
+const NARROW: (f32, f32) = (500.0, 444.0);
+const WIDE: (f32, f32) = (980.0, 720.0);
 /// Space left and right of the content.
 const PAD: f32 = 14.0;
 /// Narrowest card, tiny card and drive cell.
@@ -29,8 +29,10 @@ const DRIVE_W: f32 = 170.0;
 const STACK_W: f32 = 700.0;
 /// Rows listed in an open job (existing files, sources); the rest is counted.
 const LISTED: usize = 50;
-/// The table keeps this much of the window beside many cards, and the cards this much.
+/// The table keeps this much of the window beside many cards, but only `LIST_MIN` where
+/// the first row of cards would be cut; the cards keep `CARDS_H`.
 const LIST_H: f32 = 240.0;
+const LIST_MIN: f32 = 110.0;
 const CARDS_H: f32 = 120.0;
 /// Extra room before a window that scrolls as a whole splits again: its scroll bar
 /// can wrap one more row of drives, and the two layouts must not alternate.
@@ -65,11 +67,13 @@ enum Icon {
     Warn,
 }
 
-/// Heights of the last frame: all cards, the fixed parts between cards and table
+/// Heights of the last frame: the cards, the fixed parts between cards and table
 /// rows, all rows of the table.
 #[derive(Clone, Copy, Default, PartialEq)]
 struct Heights {
     cards: f32,
+    /// The first row of the cards.
+    first: f32,
     fixed: f32,
     rows: f32,
     /// The window scrolled as a whole.
@@ -80,26 +84,31 @@ struct Heights {
 #[derive(Clone, Copy, Default)]
 struct Reveal(Option<(u64, Option<f32>)>);
 
-/// Up to `n` cells side by side, touching, with a hairline between and under them;
+/// Up to `n` cells side by side on cards of one height, a gap between and under them;
 /// `f` draws cell `k`.
 fn cells(ui: &mut Ui, n: usize, used: usize, mut f: impl FnMut(&mut Ui, usize)) {
-    let (gutter, gap) = (ui.style().gutter, ui.style().spacing.y);
-    let (left, right, top) = (ui.max_rect().left(), ui.max_rect().right(), ui.cursor().y);
-    ui.style_mut().gutter = 0.0;
-    let edges = ui.columns(n, |cols| {
+    let (gutter, spacing, gap) = (ui.style().gutter, ui.style().spacing.y, theme::l().gap);
+    let (under, top) = (ui.painter().mark(), ui.cursor().y);
+    ui.style_mut().gutter = gap;
+    let spans = ui.columns(n, |cols| {
         for (k, c) in cols.iter_mut().enumerate().take(used) {
             f(c, k);
         }
-        cols.iter().skip(1).take(used).map(|c| c.max_rect().left()).collect::<Vec<f32>>()
+        cols.iter().take(used).map(|c| (c.max_rect().left(), c.max_rect().right())).collect::<Vec<_>>()
     });
     ui.style_mut().gutter = gutter;
-    // The next row starts right under the line.
-    ui.add_space(-gap);
-    let (bottom, line) = (ui.cursor().y, ui.style().border);
-    for x in edges {
-        ui.painter().vline(x.round(), top, bottom, 1.0, line);
+    ui.add_space(-spacing);
+    let bottom = ui.cursor().y;
+    for (x0, x1) in spans {
+        behind(ui, under, Rect::from_min_max(pos(x0, top), pos(x1, bottom)));
     }
-    hairline(ui, left, right, bottom);
+    ui.add_space(gap);
+}
+
+/// A card under what was drawn since `mark`.
+fn behind(ui: &Ui, mark: usize, r: Rect) {
+    let fill = ui.style().surface[1];
+    ui.painter().surface_at(mark, r, 0.0, fill, None);
 }
 
 /// A conflict as the table shows it.
@@ -142,27 +151,8 @@ fn draw_icon(p: &Painter, m: Pos, icon: Icon, c: Color) {
     }
 }
 
-/// Draws controls without their fill; `frame` gives them a hairline instead.
-fn unfilled<R>(ui: &mut Ui, f: impl FnOnce(&mut Ui) -> R) -> R {
-    let (surface, input) = (ui.style().surface, ui.style().input);
-    let clear = Color::rgba(0, 0, 0, 0);
-    ui.style_mut().surface[2] = clear;
-    ui.style_mut().input = clear;
-    let out = f(ui);
-    ui.style_mut().surface = surface;
-    ui.style_mut().input = input;
-    out
-}
-
-fn frame(ui: &Ui, r: Rect) {
-    let c = ui.style().border;
-    ui.painter().stroke(r, theme::l().radius_button, 1.0, c);
-}
-
 fn button(ui: &mut Ui, text: &str, enabled: bool) -> bool {
-    let resp = unfilled(ui, |ui| Button::new(text).enabled(enabled).show(ui));
-    frame(ui, resp.rect);
-    resp.clicked
+    Button::new(text).enabled(enabled).show(ui).clicked
 }
 
 /// Width `button` takes.
@@ -180,11 +170,11 @@ fn count_w(ui: &Ui) -> f32 {
     strong_w(ui.painter(), &MAX_OPS.to_string()) + 12.0
 }
 
-/// `icon_button` with a hairline around it.
+/// `icon_button` on the fill of a button.
 fn icon_box(ui: &mut Ui, r: Rect, salt: impl Hash, icon: Icon, c: Color, tip: &str) -> bool {
-    let clicked = icon_button(ui, r, salt, icon, c, tip);
-    frame(ui, r);
-    clicked
+    let fill = ui.style().surface[2];
+    ui.painter().rect(r, theme::l().radius_button, fill);
+    icon_button(ui, r, salt, icon, c, tip)
 }
 
 /// A drawn icon as a button at an exact rect; neutral fill under the pointer.
@@ -201,8 +191,9 @@ fn icon_button(ui: &mut Ui, r: Rect, salt: impl Hash, icon: Icon, c: Color, tip:
     resp.clicked
 }
 
+/// The page showing through a card.
 fn hairline(ui: &Ui, x0: f32, x1: f32, y: f32) {
-    let c = ui.style().border;
+    let c = ui.style().surface[0];
     ui.painter().hline(x0, x1, y, 1.0, c);
 }
 
@@ -243,8 +234,11 @@ fn track(ui: &mut Ui, (x0, x1): (f32, f32), frac: f32, fill: Color, thick: f32) 
 /// A speed limit field (MB/s as typed); true when it changed.
 fn limit_field(ui: &mut Ui, r: Rect, salt: impl Hash + Copy, text: &mut String) -> bool {
     let id = ui.make_id(("limit", salt));
-    let changed = ui.scope_at(r, ("limit-at", salt), |ui| unfilled(ui, |ui| TextEdit::new(text).id(id).width(r.width()).compact().lead(4.0).hint(tr("no_limit")).show(ui).changed));
-    frame(ui, r);
+    // Its fill comes from the card, which this scope is not known to be on.
+    let fill = ui.style().surface[2];
+    let input = std::mem::replace(&mut ui.style_mut().input, fill);
+    let changed = ui.scope_at(r, ("limit-at", salt), |ui| TextEdit::new(text).id(id).width(r.width()).compact().lead(4.0).hint(tr("no_limit")).show(ui).changed);
+    ui.style_mut().input = input;
     changed
 }
 
@@ -346,11 +340,11 @@ impl Jobs {
                 f.request_size(vec2(s.0, s.1));
             }
             self.wide = Some(wide);
-            f.central_panel_m(guirust::Margins { left: 1.0, top: 0.0, right: 1.0, bottom: 1.0 }, |ui| {
+            f.central_panel_m(guirust::Margins { left: 8.0, top: 0.0, right: 1.0, bottom: 8.0 }, |ui| {
                 if ui.input().key_pressed(&Key::Named(NamedKey::Escape)) && !ui.memory().wants_keyboard() {
                     self.window = false;
                 }
-                self.content(ui, wide);
+                sc_api::look::on_card(ui, |ui| self.content(ui, wide));
             });
             crate::chrome::frame(f);
             return true;
@@ -373,7 +367,7 @@ impl Jobs {
         if wide {
             self.overview(ui, &live, &mut todo);
         } else {
-            ScrollArea::vertical().id("jobs_scroll").show(ui, |ui| card(ui, &mut self.tasks[0], Look::Single, &mut todo));
+            ScrollArea::vertical().id("jobs_scroll").show(ui, |ui| cells(ui, 1, 1, |ui, _| card(ui, &mut self.tasks[0], Look::Single, &mut todo)));
         }
         for t in todo {
             match t {
@@ -414,12 +408,11 @@ impl Jobs {
         let split = room >= was.cards.min(CARDS_H) + was.rows.min(LIST_H) + if was.whole { SPLIT_SLACK } else { 0.0 };
         let mut now = Heights { whole: !split, ..Default::default() };
         if split {
-            let max = (room - was.rows.min(LIST_H)).max(0.0);
+            let max = (room - was.rows.min(LIST_H)).max(was.first.min(room - was.rows.min(LIST_MIN))).max(0.0);
             if !live.is_empty() {
-                ScrollArea::vertical().id("jobs_cards").max_height(max).show(ui, |ui| now.cards = self.cards(ui, live, todo));
-                let gap = ui.style().spacing.y;
-                ui.add_space(-gap);
-                hairline(ui, ui.max_rect().left(), ui.max_rect().right(), ui.cursor().y);
+                ScrollArea::vertical().id("jobs_cards").max_height(max).show(ui, |ui| (now.cards, now.first) = self.cards(ui, live, todo));
+                let spacing = ui.style().spacing.y;
+                ui.add_space(theme::l().gap - spacing);
             }
             // Its own area: as wide as the cards above and the rows below.
             let cols = ScrollArea::vertical().id("jobs_fixed").show(ui, |ui| {
@@ -442,7 +435,7 @@ impl Jobs {
             }
         } else {
             ScrollArea::vertical().id("jobs_scroll").show(ui, |ui| {
-                now.cards = self.cards(ui, live, todo);
+                (now.cards, now.first) = self.cards(ui, live, todo);
                 let top = ui.cursor().y;
                 self.drive_strip(ui, todo);
                 self.warnings(ui, todo);
@@ -461,10 +454,11 @@ impl Jobs {
     }
 
     /// The running jobs side by side: up to four in one row, five or six in two,
-    /// more as a grid of tiny cards. A narrow window takes fewer per row. Returns the height.
-    fn cards(&mut self, ui: &mut Ui, live: &[usize], todo: &mut Vec<Todo>) -> f32 {
+    /// more as a grid of tiny cards. A narrow window takes fewer per row. Returns
+    /// the height of all and of the first row.
+    fn cards(&mut self, ui: &mut Ui, live: &[usize], todo: &mut Vec<Todo>) -> (f32, f32) {
         if live.is_empty() {
-            return 0.0;
+            return (0.0, 0.0);
         }
         let start = ui.cursor().y;
         let w = ui.available_width();
@@ -474,12 +468,16 @@ impl Jobs {
             _ => (Look::Tiny, TINY_W, usize::MAX),
         };
         let per_row = want.min(((w / min_w) as usize).max(1));
+        let mut first = 0.0;
         for chunk in live.chunks(per_row) {
             // Tiny cards keep one width; otherwise a shorter last row is stretched.
             let n = if look == Look::Tiny { per_row } else { chunk.len() };
             cells(ui, n, chunk.len(), |ui, k| card(ui, &mut self.tasks[chunk[k]], look, todo));
+            if first == 0.0 {
+                first = ui.cursor().y - start;
+            }
         }
-        ui.cursor().y - start
+        (ui.cursor().y - start, first)
     }
 
     /// The devices with jobs: what runs on each, and how many jobs it may run.
@@ -550,10 +548,9 @@ impl Jobs {
                 let square = |x: f32| Rect::from_min_size(pos(x, r.top()), vec2(ctl, ctl));
                 for (x, sign, on, n) in [(x1 - ctl * 2.0 - slot, "−", count > 1, count.saturating_sub(1)), (x1 - ctl, "+", count < MAX_OPS, count + 1)] {
                     let at = square(x);
-                    if ui.scope_at(at, ("ops", sign, &d.key), |ui| unfilled(ui, |ui| Button::new(sign).min_size(ctl, ctl).enabled(on).show(ui).clicked)) {
+                    if ui.scope_at(at, ("ops", sign, &d.key), |ui| Button::new(sign).min_size(ctl, ctl).enabled(on).show(ui).clicked) {
                         todo.push(Todo::Ops(d.key.clone(), Some(n)));
                     }
-                    frame(ui, at);
                 }
             }
             strong(ui.painter(), pos(nx, cy - gfx::line_height(ui.painter()) * 0.5), &num, c.text);
@@ -615,29 +612,32 @@ impl Jobs {
         }
         // Header: fold arrow, title, counts; the two buttons at the right.
         let bw = button_w(ui, tr("queue_start_all")) + button_w(ui, tr("queue_pause_all")) + ui.style().spacing.x;
-        let tw = strong_w(ui.painter(), tr("queue_title"));
+        let size = (fs() * 1.2).round();
+        let tw = ui.painter().text_width(tr("queue_title"), size, Family::Strong);
         let sx = left + PAD + 20.0 + tw + 10.0;
-        let lines = ui.wrap(&sum, fs(), (right - PAD - bw - 10.0 - sx).max(60.0));
+        let lines = ui.wrap(&sum, fs(), (right - bw - 10.0 - sx).max(60.0));
         let h = (lines.len() as f32 * lh + 14.0).max(ui.style().row_height + 10.0);
+        ui.add_space(4.0);
         let r = ui.allocate(vec2(w, h));
         let line_y = r.top() + 7.0;
         if icon_button(ui, Rect::from_min_size(pos(left + PAD - 4.0, line_y + lh * 0.5 - 10.0), vec2(20.0, 20.0)), "queue_fold", if self.folded { Icon::Right } else { Icon::Down }, c.text_dim, "") {
             self.folded = !self.folded;
         }
-        strong(ui.painter(), pos(left + PAD + 20.0, line_y), tr("queue_title"), c.text);
+        let up = (ui.painter().line_height(size, Family::Strong) - lh) * 0.5;
+        ui.painter().text(pos(left + PAD + 20.0, line_y - up), tr("queue_title"), size, Family::Strong, c.text);
         for (i, l) in lines.iter().enumerate() {
             gfx::text_top(ui.painter(), pos(sx, line_y + i as f32 * lh), l, c.text_dim);
         }
         let bh = ui.style().row_height;
-        ui.scope_at(Rect::from_min_size(pos(right - PAD - bw, r.top() + 5.0), vec2(bw, bh)), "queue_buttons", |ui| {
-            ui.right_to_left(|ui| {
+        ui.scope_at(Rect::from_min_size(pos(right - bw, r.top() + 5.0), vec2(bw, bh)), "queue_buttons", |ui| {
+            sc_api::look::on_page(ui, |ui| ui.right_to_left(|ui| {
                 if button(ui, tr("queue_pause_all"), true) {
                     todo.push(Todo::PauseAll);
                 }
                 if button(ui, tr("queue_start_all"), true) {
                     todo.push(Todo::StartAll);
                 }
-            });
+            }));
         });
         if self.folded {
             return None;
@@ -669,6 +669,7 @@ impl Jobs {
                 }
             }
             let (status, hot) = self.status(&self.tasks[i]);
+            let (under, y0) = (ui.painter().mark(), ui.cursor().y);
             row(ui, cols, &mut self.tasks[i], &status, hot, todo);
             if self.tasks[i].expanded {
                 let indent = if cols.stacked { PAD } else { cols.from.0 - left };
@@ -677,6 +678,11 @@ impl Jobs {
                     ui.vertical(|ui| sub(ui, &mut self.tasks[i]));
                 });
             }
+            let spacing = ui.style().spacing.y;
+            ui.add_space(-spacing);
+            let r = Rect::from_min_max(pos(left, y0), pos(left + ui.available_width(), ui.cursor().y));
+            behind(ui, under, r);
+            ui.add_space(theme::l().gap);
         }
         ui.cursor().y - top
     }
@@ -711,15 +717,17 @@ fn banner(ui: &mut Ui, mark: Option<Color>, lead: &str, text: &str, action: Opti
     let (left, right) = (ui.max_rect().left(), ui.max_rect().left() + w);
     let bw = action.map_or(0.0, |b| button_w(ui, b) + 10.0);
     let x0 = left + PAD + if mark.is_some() { 24.0 } else { 0.0 };
-    let top = ui.cursor().y;
+    let (under, top) = (ui.painter().mark(), ui.cursor().y);
     ui.add_space(6.0);
-    let r = hang(ui, (x0, right - PAD - bw), (lead, Family::Strong, mark.unwrap_or(c.accent)), text, c.text);
-    ui.add_space(6.0);
+    let r = hang(ui, (x0, right - PAD - bw), (lead, Family::Strong, mark.unwrap_or(c.accent_text())), text, c.text);
+    let spacing = ui.style().spacing.y;
+    ui.add_space(6.0 - spacing);
     let bottom = ui.cursor().y;
+    behind(ui, under, Rect::from_min_max(pos(left, top), pos(right, bottom)));
+    ui.add_space(theme::l().gap);
     if let Some(m) = mark {
         draw_icon(ui.painter(), pos(left + PAD + 8.0, r.top() + lh * 0.5), Icon::Warn, m);
     }
-    hairline(ui, left, right, bottom);
     let bh = ui.style().row_height;
     let Some(b) = action else { return false };
     let at = Rect::from_min_size(pos(right - PAD - bw + 10.0, ((top + bottom - bh) * 0.5).round()), vec2(bw - 10.0, bh));
@@ -907,9 +915,6 @@ fn plot(ui: &mut Ui, t: &Task, h: f32, pad: f32, look: Look) {
     let r = ui.allocate(vec2(ui.available_width(), h));
     let line = ui.style().border;
     let p = ui.painter().with_clip(r);
-    for y in [r.top(), r.bottom() - 1.0] {
-        p.hline(r.left(), r.right(), y, 1.0, line);
-    }
     for i in 1..4 {
         p.vline((r.left() + r.width() * i as f32 / 4.0).round(), r.top(), r.bottom(), 1.0, line);
     }
@@ -988,7 +993,6 @@ fn row(ui: &mut Ui, cols: &Cols, t: &mut Task, status: &str, hot: bool, todo: &m
     let dim = !matches!(st, State::Running | State::Ask);
     let ink = if dim { c.text_dim } else { c.text };
     let w = ui.available_width();
-    let (left, right) = (ui.max_rect().left(), ui.max_rect().left() + w);
     let clash = t.conflicts();
     // From: fold arrow, path, and the warning sign while files wait for a decision.
     let from_x = cols.from.0 + 20.0;
@@ -1003,7 +1007,6 @@ fn row(ui: &mut Ui, cols: &Cols, t: &mut Task, status: &str, hot: bool, todo: &m
     let h1 = fl.len().max(tl.len()) as f32 * lh + inset * 2.0;
     let h2 = sl.len() as f32 * lh + inset * 2.0;
     let r = ui.allocate(vec2(w, if cols.stacked { h1 + h2 } else { h1.max(h2) }));
-    hairline(ui, left, right, r.top());
     // Top of the texts, and of the controls, on the first and on the second line.
     let y1 = r.top() + inset;
     let y2 = if cols.stacked { r.top() + h1 + inset } else { y1 };
@@ -1082,6 +1085,7 @@ fn sub(ui: &mut Ui, t: &mut Task) {
                 rt.rules = r.clone();
             }
         }
+        ui.add_space(sc_api::look::GAP);
     }
     let lh = gfx::line_height(ui.painter());
     let ctl = ui.style().row_height;
@@ -1147,7 +1151,6 @@ fn conflicts_ui(ui: &mut Ui, t: &mut Task) {
     let label = |a: Option<Act>| a.and_then(|a| ACTS.iter().find(|x| x.0 == a)).map_or(tr("conf_choose"), |x| tr(x.1));
     let choose = |ui: &mut Ui, salt: &str, cur: Option<Act>, width: f32| -> Option<Act> {
         let mut out = None;
-        let at = Rect::from_min_size(ui.cursor(), vec2(width, ui.style().row_height));
         ui.combo_box(salt, label(cur), width, |ui| {
             for (act, key) in ACTS {
                 if ui.selectable(cur == Some(act), tr(key)).clicked {
@@ -1155,7 +1158,6 @@ fn conflicts_ui(ui: &mut Ui, t: &mut Task) {
                 }
             }
         });
-        frame(ui, at);
         out
     };
     let box_top = ui.cursor().y;
@@ -1214,9 +1216,8 @@ fn conflicts_ui(ui: &mut Ui, t: &mut Task) {
         ui.label_dim(trf("and_more", &[&(ids.len() - listed.len()).to_string()]));
     }
     ui.add_space(4.0);
-    let around = Rect::from_min_max(pos(left - 8.0, box_top), pos(right + 8.0, ui.cursor().y));
-    frame(ui, around);
-    ui.add_space(8.0);
+    // Space alone does not count into the row's height.
+    ui.advance_used(Rect::from_min_max(pos(left, box_top), pos(right, ui.cursor().y)));
     for (id, act) in set {
         // The note of a listed file says what the answer does to it; the others are only counted.
         let note = listed.iter().find(|k| k.id == id).map(|k| outcome(k, Some(act))).unwrap_or_default();
@@ -1237,6 +1238,9 @@ mod tests {
     struct Host(Jobs);
 
     impl guirust::App for Host {
+        fn clear_color(&self) -> Color {
+            theme::p().bg
+        }
         fn update(&mut self, f: &mut Frame) {
             self.0.poll(&f.repaint_handle());
             self.0.viewport(f);
@@ -1468,6 +1472,82 @@ mod tests {
         assert!(inside(&mut h));
         h.app.0.tasks.last().unwrap().progress.engine.conflicts.lock().unwrap().clear();
         end(h, &stop);
+    }
+
+    /// The window with made-up jobs at work, for the README: `SC_GALLERY=<folder>
+    /// cargo test jobs::view::tests::pictures -- --ignored`.
+    #[test]
+    #[ignore]
+    fn pictures() {
+        let Some(out) = std::env::var_os("SC_GALLERY").map(PathBuf::from) else { return };
+        std::fs::create_dir_all(&out).unwrap();
+        crate::i18n::load("en");
+        const GB: u64 = 1 << 30;
+        const MB: f64 = (1 << 20) as f64;
+        let nvme = ("view-pic-d", Kind::Nvme);
+        // (from, to, target, file, its part done, items done, items, GB, part done, MB/s)
+        type Job = (&'static str, &'static str, (&'static str, Kind), &'static str, f64, u64, u64, u64, f64, f64);
+        let queue: [Job; 6] = [
+            (r"D:\Projects\Brand", r"E:\Backup\Brand", ("view-pic-e", Kind::Hdd), "showreel 4K.mp4", 0.62, 3, 48, 22, 0.28, 154.0),
+            (r"D:\Video\Wedding", r"F:\Work\Wedding", ("view-pic-f", Kind::Ssd), "camera A.mov", 0.22, 1, 31, 51, 0.09, 212.0),
+            (r"D:\Downloads\ISO", r"F:\ISO", ("view-pic-f", Kind::Ssd), "ubuntu-26.04.iso", 0.80, 1, 5, 38, 0.12, 238.0),
+            (r"D:\Photos\2026", r"K:\Photos\2026", ("view-pic-k", Kind::Hdd), "IMG_2041.CR3", 0.40, 612, 1530, 16, 0.40, 71.0),
+            (r"D:\Documents", r"E:\Backup\Documents", ("view-pic-e", Kind::Hdd), "", 0.0, 0, 210, 4, 0.0, 0.0),
+            (r"D:\Games", r"K:\Games", ("view-pic-k", Kind::Hdd), "", 0.0, 0, 96, 29, 0.0, 0.0),
+        ];
+        for style in ["dark", "light"] {
+            theme::load(style);
+            for (jobs, name) in [(&queue[..], "queue"), (&queue[..1], "copying")] {
+                let stop = Arc::new(AtomicBool::new(false));
+                let devs: Vec<[(&str, Kind); 1]> = jobs.iter().map(|j| [j.2]).collect();
+                let devs: Vec<&[(&str, Kind)]> = devs.iter().map(|d| d.as_slice()).collect();
+                crate::volume::learn_peak(nvme.0, 3400.0 * MB);
+                for (key, peak) in [("view-pic-e", 180.0), ("view-pic-f", 520.0), ("view-pic-k", 160.0)] {
+                    crate::volume::learn_peak(key, peak * MB);
+                }
+                let mut h = host(&devs, &stop);
+                for (t, j) in h.app.0.tasks.iter_mut().zip(jobs) {
+                    let (e, total) = (&t.progress.engine, j.7 * GB);
+                    (t.from, t.to) = (j.0.into(), j.1.into());
+                    t.names = vec![j.0.into()];
+                    *t.sizes.lock().unwrap() = vec![total];
+                    let mut devices = t.path.as_ref().unwrap().devices.clone();
+                    devices.push(Dev { key: nvme.0.into(), kind: nvme.1, root: r"D:\".into(), read: true, write: false });
+                    t.path = Some(Arc::new(Route { devices, instant: false, twins: false }));
+                    t.progress.total.store(total, Ordering::Relaxed);
+                    let done = (total as f64 * j.8) as u64;
+                    t.progress.done.store(done, Ordering::Relaxed);
+                    *t.progress.current.lock().unwrap() = format!(r"{}\{}", j.0, j.3);
+                    e.file_total.store(1000, Ordering::Relaxed);
+                    e.file_done.store((j.4 * 1000.0) as u64, Ordering::Relaxed);
+                    e.files_total.store(j.6, Ordering::Relaxed);
+                    e.files_done.store(j.5, Ordering::Relaxed);
+                    if j.9 > 0.0 {
+                        let seed = j.7 as f64;
+                        t.speed = (0..50).map(|i| {
+                            let x = i as f64;
+                            let dip = if (x * 0.37 + seed).sin() > 0.93 { 0.45 } else { 1.0 };
+                            (j.9 * MB * dip * (1.0 + 0.07 * (x * 0.9 + seed).sin() + 0.04 * (x * 2.3).cos()) * (x / 3.0).min(1.0)) as f32
+                        }).collect();
+                        t.moved = std::iter::repeat_n(j.9 * MB, MOVED).collect();
+                    }
+                    t.last = (Instant::now(), done);
+                }
+                if jobs.len() > 1 {
+                    let e = &h.app.0.tasks[0].progress.engine;
+                    for i in 0..3 {
+                        let k = crate::copy::Conflict { id: i, src: format!(r"D:\Projects\Brand\logo {i}.svg").into(), dst: format!(r"E:\Backup\Brand\logo {i}.svg").into(), new: (4096, None), old: (3900, None) };
+                        e.conflicts.lock().unwrap().push(k);
+                    }
+                }
+                h.step();
+                h.step();
+                h.save_viewport_png(VIEWPORT, if jobs.len() > 1 { WIDE } else { NARROW }, &out.join(format!("{name}-{style}.png")));
+                h.app.0.tasks[0].progress.engine.conflicts.lock().unwrap().clear();
+                end(h, &stop);
+            }
+        }
+        theme::load("dark");
     }
 
     #[test]

@@ -1,4 +1,4 @@
-//! `{{name}}` substitution. Lookup order, narrowest first (like Postman):
+//! `{{name}}` substitution. Lookup order, narrowest first:
 //! iteration data, environment, collection, global. `{{$name}}` are dynamic values.
 
 use crate::model::{enabled, Kv};

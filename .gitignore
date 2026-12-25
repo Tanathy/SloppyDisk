@@ -5,6 +5,7 @@
 !/extensions/
 !/data/
 !/releases/
+!/screenshots/
 /releases/*/*
 !/releases/*/manifest.json
 !/releases/*/*.zip

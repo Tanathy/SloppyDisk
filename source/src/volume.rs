@@ -137,6 +137,8 @@ pub struct Volume {
     pub kind: Kind,
     /// "NTFS", "FAT32", "exFAT", "ext4", ...
     pub fs: String,
+    /// Model of the disk, or the share's path; empty for a volume over several disks.
+    pub name: String,
 }
 
 impl Volume {
@@ -492,7 +494,7 @@ mod imp {
         if let Some(unc) = s.strip_prefix(r"\\?\UNC\") {
             let share: Vec<&str> = unc.split('\\').take(2).collect();
             let root = format!(r"\\{}", share.join("\\"));
-            return Some(Volume { id: root.to_lowercase(), root: PathBuf::from(&root), disks: Vec::new(), kind: Kind::Network, fs: String::new() });
+            return Some(Volume { id: root.to_lowercase(), root: PathBuf::from(&root), disks: Vec::new(), kind: Kind::Network, fs: String::new(), name: root });
         }
         let w = wide(&s);
         let mut root = [0u16; 1024];
@@ -529,7 +531,9 @@ mod imp {
         let (bus, dev, removable, seek, product) = info.unwrap_or((0, 0, false, None, String::new()));
         let kind = super::classify(drive, bus, dev, removable, seek, &product, letter, &fs);
         let shown = root_s.strip_prefix(r"\\?\").unwrap_or(&root_s).to_string();
-        Some(Volume { root: PathBuf::from(shown), id, disks, kind, fs })
+        // An NVMe drive names its bus as the vendor.
+        let name = if disks.len() > 1 { String::new() } else { product.trim().trim_start_matches("NVMe ").trim_start().to_string() };
+        Some(Volume { root: PathBuf::from(shown), id, disks, kind, fs, name })
     }
 }
 

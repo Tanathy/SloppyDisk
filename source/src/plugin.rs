@@ -183,6 +183,11 @@ pub fn picture(ext: &str) -> bool {
     viewer_of(ext).is_some_and(|p| !p.plays())
 }
 
+/// Shown by the extension that shows PNG: a program for images can open it, a 3D model not.
+pub fn image(ext: &str) -> bool {
+    viewer_of(ext).map(|p| p.id()) == viewer_of("png").map(|p| p.id())
+}
+
 fn viewer_of(ext: &str) -> Option<&'static dyn Plugin> {
     let ext = ext.to_lowercase();
     enabled().find(|p| p.view_formats().contains(&ext.as_str()))

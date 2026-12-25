@@ -587,27 +587,37 @@ mod tests {
         f.0.iter().find(|(n, _)| n == k).map_or("", |(_, v)| v.as_str())
     }
 
-    /// Windows' own program, the same with a byte changed, and this test (not signed).
+    /// Windows' own program, a signed library with a byte changed, and this test (not signed).
+    /// Virus scanners take a changed system program, or one with a download address, for malware.
     #[test]
     fn signature_header_and_rights_of_programs() {
         test_host();
         let own = std::env::current_exe().unwrap();
         let system = PathBuf::from(std::env::var_os("SystemRoot").unwrap()).join("explorer.exe");
-        let changed = std::env::temp_dir().join(format!("sc_md_{}.exe", std::process::id()));
-        let mut b = std::fs::read(&system).unwrap();
+        let changed = std::env::temp_dir().join(format!("sc_md_{}.dll", std::process::id()));
+        let mut b = std::fs::read(system.with_file_name("System32").join("vcruntime140.dll")).unwrap();
         b[0x1000] ^= 1;
         std::fs::write(&changed, b).unwrap();
-        std::fs::write(format!("{}:Zone.Identifier", changed.display()), "[ZoneTransfer]\r\nZoneId=3\r\nHostUrl=https://example.com/a.exe\r\n").unwrap();
         let read = |file: &Path, want: &[&str]| Fields(Metadata.metadata(file, &want.iter().map(|w| w.to_string()).collect::<Vec<_>>()));
         let f = read(&system, &["md_sig", "md_signer", "md_arch", "md_rights"]);
         assert_eq!((get(&f, "md_sig"), get(&f, "md_signer")), ("md_sig_ok", "Microsoft Windows"));
         assert!(!get(&f, "md_arch").is_empty() && !get(&f, "md_rights").is_empty());
         assert_eq!(f.0.len(), 4, "only what was asked for");
-        let f = read(&changed, &["md_sig", "md_source"]);
-        assert!(!["", "md_sig_ok"].contains(&get(&f, "md_sig")));
-        assert!(get(&f, "md_source").contains("example.com"), "{:?}", f.0);
-        assert_eq!(get(&read(&own, &["md_sig"]), "md_sig"), "md_sig_none");
+        let f = read(&changed, &["md_sig"]);
         std::fs::remove_file(&changed).unwrap();
+        assert!(!["", "md_sig_ok", "md_sig_none"].contains(&get(&f, "md_sig")), "{:?}", f.0);
+        assert_eq!(get(&read(&own, &["md_sig"]), "md_sig"), "md_sig_none");
+    }
+
+    #[test]
+    fn where_a_download_came_from() {
+        test_host();
+        let file = std::env::temp_dir().join(format!("sc_md_{}.txt", std::process::id()));
+        std::fs::write(&file, "text").unwrap();
+        std::fs::write(format!("{}:Zone.Identifier", file.display()), "[ZoneTransfer]\r\nZoneId=3\r\nHostUrl=https://example.com/a.txt\r\n").unwrap();
+        let f = Fields(Metadata.metadata(&file, &["md_source".to_string()]));
+        std::fs::remove_file(&file).unwrap();
+        assert!(get(&f, "md_source").contains("example.com"), "{:?}", f.0);
     }
 
     /// Every field has a name and a group; what Windows calls the same is there once.

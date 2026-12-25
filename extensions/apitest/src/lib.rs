@@ -1,4 +1,4 @@
-//! Extension: API testing in the style of Postman (for testing only). Requests with
+//! Extension: API testing. Requests with
 //! any method, params, headers, bodies (form-data, urlencoded, raw, binary,
 //! GraphQL), auth schemes, variables and environments, collections with folders,
 //! history, cookies, click-built checks and variable extraction, a collection
@@ -16,9 +16,10 @@ mod store;
 mod util;
 mod vars;
 
-use guirust::ui::{Note, RichText, ScrollArea, TextArea, TextEdit, Ui};
+use guirust::ui::{Cell, Column, Note, RichText, ScrollArea, Table, TextArea, TextEdit, Ui};
 use model::*;
-use sc_api::{tr, trf, Command, Ctx, Outcome, Pane, Plugin};
+use sc_api::{look, tr, trf, Command, Ctx, Outcome, Pane, Plugin};
+use sc_net::page;
 use std::collections::HashSet;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Instant;
@@ -118,10 +119,18 @@ impl Global {
 
 // ---- small widgets ----
 
-const LW: f32 = 120.0;
+const NUM_W: f32 = 90.0;
+/// What the response keeps on a low pane.
+const RESPONSE_MIN: f32 = 180.0;
+/// Lists and tables that fill the page.
+const LIST_MIN: f32 = 160.0;
+/// Longest request name on a tab, in characters; the field has it in full.
+const TAB_NAME: usize = 28;
+/// Around a scrolling list on its card.
+const PAD: f32 = 6.0;
 
 fn row(ui: &mut Ui, label: &str, f: impl FnOnce(&mut Ui)) {
-    ui.form_row(label, LW, f);
+    look::row(ui, label, f);
 }
 
 fn field(ui: &mut Ui, label: &str, text: &mut String, hint: &str) {
@@ -131,9 +140,39 @@ fn field(ui: &mut Ui, label: &str, text: &mut String, hint: &str) {
     });
 }
 
-/// Tabs; they wrap onto more rows when the column is narrow (GUIRUST).
-fn tab_bar(ui: &mut Ui, salt: &str, sel: &mut usize, titles: &[&str]) {
-    ui.tabs(salt, sel, titles);
+fn num_field(ui: &mut Ui, label: &str, text: &mut String) {
+    row(ui, label, |ui| {
+        TextEdit::new(text).width(NUM_W).show(ui);
+    });
+}
+
+fn note(ui: &mut Ui, n: &Option<(bool, String)>) {
+    if let Some((err, m)) = n {
+        ui.info_note(if *err { Note::Error } else { Note::Info }, m);
+    }
+}
+
+/// Width of a button with this text, and the gap beside it.
+fn button_w(ui: &Ui, text: &str) -> f32 {
+    ui.text_size(&text.into()).0 + ui.style().padding.x * 2.0 + ui.style().spacing.x
+}
+
+/// What is left of a line for a field once `used` is taken; a whole line when that is too little.
+fn field_w(ui: &Ui, used: f32) -> f32 {
+    let w = ui.available_width();
+    if w - used >= NUM_W { w - used } else { w }
+}
+
+/// A scrolling list on a card over the rest of the page.
+fn list(ui: &mut Ui, salt: &str, f: impl FnOnce(&mut Ui)) {
+    look::card_fill(ui, 0.0, PAD, |ui| {
+        ScrollArea::vertical().id(salt).show(ui, |ui| look::full(ui, f));
+    });
+}
+
+/// Title of a tab with the number of its rows.
+fn counted(title: &str, n: usize) -> String {
+    if n == 0 { title.into() } else { format!("{title} {n}") }
 }
 
 /// A dropdown over `items`; returns the picked index.
@@ -149,25 +188,46 @@ fn pick(ui: &mut Ui, salt: &str, cur: usize, items: &[&str], w: f32) -> Option<u
     out
 }
 
-/// Key–value rows: enabled, key, value, (file), remove; an empty row adds a new one.
+/// Key–value rows: enabled, key, value, (file or secret), remove; "Add" appends one.
 fn kv_table(ui: &mut Ui, salt: &str, list: &mut Vec<Kv>, files: bool, secrets: bool) {
+    look::full(ui, |ui| kv_rows(ui, salt, list, files, secrets));
+}
+
+fn kv_rows(ui: &mut Ui, salt: &str, list: &mut Vec<Kv>, files: bool, secrets: bool) {
     let mut remove = None;
-    let w = ui.available_width();
-    let extra = if files || secrets { 60.0 } else { 0.0 };
-    let kw = ((w - 70.0 - extra) * 0.4).max(60.0);
-    let vw = (w - 70.0 - extra - kw).max(60.0);
+    let gap = ui.style().spacing.x;
+    let check = |ui: &Ui, t: &str| ui.style().font_size + ui.style().label_gap + ui.text_size(&t.into()).0 + gap;
+    let on = ui.style().row_height;
+    let extra = if files { check(ui, tr("at_file")) } else if secrets { check(ui, tr("at_secret")) } else { 0.0 };
+    let w = ui.available_width() - on - button_w(ui, "×") - gap;
+    // On a narrow pane the switch goes to a second line.
+    let w = if w - extra >= NUM_W * 2.0 { w - extra } else { w };
+    let kw = (w * 0.4).round();
+    let vw = (w - kw - gap).max(40.0);
+    if !list.is_empty() {
+        let size = guirust::geom::vec2(ui.available_width(), ui.style().font_size * 1.4);
+        let r = ui.allocate(size);
+        let (p, fs, dim) = (ui.painter().clone(), ui.style().font_size, ui.style().text_dim);
+        let x = r.left() + on + gap;
+        for (x, t) in [(x, tr("at_name_label")), (x + kw + gap, tr("at_value"))] {
+            p.text(guirust::geom::pos(x, r.top()), t, fs, guirust::text::Family::Proportional, dim);
+        }
+    }
     for (i, k) in list.iter_mut().enumerate() {
         ui.horizontal(|ui| {
+            let at = ui.cursor().x;
             ui.checkbox(&mut k.on, "");
-            TextEdit::new(&mut k.key).id(ui.make_id((salt, "k", i))).hint(tr("at_key")).width(kw).show(ui);
-            TextEdit::new(&mut k.value).id(ui.make_id((salt, "v", i))).hint(if k.file { tr("at_file_path") } else { tr("at_value") }).password(k.secret).width(vw).show(ui);
+            let used = ui.cursor().x - at;
+            ui.add_space(on + gap - used);
+            TextEdit::new(&mut k.key).id(ui.make_id((salt, "k", i))).width(kw).show(ui);
+            TextEdit::new(&mut k.value).id(ui.make_id((salt, "v", i))).hint(if k.file { tr("at_file_path") } else { "" }).password(k.secret).width(vw).show(ui);
             if files {
                 ui.checkbox(&mut k.file, tr("at_file"));
             }
             if secrets {
                 ui.checkbox(&mut k.secret, tr("at_secret"));
             }
-            if ui.small_button("×").clicked {
+            if ui.button("×").clicked {
                 remove = Some(i);
             }
         });
@@ -175,7 +235,7 @@ fn kv_table(ui: &mut Ui, salt: &str, list: &mut Vec<Kv>, files: bool, secrets: b
     if let Some(i) = remove {
         list.remove(i);
     }
-    if ui.small_button(tr("at_add_row")).clicked {
+    if ui.button(tr("at_add_row")).clicked {
         list.push(Kv::new("", ""));
     }
 }
@@ -183,7 +243,7 @@ fn kv_table(ui: &mut Ui, salt: &str, list: &mut Vec<Kv>, files: bool, secrets: b
 fn status_color(code: u16) -> guirust::geom::Color {
     let p = sc_api::palette();
     match code {
-        200..=299 => p.accent,
+        200..=299 => p.accent_text(),
         300..=399 => p.text,
         _ => p.error,
     }
@@ -239,7 +299,6 @@ pub struct Bench {
     expanded: HashSet<(usize, Path)>,
     sel: Option<(usize, Path)>,
     confirm: Option<(usize, Path)>,
-    env_sel: Option<usize>,
     import_path: String,
     export_dir: String,
     msg: Option<(bool, String)>,
@@ -256,7 +315,6 @@ impl Default for Bench {
             expanded: HashSet::new(),
             sel: None,
             confirm: None,
-            env_sel: None,
             import_path: String::new(),
             export_dir: home,
             msg: None,
@@ -424,144 +482,114 @@ impl Bench {
 
     // ---- Request tab ----
 
-    fn request_ui(&mut self, ui: &mut Ui, ws: &mut Workspace) {
-        // Open request tabs.
-        let mut close = None;
-        ui.horizontal(|ui| {
-            for (i, o) in self.open.iter().enumerate() {
-                let busy = if o.live.is_some() { " …" } else { "" };
-                let name = format!("{} {}{busy}", o.req.method, if o.req.name.is_empty() { "?" } else { &o.req.name });
-                if ui.toggle_button(i == self.cur, name).clicked {
-                    self.cur = i;
-                }
-                if self.open.len() > 1 && ui.small_button("×").clicked {
-                    close = Some(i);
-                }
+    fn request_ui(&mut self, ui: &mut Ui, ws: &mut Workspace, bottom: f32) {
+        let mut titles: Vec<String> = self.open.iter().map(tab_title).collect();
+        titles.push("+".into());
+        let refs: Vec<&str> = titles.iter().map(String::as_str).collect();
+        look::sub_tabs(ui, "at-open", &mut self.cur, &refs);
+        if self.cur == self.open.len() {
+            self.open.push(Open::new(Request::default(), None));
+        }
+        let i = self.cur;
+        let (mut send, mut close) = (false, false);
+        look::card(ui, |ui| {
+            send = self.url_line(ui, i);
+            close = self.save_line(ui, ws, i);
+            let o = &self.open[i];
+            let missing = vars_for(ws, &o.origin).missing(&format!("{} {}", o.req.url, o.req.headers.iter().map(|h| h.value.as_str()).collect::<Vec<_>>().join(" ")));
+            if !missing.is_empty() {
+                ui.info_note(Note::Warn, &trf("at_missing_vars", &[&missing.join(", ")]));
             }
-            if ui.small_button("+").clicked {
-                self.open.push(Open::new(Request::default(), None));
-                self.cur = self.open.len() - 1;
-            }
+            note(ui, &o.note);
         });
-        if let Some(i) = close {
+        if send {
+            self.send(i, ws, ui);
+        }
+        let o = &mut self.open[i];
+        let named = |l: &[Kv]| l.iter().filter(|k| k.on && !k.key.is_empty()).count();
+        let titles = [
+            counted(tr("at_params"), named(&o.req.params)),
+            counted(tr("at_headers"), named(&o.req.headers)),
+            tr("at_body").into(),
+            tr("at_auth").into(),
+            counted(tr("at_checks"), o.req.checks.iter().filter(|c| c.on).count()),
+            counted(tr("at_extract"), o.req.extracts.iter().filter(|e| e.on).count()),
+            tr("at_settings").into(),
+            tr("at_code").into(),
+            tr("at_docs").into(),
+        ];
+        look::sub_tabs(ui, "at-rtab", &mut o.rtab, &titles.each_ref().map(|t| t.as_str()));
+        look::card(ui, |ui| request_part(ui, o, ws, i));
+        response_ui(ui, o, bottom);
+        if close {
             if let Some(l) = &self.open[i].live {
                 l.cancel.store(true, std::sync::atomic::Ordering::Relaxed);
             }
             self.open.remove(i);
-            self.cur = self.cur.min(self.open.len() - 1);
+            self.cur = i.min(self.open.len() - 1);
         }
-        let i = self.cur;
-        let busy = self.open[i].live.is_some();
-        let mut send = false;
-        {
-            let o = &mut self.open[i];
-            ui.horizontal(|ui| {
-                let m = METHODS.iter().position(|x| *x == o.req.method).unwrap_or(0);
-                if let Some(n) = pick(ui, "at-method", m, &METHODS, 92.0) {
-                    o.req.method = METHODS[n].into();
-                }
-                let w = (ui.available_width() - 150.0).max(120.0);
-                TextEdit::new(&mut o.req.url).id(ui.make_id(("at-url", i))).hint("https://api.example.com/v1/users?page=1").width(w).show(ui);
-                if busy {
-                    if ui.button(tr("at_cancel")).clicked {
-                        if let Some(l) = &o.live {
-                            l.cancel.store(true, std::sync::atomic::Ordering::Relaxed);
-                        }
-                    }
-                } else if ui.button(tr("at_send")).clicked {
-                    send = true;
-                }
-            });
-            if ui.input().key_pressed(&guirust::keyboard::Key::Named(guirust::keyboard::NamedKey::Enter)) && ui.input().mods.ctrl && !busy {
-                send = true;
-            }
-            let v = vars_for(ws, &o.origin);
-            let missing = v.missing(&format!("{} {}", o.req.url, o.req.headers.iter().map(|h| h.value.as_str()).collect::<Vec<_>>().join(" ")));
-            if !missing.is_empty() {
-                ui.info_note(Note::Warn, &trf("at_missing_vars", &[&missing.join(", ")]));
-            }
-        }
-        if send {
-            self.send(i, ws, ui);
-        }
-        self.save_row(ui, ws, i);
-        let o = &mut self.open[i];
-        let titles = [tr("at_params"), tr("at_headers"), tr("at_body"), tr("at_auth"), tr("at_checks"), tr("at_extract"), tr("at_settings"), tr("at_code"), tr("at_docs")];
-        tab_bar(ui, "at-rtab", &mut o.rtab, &titles);
-        let rp0 = ui.repaint_handle();
-        match o.rtab {
-            0 => {
-                ui.label_dim(tr("at_params_note"));
-                kv_table(ui, "at-params", &mut o.req.params, false, false);
-            }
-            1 => kv_table(ui, "at-headers", &mut o.req.headers, false, false),
-            2 => body_ui(ui, &mut o.req.body),
-            3 => auth_ui(ui, &mut o.req.auth, o.token.is_some(), &mut |a| {
-                let slot: TokenSlot = Arc::default();
-                let (s2, a, v, st, rp) = (slot.clone(), a.clone(), vars_for(ws, &o.origin), o.req.settings.clone(), rp0.clone());
-                std::thread::spawn(move || {
-                    let res = http::oauth2_token(&a, &v, &st, &std::sync::atomic::AtomicBool::new(false));
-                    *s2.lock().unwrap_or_else(|e| e.into_inner()) = Some(res);
-                    rp.request();
-                });
-                o.token = Some(slot);
-            }),
-            4 => checks_ui(ui, &mut o.req.checks),
-            5 => extract_ui(ui, &mut o.req.extracts),
-            6 => settings_ui(ui, &mut o.req.settings),
-            7 => {
-                ui.horizontal(|ui| {
-                    if let Some(n) = pick(ui, "at-lang", o.lang, &codegen::LANGS, 200.0) {
-                        o.lang = n;
-                    }
-                    if ui.button(tr("at_copy")).clicked {
-                        ui.memory().clipboard_set(&o.code);
-                    }
-                });
-                let v = vars_for(ws, &o.origin);
-                let a = auth_for(ws, &o.origin, &o.req.auth);
-                o.code = match http::prepare(&o.req, &a, &v, &ws.cookies) {
-                    Ok(p) => codegen::generate(o.lang, &p),
-                    Err(e) => e,
-                };
-                TextArea::new(&mut o.code).id(ui.make_id("at-code")).read_only(true).height(220.0).show(ui);
-            }
-            _ => {
-                field(ui, tr("at_name_label"), &mut o.req.name, "");
-                TextArea::new(&mut o.req.docs).id(ui.make_id(("at-docs", i))).proportional().height(160.0).show(ui);
-            }
-        }
-        if let Some((err, m)) = &o.note {
-            ui.info_note(if *err { Note::Error } else { Note::Info }, m);
-        }
-        ui.separator();
-        response_ui(ui, o);
     }
 
-    fn save_row(&mut self, ui: &mut Ui, ws: &mut Workspace, i: usize) {
+    /// Method, URL and "Send" (or "Cancel"); true: send.
+    fn url_line(&mut self, ui: &mut Ui, i: usize) -> bool {
         let o = &mut self.open[i];
-        ui.horizontal(|ui| {
-            TextEdit::new(&mut o.req.name).id(ui.make_id(("at-name", i))).hint(tr("at_name_label")).width(220.0).show(ui);
-            match &o.origin {
-                Some((c, p)) => {
-                    let where_ = ws.collections.get(*c).map(|c| c.name.clone()).unwrap_or_default();
+        let busy = o.live.is_some();
+        let mut send = false;
+        look::line(ui, |ui| {
+            let m = METHODS.iter().position(|x| *x == o.req.method).unwrap_or(0);
+            if let Some(n) = pick(ui, "at-method", m, &METHODS, NUM_W) {
+                o.req.method = METHODS[n].into();
+            }
+            let label = if busy { tr("at_cancel") } else { tr("at_send") };
+            let w = field_w(ui, button_w(ui, label));
+            TextEdit::new(&mut o.req.url).id(ui.make_id(("at-url", i))).hint("https://api.example.com/v1/users?page=1").width(w).show(ui);
+            if look::main_button(ui, label, true).clicked {
+                match &o.live {
+                    Some(l) => l.cancel.store(true, std::sync::atomic::Ordering::Relaxed),
+                    None => send = true,
+                }
+            }
+        });
+        let ctrl_enter = ui.input().key_pressed(&guirust::keyboard::Key::Named(guirust::keyboard::NamedKey::Enter)) && ui.input().mods.ctrl;
+        send || ctrl_enter && !busy
+    }
+
+    /// Name, and where the request is or can be saved; true: close it.
+    fn save_line(&mut self, ui: &mut Ui, ws: &mut Workspace, i: usize) -> bool {
+        const TO_W: f32 = 180.0;
+        let several = self.open.len() > 1;
+        let o = &mut self.open[i];
+        let mut close = false;
+        look::line(ui, |ui| {
+            let where_ = o.origin.as_ref().and_then(|(c, _)| ws.collections.get(*c)).map(|c| c.name.clone());
+            let gap = ui.style().spacing.x;
+            let mut used = match &where_ {
+                Some(n) => button_w(ui, tr("at_save")) + ui.text_size(&n.as_str().into()).0 + gap,
+                None => TO_W + gap,
+            };
+            if several {
+                used += button_w(ui, "×");
+            }
+            let w = field_w(ui, used);
+            TextEdit::new(&mut o.req.name).id(ui.make_id(("at-name", i))).hint(tr("at_name_label")).width(w).show(ui);
+            match (&o.origin, where_) {
+                (Some((c, p)), Some(name)) => {
+                    ui.label_dim(&name);
                     if ui.button(tr("at_save")).clicked {
                         if let Some(Node::Req(r)) = ws.collections.get_mut(*c).and_then(|c| c.node_mut(p)) {
                             *r = o.req.clone();
-                            o.note = Some((false, trf("at_saved_to", &[&where_])));
+                            o.note = Some((false, trf("at_saved_to", &[&name])));
                         } else {
                             o.origin = None;
                         }
                     }
-                    ui.label_dim(&where_);
                 }
-                None => {
+                _ => {
                     let names: Vec<String> = ws.collections.iter().map(|c| c.name.clone()).chain(std::iter::once(tr("at_new_collection").to_string())).collect();
-                    let refs: Vec<&str> = names.iter().map(String::as_str).collect();
                     let mut target = None;
-                    ui.combo_box("at-save-to", tr("at_save_to"), 200.0, |ui| {
-                        for (n, name) in refs.iter().enumerate() {
-                            if ui.selectable(false, *name).clicked {
+                    ui.combo_box("at-save-to", tr("at_save_to"), TO_W, |ui| {
+                        for (n, name) in names.iter().enumerate() {
+                            if ui.selectable(false, name).clicked {
                                 target = Some(n);
                             }
                         }
@@ -577,33 +605,34 @@ impl Bench {
                     }
                 }
             }
+            close = several && ui.button("×").clicked;
         });
+        close
     }
 
     // ---- Collections tab ----
 
     fn collections_ui(&mut self, ui: &mut Ui, ws: &mut Workspace) {
-        ui.horizontal(|ui| {
+        look::card(ui, |ui| {
+            row(ui, tr("at_import"), |ui| {
+                ui.horizontal(|ui| {
+                    let w = field_w(ui, button_w(ui, tr("at_import_btn")));
+                    TextEdit::new(&mut self.import_path).hint(tr("at_import_hint")).width(w).show(ui);
+                    if ui.button(tr("at_import_btn")).clicked {
+                        let mut g = Global { ws: Some(std::mem::take(ws)), ..Default::default() };
+                        self.do_import(&mut g);
+                        *ws = g.ws.take().unwrap_or_default();
+                    }
+                });
+            });
+            field(ui, tr("at_export_dir"), &mut self.export_dir, "");
+            note(ui, &self.msg);
+        });
+        page::heading(ui, tr("at_saved"), |ui, _| {
             if ui.button(tr("at_new_collection")).clicked {
                 ws.collections.push(Collection { name: trf("at_collection_n", &[&(ws.collections.len() + 1).to_string()]), ..Default::default() });
             }
         });
-        row(ui, tr("at_import"), |ui| {
-            ui.horizontal(|ui| {
-                let w = (ui.available_width() - 90.0).max(100.0);
-                TextEdit::new(&mut self.import_path).hint(tr("at_import_hint")).width(w).show(ui);
-                if ui.button(tr("at_import_btn")).clicked {
-                    let mut g = Global { ws: Some(std::mem::take(ws)), ..Default::default() };
-                    self.do_import(&mut g);
-                    *ws = g.ws.take().unwrap_or_default();
-                }
-            });
-        });
-        field(ui, tr("at_export_dir"), &mut self.export_dir, "");
-        if let Some((err, m)) = &self.msg {
-            ui.info_note(if *err { Note::Error } else { Note::Info }, m);
-        }
-        ui.separator();
         enum Act {
             Open(usize, Path),
             AddReq(usize, Path),
@@ -612,36 +641,42 @@ impl Bench {
             Export(usize),
         }
         let mut act = None;
-        for (ci, c) in ws.collections.iter().enumerate() {
-            let open = self.expanded.contains(&(ci, vec![]));
-            ui.horizontal(|ui| {
-                if ui.small_button(if open { "▾" } else { "▸" }).clicked {
+        if ws.collections.is_empty() {
+            look::card(ui, |ui| look::full(ui, |ui| ui.label_dim(tr("at_no_collections"))));
+        } else {
+            look::card(ui, |ui| look::full(ui, |ui| {
+                for (ci, c) in ws.collections.iter().enumerate() {
+                    let open = self.expanded.contains(&(ci, vec![]));
+                    ui.horizontal(|ui| {
+                        if ui.small_button(if open { "▾" } else { "▸" }).clicked {
+                            if open {
+                                self.expanded.remove(&(ci, vec![]));
+                            } else {
+                                self.expanded.insert((ci, vec![]));
+                            }
+                        }
+                        if ui.selectable(self.sel == Some((ci, vec![])), RichText::new(&c.name).strong()).clicked {
+                            self.sel = Some((ci, vec![]));
+                        }
+                        if ui.small_button(tr("at_add_request")).clicked {
+                            act = Some(Act::AddReq(ci, vec![]));
+                        }
+                        if ui.small_button(tr("at_add_folder")).clicked {
+                            act = Some(Act::AddFolder(ci, vec![]));
+                        }
+                        if ui.small_button(tr("at_run")).clicked {
+                            act = Some(Act::Run(ci));
+                        }
+                        if ui.small_button(tr("at_export")).clicked {
+                            act = Some(Act::Export(ci));
+                        }
+                    });
                     if open {
-                        self.expanded.remove(&(ci, vec![]));
-                    } else {
-                        self.expanded.insert((ci, vec![]));
+                        let mut path = Vec::new();
+                        self.tree(ui, ci, &c.items, &mut path, &mut |a| act = Some(a), &|ci, p| Act::Open(ci, p), &|ci, p| Act::AddReq(ci, p), &|ci, p| Act::AddFolder(ci, p));
                     }
                 }
-                if ui.selectable(self.sel == Some((ci, vec![])), RichText::new(&c.name).strong()).clicked {
-                    self.sel = Some((ci, vec![]));
-                }
-                if ui.small_button(tr("at_add_request")).clicked {
-                    act = Some(Act::AddReq(ci, vec![]));
-                }
-                if ui.small_button(tr("at_add_folder")).clicked {
-                    act = Some(Act::AddFolder(ci, vec![]));
-                }
-                if ui.small_button(tr("at_run")).clicked {
-                    act = Some(Act::Run(ci));
-                }
-                if ui.small_button(tr("at_export")).clicked {
-                    act = Some(Act::Export(ci));
-                }
-            });
-            if open {
-                let mut path = Vec::new();
-                self.tree(ui, ci, &c.items, &mut path, &mut |a| act = Some(a), &|ci, p| Act::Open(ci, p), &|ci, p| Act::AddReq(ci, p), &|ci, p| Act::AddFolder(ci, p));
-            }
+            }));
         }
         match act {
             Some(Act::Open(c, p)) => {
@@ -740,43 +775,42 @@ impl Bench {
             self.sel = None;
             return;
         }
-        ui.separator();
-        let mut delete = false;
         let sure = self.confirm.as_ref() == Some(&(c, p.clone()));
+        let title = match ws.collections[c].node(&p) {
+            _ if p.is_empty() => tr("at_collection"),
+            Some(Node::Folder(_)) => tr("at_folder"),
+            Some(Node::Req(_)) => tr("at_request"),
+            None => {
+                self.sel = None;
+                return;
+            }
+        };
+        let pressed = page::heading(ui, title, |ui, _| ui.button(if sure { tr("at_delete_sure") } else { tr("at_delete") }).clicked);
+        if pressed && !sure {
+            self.confirm = Some((c, p.clone()));
+        }
+        let delete = pressed && sure;
         if p.is_empty() {
             let coll = &mut ws.collections[c];
-            ui.label(RichText::new(tr("at_collection")).strong());
-            field(ui, tr("at_name_label"), &mut coll.name, "");
-            ui.label_dim(tr("at_coll_vars"));
-            kv_table(ui, "at-coll-vars", &mut coll.vars, false, true);
-            auth_ui(ui, &mut coll.auth, false, &mut |_| {});
-            TextArea::new(&mut coll.docs).id(ui.make_id(("at-cdocs", c))).hint(tr("at_docs")).proportional().height(80.0).show(ui);
+            look::card(ui, |ui| {
+                field(ui, tr("at_name_label"), &mut coll.name, "");
+                auth_ui(ui, &mut coll.auth, false, &mut |_| {});
+                row(ui, tr("at_docs"), |ui| {
+                    TextArea::new(&mut coll.docs).id(ui.make_id(("at-cdocs", c))).proportional().height(80.0).show(ui);
+                });
+            });
+            look::heading(ui, tr("at_coll_vars"), |_| {});
+            look::card(ui, |ui| kv_table(ui, "at-coll-vars", &mut coll.vars, false, true));
         } else {
-            match ws.collections[c].node_mut(&p) {
+            look::card(ui, |ui| match ws.collections[c].node_mut(&p) {
                 Some(Node::Folder(f)) => {
-                    ui.label(RichText::new(tr("at_folder")).strong());
                     field(ui, tr("at_name_label"), &mut f.name, "");
                     auth_ui(ui, &mut f.auth, false, &mut |_| {});
                 }
-                Some(Node::Req(r)) => {
-                    ui.label(RichText::new(tr("at_request")).strong());
-                    field(ui, tr("at_name_label"), &mut r.name, "");
-                }
-                None => {
-                    self.sel = None;
-                    return;
-                }
-            }
+                Some(Node::Req(r)) => field(ui, tr("at_name_label"), &mut r.name, ""),
+                None => {}
+            });
         }
-        ui.horizontal(|ui| {
-            if ui.button(if sure { tr("at_delete_sure") } else { tr("at_delete") }).clicked {
-                if sure {
-                    delete = true;
-                } else {
-                    self.confirm = Some((c, p.clone()));
-                }
-            }
-        });
         if delete {
             self.confirm = None;
             if p.is_empty() {
@@ -795,115 +829,114 @@ impl Bench {
     // ---- Environments tab ----
 
     fn envs_ui(&mut self, ui: &mut Ui, ws: &mut Workspace) {
-        ui.horizontal(|ui| {
-            if ui.selectable(ws.active_env.is_none(), tr("at_no_env")).clicked {
-                ws.active_env = None;
-            }
-            for (i, e) in ws.envs.iter().enumerate() {
-                if ui.selectable(ws.active_env == Some(i), &e.name).clicked {
-                    ws.active_env = Some(i);
-                    self.env_sel = Some(i);
-                }
-            }
-            if ui.small_button(tr("at_new_env")).clicked {
+        const COMBO_W: f32 = 180.0;
+        let (mut del, mut exp) = (false, false);
+        ws.active_env = ws.active_env.filter(|&i| i < ws.envs.len());
+        page::heading(ui, tr("at_scope_env"), |ui, _| {
+            if ui.button(tr("at_new_env")).clicked {
                 ws.envs.push(Env { name: trf("at_env_n", &[&(ws.envs.len() + 1).to_string()]), vars: Vec::new() });
-                self.env_sel = Some(ws.envs.len() - 1);
+                ws.active_env = Some(ws.envs.len() - 1);
+            }
+            if ws.active_env.is_some() {
+                del = ui.button(tr("at_delete")).clicked;
+                exp = ui.button(tr("at_export")).clicked;
+            }
+            // The one requests use; "none" first.
+            let names: Vec<&str> = std::iter::once(tr("at_no_env")).chain(ws.envs.iter().map(|e| e.name.as_str())).collect();
+            if let Some(n) = pick(ui, "at-env-pick", ws.active_env.map_or(0, |i| i + 1), &names, COMBO_W) {
+                ws.active_env = n.checked_sub(1);
             }
         });
-        if let Some(i) = self.env_sel.filter(|i| *i < ws.envs.len()) {
-            let mut del = false;
-            let mut exp = None;
-            {
-                let e = &mut ws.envs[i];
+        if let Some(i) = ws.active_env {
+            let e = &mut ws.envs[i];
+            look::card(ui, |ui| {
                 field(ui, tr("at_name_label"), &mut e.name, "");
                 kv_table(ui, "at-env", &mut e.vars, false, true);
-                ui.horizontal(|ui| {
-                    if ui.button(tr("at_export")).clicked {
-                        exp = Some((e.name.clone(), postman::export_env(e)));
-                    }
-                    if ui.button(tr("at_delete")).clicked {
-                        del = true;
-                    }
-                });
-            }
-            if let Some((n, t)) = exp {
+            });
+            if exp {
+                let (n, t) = (e.name.clone(), postman::export_env(e));
                 self.export(&n, "postman_environment", t);
             }
             if del {
                 ws.envs.remove(i);
-                ws.active_env = match ws.active_env {
-                    Some(a) if a == i => None,
-                    Some(a) if a > i => Some(a - 1),
-                    a => a,
-                };
-                self.env_sel = None;
+                ws.active_env = None;
             }
         }
-        ui.separator();
-        ui.label(RichText::new(tr("at_globals")).strong());
-        kv_table(ui, "at-globals", &mut ws.globals, false, true);
-        if let Some((err, m)) = &self.msg {
-            ui.info_note(if *err { Note::Error } else { Note::Info }, m);
-        }
+        note(ui, &self.msg);
+        look::heading(ui, tr("at_globals"), |_| {});
+        look::card(ui, |ui| kv_table(ui, "at-globals", &mut ws.globals, false, true));
     }
 
     // ---- History, cookies ----
 
-    fn history_ui(&mut self, ui: &mut Ui, ws: &mut Workspace) {
-        if ui.button(tr("at_clear_history")).clicked {
+    fn history_ui(&mut self, ui: &mut Ui, ws: &mut Workspace, bottom: f32) {
+        let clear = page::heading(ui, tr("at_history_list"), |ui, _| ui.button(tr("at_clear_history")).clicked);
+        if clear {
             ws.history.clear();
         }
-        let mut open = None;
-        for (i, h) in ws.history.iter().enumerate() {
-            ui.horizontal(|ui| {
-                ui.label_dim(&h.when);
-                ui.label(RichText::new(h.status.to_string()).color(status_color(h.status)).monospace());
-                ui.label_dim(format!("{} ms", h.ms));
-                if ui.selectable(false, format!("{} {}", h.req.method, h.req.url)).clicked {
-                    open = Some(i);
-                }
-            });
-        }
-        if let Some(i) = open {
-            self.open.push(Open::new(ws.history[i].req.clone(), None));
+        let cols = [
+            Column::new(tr("at_when"), 120.0).fixed_order(),
+            Column::new(tr("at_ck_status"), 60.0).fixed_order(),
+            Column::new("ms", 60.0).right().fixed_order(),
+            Column::new(tr("at_method"), 70.0).fixed_order(),
+            Column::new("URL", 240.0).min(160.0).fill(1.0).fixed_order(),
+        ];
+        let tip = |i: usize| ws.history.get(i).map(|h| h.req.url.clone());
+        let out = page::rest(ui, bottom, LIST_MIN, |ui| {
+            look::card_fill(ui, 0.0, 0.0, |ui| {
+                Table::new("at-history", &cols).inset(look::INSET).row_tooltip(&tip).show(ui, ws.history.len(), |_| false, |i| {
+                    let h = &ws.history[i];
+                    vec![h.when.as_str().into(), RichText::new(h.status.to_string()).color(status_color(h.status)).into(), h.ms.to_string().into(), h.req.method.as_str().into(), h.req.url.as_str().into()]
+                })
+            })
+        });
+        if let Some(h) = out.clicked.and_then(|i| ws.history.get(i)) {
+            self.open.push(Open::new(h.req.clone(), None));
             self.cur = self.open.len() - 1;
             self.tab = 0;
         }
     }
 
-    fn cookies_ui(&mut self, ui: &mut Ui, ws: &mut Workspace) {
-        if ui.button(tr("at_clear_cookies")).clicked {
+    fn cookies_ui(&mut self, ui: &mut Ui, ws: &mut Workspace, bottom: f32) {
+        let clear = page::heading(ui, tr("at_saved"), |ui, _| ui.button(tr("at_clear_cookies")).clicked);
+        if clear {
             ws.cookies.clear();
         }
         let now = vars::sc_api_time().0 as i64;
         ws.cookies.retain(|c| c.expires.is_none_or(|e| e > now));
-        let mut del = None;
-        for (i, c) in ws.cookies.iter().enumerate() {
-            ui.horizontal(|ui| {
-                if ui.small_button("×").clicked {
-                    del = Some(i);
-                }
-                ui.label(RichText::new(format!("{}{}", if c.sub { "." } else { "" }, c.domain)).strong());
-                ui.label_dim(&c.path);
-                ui.label(format!("{}={}", c.name, sc_net::bytes::one_line(&c.value)));
-                let mut flags = Vec::new();
-                if c.secure {
-                    flags.push("Secure");
-                }
-                if c.http_only {
-                    flags.push("HttpOnly");
-                }
-                ui.label_dim(flags.join(" "));
-            });
-        }
-        if let Some(i) = del {
+        let cols = [
+            Column::new(tr("at_domain"), 140.0).min(100.0).fill(1.0).fixed_order(),
+            Column::new(tr("at_path"), 80.0).fixed_order(),
+            Column::new(tr("at_name_label"), 100.0).fixed_order(),
+            Column::new(tr("at_value"), 160.0).min(100.0).fill(1.0).fixed_order(),
+            Column::new("", 130.0).fixed_order(),
+            Column::new("", 40.0).fixed_order(),
+        ];
+        let tip = |i: usize| ws.cookies.get(i).map(|c| format!("{}{}\n{}", c.domain, c.path, c.value));
+        let out = page::rest(ui, bottom, LIST_MIN, |ui| {
+            look::card_fill(ui, 0.0, 0.0, |ui| {
+                Table::new("at-cookies", &cols).inset(look::INSET).row_tooltip(&tip).show(ui, ws.cookies.len(), |_| false, |i| {
+                    let c = &ws.cookies[i];
+                    let flags: Vec<&str> = [(c.secure, "Secure"), (c.http_only, "HttpOnly")].into_iter().filter(|f| f.0).map(|f| f.1).collect();
+                    vec![
+                        format!("{}{}", if c.sub { "." } else { "" }, c.domain).into(),
+                        c.path.as_str().into(),
+                        c.name.as_str().into(),
+                        sc_net::bytes::one_line(&c.value).to_string().into(),
+                        flags.join(" ").into(),
+                        Cell::Buttons(vec!["×".into()]),
+                    ]
+                })
+            })
+        });
+        if let Some((i, ..)) = out.button {
             ws.cookies.remove(i);
         }
     }
 
     // ---- Runner ----
 
-    fn runner_ui(&mut self, ui: &mut Ui, ws: &mut Workspace) {
+    fn runner_ui(&mut self, ui: &mut Ui, ws: &mut Workspace, bottom: f32) {
         let r = &mut self.runner;
         if ws.collections.is_empty() {
             ui.label_dim(tr("at_no_collections"));
@@ -912,71 +945,84 @@ impl Bench {
         r.coll = r.coll.min(ws.collections.len() - 1);
         let names: Vec<&str> = ws.collections.iter().map(|c| c.name.as_str()).collect();
         let running = r.run.as_ref().is_some_and(|x| !x.progress.lock().unwrap_or_else(|e| e.into_inner()).done);
-        row(ui, tr("at_collection"), |ui| {
-            if let Some(n) = pick(ui, "at-run-coll", r.coll, &names, 260.0) {
-                r.coll = n;
-            }
-        });
-        field(ui, tr("at_iterations"), &mut r.iterations, "1");
-        field(ui, tr("at_delay"), &mut r.delay, "0");
-        field(ui, tr("at_data_file"), &mut r.data, "C:\\data\\users.csv / .json");
-        row(ui, "", |ui| {
-            ui.checkbox(&mut r.stop_on_fail, tr("at_stop_on_fail"));
-        });
-        ui.horizontal(|ui| {
-            if running {
-                if ui.button(tr("at_stop")).clicked {
-                    if let Some(x) = &r.run {
-                        x.stop.store(true, std::sync::atomic::Ordering::Relaxed);
-                    }
+        let pressed = page::heading(ui, tr("at_settings"), |ui, _| look::main_button(ui, if running { tr("at_stop") } else { tr("at_run") }, true).clicked);
+        look::card(ui, |ui| {
+            row(ui, tr("at_collection"), |ui| {
+                let w = ui.available_width();
+                if let Some(n) = pick(ui, "at-run-coll", r.coll, &names, w) {
+                    r.coll = n;
                 }
-            } else if ui.button(tr("at_run")).clicked {
-                r.error = None;
-                let data = if r.data.trim().is_empty() { Ok(Vec::new()) } else { std::fs::read_to_string(r.data.trim().trim_matches('"')).map_err(|e| e.to_string()).and_then(|t| runner::data_rows(&t)) };
-                match data {
-                    Ok(data) => {
-                        let plan = runner::Plan {
-                            coll: ws.collections[r.coll].clone(),
-                            at: Vec::new(),
-                            env: ws.active_env.and_then(|i| ws.envs.get(i)).map(|e| e.vars.clone()).unwrap_or_default(),
-                            globals: ws.globals.clone(),
-                            cookies: ws.cookies.clone(),
-                            iterations: r.iterations.trim().parse().unwrap_or(1),
-                            data,
-                            delay_ms: r.delay.trim().parse().unwrap_or(0),
-                            stop_on_fail: r.stop_on_fail,
-                        };
-                        r.run = Some(runner::start(plan, ui.repaint_handle()));
-                        r.applied = false;
-                    }
-                    Err(e) => r.error = Some(e),
-                }
-            }
-        });
-        if let Some(e) = &r.error {
-            ui.info_note(Note::Error, e);
-        }
-        let Some(run) = &r.run else { return };
-        let p = run.progress.lock().unwrap_or_else(|e| e.into_inner());
-        let passed = p.rows.iter().filter(|x| x.passed()).count();
-        let frac = if p.total == 0 { 1.0 } else { p.rows.len() as f32 / p.total as f32 };
-        ui.progress_bar(frac, Some(&trf("at_run_summary", &[&p.rows.len().to_string(), &p.total.to_string(), &passed.to_string(), &(p.rows.len() - passed).to_string()])));
-        let pal = sc_api::palette();
-        for x in p.rows.iter() {
-            ui.horizontal(|ui| {
-                ui.label(RichText::new(if x.passed() { "✓" } else { "✗" }).color(if x.passed() { pal.accent } else { pal.error }));
-                ui.label_dim(format!("#{}", x.iteration));
-                ui.label(RichText::new(x.status.to_string()).color(status_color(x.status)).monospace());
-                ui.label_dim(format!("{} ms", x.ms));
-                ui.label(format!("{} {}", x.method, x.name));
             });
-            if let Some(e) = &x.error {
-                ui.label(RichText::new(format!("      {e}")).color(pal.error));
+            num_field(ui, tr("at_iterations"), &mut r.iterations);
+            num_field(ui, tr("at_delay"), &mut r.delay);
+            field(ui, tr("at_data_file"), &mut r.data, "C:\\data\\users.csv / .json");
+            row(ui, "", |ui| {
+                ui.checkbox(&mut r.stop_on_fail, tr("at_stop_on_fail"));
+            });
+            if let Some(e) = &r.error {
+                ui.info_note(Note::Error, e);
             }
-            for (ok, t) in x.checks.iter().filter(|c| !c.0) {
-                ui.label(RichText::new(format!("      {t}")).color(if *ok { pal.text } else { pal.error }));
+        });
+        if pressed && running {
+            if let Some(x) = &r.run {
+                x.stop.store(true, std::sync::atomic::Ordering::Relaxed);
+            }
+        } else if pressed {
+            r.error = None;
+            let data = if r.data.trim().is_empty() { Ok(Vec::new()) } else { std::fs::read_to_string(r.data.trim().trim_matches('"')).map_err(|e| e.to_string()).and_then(|t| runner::data_rows(&t)) };
+            match data {
+                Ok(data) => {
+                    let plan = runner::Plan {
+                        coll: ws.collections[r.coll].clone(),
+                        at: Vec::new(),
+                        env: ws.active_env.and_then(|i| ws.envs.get(i)).map(|e| e.vars.clone()).unwrap_or_default(),
+                        globals: ws.globals.clone(),
+                        cookies: ws.cookies.clone(),
+                        iterations: r.iterations.trim().parse().unwrap_or(1),
+                        data,
+                        delay_ms: r.delay.trim().parse().unwrap_or(0),
+                        stop_on_fail: r.stop_on_fail,
+                    };
+                    r.run = Some(runner::start(plan, ui.repaint_handle()));
+                    r.applied = false;
+                }
+                Err(e) => r.error = Some(e),
             }
         }
+        let progress = r.run.as_ref().map(|x| x.progress.lock().unwrap_or_else(|e| e.into_inner()));
+        let summary = progress.as_ref().map(|p| {
+            let passed = p.rows.iter().filter(|x| x.passed()).count();
+            trf("at_run_summary", &[&p.rows.len().to_string(), &p.total.to_string(), &passed.to_string(), &(p.rows.len() - passed).to_string()])
+        });
+        page::heading(ui, tr("at_results"), |ui, _| {
+            if let Some(t) = &summary {
+                ui.label_dim(t);
+            }
+        });
+        if let Some(p) = progress.as_ref().filter(|p| !p.done) {
+            ui.progress_bar(p.rows.len() as f32 / p.total.max(1) as f32, None);
+        }
+        let pal = sc_api::palette();
+        page::rest(ui, bottom, LIST_MIN, |ui| {
+            list(ui, "at-results", |ui| {
+                for x in progress.iter().flat_map(|p| &p.rows) {
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new(if x.passed() { "✓" } else { "✗" }).color(if x.passed() { pal.accent_text() } else { pal.error }));
+                        ui.label_dim(format!("#{}", x.iteration));
+                        ui.label(RichText::new(x.status.to_string()).color(status_color(x.status)).monospace());
+                        ui.label_dim(format!("{} ms", x.ms));
+                        ui.label(format!("{} {}", x.method, x.name));
+                    });
+                    if let Some(e) = &x.error {
+                        ui.label(RichText::new(format!("      {e}")).color(pal.error));
+                    }
+                    for (_, t) in x.checks.iter().filter(|c| !c.0) {
+                        ui.label(RichText::new(format!("      {t}")).color(pal.error));
+                    }
+                }
+            });
+        });
+        let Some(p) = progress else { return };
         // At the end, variables and cookies the run set go into the workspace.
         if p.done && !r.applied {
             r.applied = true;
@@ -995,6 +1041,58 @@ impl Bench {
 
 // ---- request editors ----
 
+fn tab_title(o: &Open) -> String {
+    let name = if o.req.name.is_empty() { "?" } else { &o.req.name };
+    let mut t: String = name.chars().take(TAB_NAME).collect();
+    if t.len() < name.len() || o.live.is_some() {
+        t.push('…');
+    }
+    format!("{} {t}", o.req.method)
+}
+
+/// The open part of request `i`: params, headers, body...
+fn request_part(ui: &mut Ui, o: &mut Open, ws: &Workspace, i: usize) {
+    let rp0 = ui.repaint_handle();
+    match o.rtab {
+        0 => kv_table(ui, "at-params", &mut o.req.params, false, false),
+        1 => kv_table(ui, "at-headers", &mut o.req.headers, false, false),
+        2 => look::full(ui, |ui| body_ui(ui, &mut o.req.body)),
+        3 => auth_ui(ui, &mut o.req.auth, o.token.is_some(), &mut |a| {
+            let slot: TokenSlot = Arc::default();
+            let (s2, a, v, st, rp) = (slot.clone(), a.clone(), vars_for(ws, &o.origin), o.req.settings.clone(), rp0.clone());
+            std::thread::spawn(move || {
+                let res = http::oauth2_token(&a, &v, &st, &std::sync::atomic::AtomicBool::new(false));
+                *s2.lock().unwrap_or_else(|e| e.into_inner()) = Some(res);
+                rp.request();
+            });
+            o.token = Some(slot);
+        }),
+        4 => look::full(ui, |ui| checks_ui(ui, &mut o.req.checks)),
+        5 => look::full(ui, |ui| extract_ui(ui, &mut o.req.extracts)),
+        6 => settings_ui(ui, &mut o.req.settings),
+        7 => look::full(ui, |ui| {
+            ui.horizontal(|ui| {
+                if let Some(n) = pick(ui, "at-lang", o.lang, &codegen::LANGS, 200.0) {
+                    o.lang = n;
+                }
+                if ui.button(tr("at_copy")).clicked {
+                    ui.memory().clipboard_set(&o.code);
+                }
+            });
+            let v = vars_for(ws, &o.origin);
+            let a = auth_for(ws, &o.origin, &o.req.auth);
+            o.code = match http::prepare(&o.req, &a, &v, &ws.cookies) {
+                Ok(p) => codegen::generate(o.lang, &p),
+                Err(e) => e,
+            };
+            TextArea::new(&mut o.code).id(ui.make_id("at-code")).read_only(true).height(160.0).show(ui);
+        }),
+        _ => look::full(ui, |ui| {
+            TextArea::new(&mut o.req.docs).id(ui.make_id(("at-docs", i))).proportional().height(160.0).show(ui);
+        }),
+    }
+}
+
 fn body_ui(ui: &mut Ui, b: &mut Body) {
     ui.horizontal(|ui| {
         for (k, name) in BODY_KINDS {
@@ -1006,11 +1104,11 @@ fn body_ui(ui: &mut Ui, b: &mut Body) {
     match b.kind {
         BodyKind::None => ui.label_dim(tr("at_no_body")).union(guirust::ui::Response::default()),
         BodyKind::FormData => {
-            kv_table(ui, "at-form", &mut b.form, true, false);
+            kv_rows(ui, "at-form", &mut b.form, true, false);
             guirust::ui::Response::default()
         }
         BodyKind::Urlencoded => {
-            kv_table(ui, "at-urlenc", &mut b.urlencoded, false, false);
+            kv_rows(ui, "at-urlenc", &mut b.urlencoded, false, false);
             guirust::ui::Response::default()
         }
         BodyKind::Raw => {
@@ -1019,13 +1117,13 @@ fn body_ui(ui: &mut Ui, b: &mut Body) {
                 if let Some(n) = pick(ui, "at-raw-type", b.raw_type, &names, 140.0) {
                     b.raw_type = n;
                 }
-                if b.raw_type == 1 && ui.small_button(tr("at_beautify")).clicked {
+                if b.raw_type == 1 && ui.button(tr("at_beautify")).clicked {
                     if let Ok(v) = serde_json::from_str::<serde_json::Value>(&b.raw) {
                         b.raw = serde_json::to_string_pretty(&v).unwrap_or_default();
                     }
                 }
             });
-            TextArea::new(&mut b.raw).id(ui.make_id("at-raw")).line_numbers(true).height(200.0).show(ui);
+            TextArea::new(&mut b.raw).id(ui.make_id("at-raw")).line_numbers(true).height(140.0).show(ui);
             if b.raw_type == 1 && !b.raw.trim().is_empty() && !b.raw.contains("{{") {
                 if let Err(e) = serde_json::from_str::<serde_json::Value>(&b.raw) {
                     ui.info_note(Note::Warn, &format!("JSON: {e}"));
@@ -1039,9 +1137,9 @@ fn body_ui(ui: &mut Ui, b: &mut Body) {
         }
         BodyKind::GraphQl => {
             ui.label_dim(tr("at_gql_query"));
-            TextArea::new(&mut b.gql_query).id(ui.make_id("at-gql")).line_numbers(true).height(160.0).show(ui);
+            TextArea::new(&mut b.gql_query).id(ui.make_id("at-gql")).line_numbers(true).height(110.0).show(ui);
             ui.label_dim(tr("at_gql_vars"));
-            TextArea::new(&mut b.gql_vars).id(ui.make_id("at-gqlv")).height(80.0).show(ui);
+            TextArea::new(&mut b.gql_vars).id(ui.make_id("at-gqlv")).height(60.0).show(ui);
             guirust::ui::Response::default()
         }
     };
@@ -1051,13 +1149,13 @@ fn auth_ui(ui: &mut Ui, a: &mut Auth, fetching: bool, get_token: &mut dyn FnMut(
     let names: Vec<&str> = AUTH_KINDS.iter().map(|k| if k.1.starts_with("at_") { tr(k.1) } else { k.1 }).collect();
     let cur = AUTH_KINDS.iter().position(|k| k.0 == a.kind).unwrap_or(0);
     row(ui, tr("at_auth_type"), |ui| {
-        let w = ui.available_width().min(260.0);
+        let w = ui.available_width();
         if let Some(n) = pick(ui, "at-auth-kind", cur, &names, w) {
             a.kind = AUTH_KINDS[n].0;
         }
     });
     if a.kind == AuthKind::Inherit {
-        ui.label_wrapped(tr("at_auth_inherit"));
+        look::full(ui, |ui| ui.label_wrapped(tr("at_auth_inherit")));
     }
     for fd in auth_fields(a.kind) {
         // username/password only matter for the password grant.
@@ -1074,24 +1172,24 @@ fn auth_ui(ui: &mut Ui, a: &mut Auth, fetching: bool, get_token: &mut dyn FnMut(
                 TextEdit::new(v).id(ui.make_id(("at-auth", fd.key))).hint(fd.default).password(fd.secret).width(w).show(ui);
             } else {
                 let cur = fd.choices.iter().position(|c| *c == v.as_str()).or_else(|| fd.choices.iter().position(|c| *c == fd.default)).unwrap_or(0);
-                if let Some(n) = pick(ui, &format!("at-auth-{}", fd.key), cur, fd.choices, w.min(260.0)) {
+                if let Some(n) = pick(ui, &format!("at-auth-{}", fd.key), cur, fd.choices, w) {
                     *v = fd.choices[n].to_string();
                 }
             }
         });
     }
     if a.kind == AuthKind::OAuth2 {
-        ui.horizontal(|ui| {
+        row(ui, "", |ui| {
             ui.set_enabled(!fetching);
             if ui.button(if fetching { tr("at_token_wait") } else { tr("at_get_token") }).clicked {
                 get_token(a);
             }
             ui.set_enabled(true);
         });
-        ui.label_wrapped(tr("at_oauth2_note"));
+        look::full(ui, |ui| ui.label_wrapped(tr("at_oauth2_note")));
     }
     if matches!(a.kind, AuthKind::Basic | AuthKind::Digest | AuthKind::Bearer | AuthKind::ApiKey) {
-        ui.label_wrapped(tr("at_auth_tls_note"));
+        look::full(ui, |ui| ui.label_wrapped(tr("at_auth_tls_note")));
     }
 }
 
@@ -1114,7 +1212,7 @@ fn checks_ui(ui: &mut Ui, list: &mut Vec<Check>) {
             }
             let w = (ui.available_width() - 30.0).max(60.0);
             TextEdit::new(&mut c.value).id(ui.make_id(("at-ckv", i))).hint(tr("at_value")).width(w).show(ui);
-            if ui.small_button("×").clicked {
+            if ui.button("×").clicked {
                 del = Some(i);
             }
         });
@@ -1122,7 +1220,7 @@ fn checks_ui(ui: &mut Ui, list: &mut Vec<Check>) {
     if let Some(i) = del {
         list.remove(i);
     }
-    if ui.small_button(tr("at_add_check")).clicked {
+    if ui.button(tr("at_add_check")).clicked {
         list.push(Check { on: true, value: "200".into(), ..Default::default() });
     }
 }
@@ -1151,7 +1249,7 @@ fn extract_ui(ui: &mut Ui, list: &mut Vec<Extract>) {
             if let Some(n) = pick(ui, &format!("at-exs-{i}"), sc, &scopes, 110.0) {
                 e.scope = [Scope::Environment, Scope::Collection, Scope::Global][n];
             }
-            if ui.small_button("×").clicked {
+            if ui.button("×").clicked {
                 del = Some(i);
             }
         });
@@ -1159,7 +1257,7 @@ fn extract_ui(ui: &mut Ui, list: &mut Vec<Extract>) {
     if let Some(i) = del {
         list.remove(i);
     }
-    if ui.small_button(tr("at_add_extract")).clicked {
+    if ui.button(tr("at_add_extract")).clicked {
         list.push(Extract { on: true, ..Default::default() });
     }
 }
@@ -1192,63 +1290,85 @@ fn settings_ui(ui: &mut Ui, s: &mut Settings) {
     });
 }
 
+const VIEW_W: f32 = 120.0;
 const VIEWS: [&str; 3] = ["at_view_pretty", "at_view_raw", "Hex"];
 
-fn response_ui(ui: &mut Ui, o: &mut Open) {
+/// Heading with the outcome, and the response over the rest of the page; there before
+/// the first send too.
+fn response_ui(ui: &mut Ui, o: &mut Open, bottom: f32) {
+    let state = match &o.resp {
+        Some(r) => {
+            let mut t = format!("{} {} · {} ms · {}", r.status, r.reason, r.ms, sc_api::fmt_size(r.size));
+            for (on, k) in [(r.truncated, "at_truncated"), (o.live.is_some(), "at_receiving")] {
+                if on {
+                    t += &format!(" · {}", tr(k));
+                }
+            }
+            t
+        }
+        None if o.live.is_some() => tr("at_waiting").into(),
+        None => String::new(),
+    };
+    page::heading(ui, tr("at_response"), |ui, _| {
+        ui.set_enabled(o.resp.is_some());
+        if ui.button(tr("at_copy")).clicked {
+            if let Some(r) = &o.resp {
+                ui.memory().clipboard_set(&r.text());
+            }
+        }
+        ui.set_enabled(true);
+        ui.label_dim(state);
+    });
     if let Some(e) = &o.error {
         ui.info_note(Note::Error, e);
     }
-    let Some(r) = &o.resp else {
-        if o.live.is_some() {
-            ui.label_dim(tr("at_waiting"));
-        }
+    if o.resp.is_none() {
+        page::rest(ui, bottom, RESPONSE_MIN, |ui| look::card_fill(ui, 0.0, 0.0, |_| {}));
         return;
-    };
-    ui.horizontal(|ui| {
-        ui.label(RichText::new(format!("{} {}", r.status, r.reason)).color(status_color(r.status)).strong());
-        ui.label_dim(format!("{} ms (TTFB {} ms)", r.ms, r.ttfb_ms));
-        ui.label_dim(sc_api::fmt_size(r.size));
-        ui.label_dim(&r.version);
-        if r.truncated {
-            ui.label(RichText::new(tr("at_truncated")).color(sc_api::palette().error));
+    }
+    let events = o.resp.as_ref().map_or(0, |r| r.events.len());
+    let passed = o.results.iter().filter(|c| c.0).count();
+    let checks = if o.results.is_empty() { tr("at_checks").to_string() } else { format!("{} {passed}/{}", tr("at_checks"), o.results.len()) };
+    let events = counted(tr("at_events"), events);
+    let titles = [tr("at_body"), tr("at_headers"), tr("at_cookies"), checks.as_str(), events.as_str(), tr("at_sent")];
+    look::sub_tabs(ui, "at-otab", &mut o.otab, &titles);
+    if o.otab == 0 {
+        look::card(ui, |ui| body_tools(ui, o));
+    }
+    page::rest(ui, bottom, RESPONSE_MIN, |ui| response_part(ui, o));
+}
+
+/// How the body is shown, and saving it to a file.
+fn body_tools(ui: &mut Ui, o: &mut Open) {
+    let Some(r) = &o.resp else { return };
+    look::line(ui, |ui| {
+        if let Some(n) = pick(ui, "at-view", o.view, &VIEWS.map(tr), VIEW_W) {
+            o.view = n;
         }
-        if o.live.is_some() {
-            ui.label_dim(tr("at_receiving"));
+        let w = field_w(ui, button_w(ui, tr("at_save_body")));
+        TextEdit::new(&mut o.save_path).hint(tr("at_save_body_hint")).width(w).show(ui);
+        if ui.button(tr("at_save_body")).clicked && !o.save_path.trim().is_empty() {
+            let to = o.save_path.trim().trim_matches('"').to_string();
+            let res = match &r.spill {
+                Some(f) => std::fs::copy(f, &to).map(|_| ()),
+                None => std::fs::write(&to, &r.body),
+            };
+            o.note = Some(match res {
+                Ok(()) => (false, trf("at_exported", &[&to])),
+                Err(e) => (true, format!("{to}: {e}")),
+            });
         }
     });
-    let passed = o.results.iter().filter(|c| c.0).count();
-    let checks_title = if o.results.is_empty() { tr("at_checks").to_string() } else { format!("{} {passed}/{}", tr("at_checks"), o.results.len()) };
-    let events_title = format!("{} ({})", tr("at_events"), r.events.len());
-    let titles = [tr("at_body"), tr("at_headers"), tr("at_cookies"), checks_title.as_str(), events_title.as_str(), tr("at_sent")];
-    tab_bar(ui, "at-otab", &mut o.otab, &titles);
+    if let Some(p) = &r.spill {
+        look::full(ui, |ui| ui.label_wrapped(&trf("at_spilled", &[&p.to_string_lossy()])));
+    }
+}
+
+fn response_part(ui: &mut Ui, o: &mut Open) {
+    let Some(r) = &o.resp else { return };
+    let h = ui.available_height();
     match o.otab {
         0 => {
-            ui.horizontal(|ui| {
-                if let Some(n) = pick(ui, "at-view", o.view, &VIEWS.map(tr), 100.0) {
-                    o.view = n;
-                }
-                if ui.button(tr("at_copy")).clicked {
-                    ui.memory().clipboard_set(&r.text());
-                }
-                if let Some(p) = &r.spill {
-                    ui.label_dim(trf("at_spilled", &[&p.to_string_lossy()]));
-                }
-            });
-            ui.horizontal(|ui| {
-                let w = (ui.available_width() - 110.0).max(100.0);
-                TextEdit::new(&mut o.save_path).hint(tr("at_save_body_hint")).width(w).show(ui);
-                if ui.button(tr("at_save_body")).clicked && !o.save_path.trim().is_empty() {
-                    let to = o.save_path.trim().trim_matches('"').to_string();
-                    let res = match &r.spill {
-                        Some(f) => std::fs::copy(f, &to).map(|_| ()),
-                        None => std::fs::write(&to, &r.body),
-                    };
-                    o.note = Some(match res {
-                        Ok(()) => (false, trf("at_exported", &[&to])),
-                        Err(e) => (true, format!("{to}: {e}")),
-                    });
-                }
-            });
             let key = (r.size, o.view, r.body.len());
             if o.shown_key != key {
                 o.shown_key = key;
@@ -1258,12 +1378,14 @@ fn response_ui(ui: &mut Ui, o: &mut Open) {
                     _ => sc_net::bytes::hex_dump(&r.body[..r.body.len().min(256 << 10)]),
                 };
             }
-            TextArea::new(&mut o.shown).id(ui.make_id("at-resp")).read_only(true).line_numbers(true).height(320.0).show(ui);
+            let id = ui.make_id("at-resp");
+            page::editor(ui, TextArea::new(&mut o.shown).id(id).read_only(true).line_numbers(true).height(h));
         }
-        1 => {
+        1 => list(ui, "at-rheaders", |ui| {
+            ui.label_dim(format!("{} · TTFB {} ms", r.version, r.ttfb_ms));
             for (k, v) in &r.headers {
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new(k).strong());
+                    ui.label_dim(k);
                     ui.label(v);
                 });
             }
@@ -1271,22 +1393,22 @@ fn response_ui(ui: &mut Ui, o: &mut Open) {
                 ui.separator();
                 ui.label_dim(tr("at_redirects"));
                 for u in &r.redirects {
-                    ui.label_dim(u);
+                    ui.label(u);
                 }
             }
-        }
-        2 => {
+        }),
+        2 => list(ui, "at-rcookies", |ui| {
             for (_, v) in r.headers.iter().filter(|h| h.0.eq_ignore_ascii_case("set-cookie")) {
                 ui.label(v);
             }
-        }
-        3 => {
+        }),
+        3 => list(ui, "at-rchecks", |ui| {
             let pal = sc_api::palette();
             for (ok, t) in &o.results {
-                ui.label(RichText::new(format!("{} {t}", if *ok { "✓" } else { "✗" })).color(if *ok { pal.accent } else { pal.error }));
+                ui.label(RichText::new(format!("{} {t}", if *ok { "✓" } else { "✗" })).color(if *ok { pal.accent_text() } else { pal.error }));
             }
-        }
-        4 => {
+        }),
+        4 => list(ui, "at-revents", |ui| {
             for e in r.events.iter().rev().take(500) {
                 ui.horizontal(|ui| {
                     ui.label_dim(&e.time);
@@ -1299,10 +1421,11 @@ fn response_ui(ui: &mut Ui, o: &mut Open) {
                 });
                 ui.label(sc_net::bytes::one_line(&e.data));
             }
-        }
+        }),
         _ => {
             let mut raw = r.sent.raw();
-            TextArea::new(&mut raw).id(ui.make_id("at-sent")).read_only(true).height(220.0).show(ui);
+            let id = ui.make_id("at-sent");
+            page::editor(ui, TextArea::new(&mut raw).id(id).read_only(true).height(h));
         }
     }
 }
@@ -1326,20 +1449,20 @@ impl Pane for Bench {
         }
         let titles = [tr("at_tab_request"), tr("at_tab_collections"), tr("at_tab_envs"), tr("at_tab_history"), tr("at_tab_runner"), tr("at_tab_cookies")];
         let before = self.tab;
-        tab_bar(ui, "at-tabs", &mut self.tab, &titles);
+        look::tabs(ui, "at-tabs", &mut self.tab, &titles);
         if self.tab != before {
             self.msg = None;
         }
         // A damaged vault is not overwritten with an empty workspace.
         let Some(mut ws) = g.ws.take() else { return };
         self.poll(&mut ws);
-        ScrollArea::vertical().id("at-main").show(ui, |ui| match self.tab {
-            0 => self.request_ui(ui, &mut ws),
+        page::page(ui, "at-main", |ui, bottom| match self.tab {
+            0 => self.request_ui(ui, &mut ws, bottom),
             1 => self.collections_ui(ui, &mut ws),
             2 => self.envs_ui(ui, &mut ws),
-            3 => self.history_ui(ui, &mut ws),
-            4 => self.runner_ui(ui, &mut ws),
-            _ => self.cookies_ui(ui, &mut ws),
+            3 => self.history_ui(ui, &mut ws, bottom),
+            4 => self.runner_ui(ui, &mut ws, bottom),
+            _ => self.cookies_ui(ui, &mut ws, bottom),
         });
         g.ws = Some(ws);
         g.save(false);
@@ -1364,6 +1487,82 @@ impl Drop for Bench {
     }
 }
 
+/// The test host, with a vault in memory.
+#[cfg(test)]
+fn test_host() {
+    struct MemVault(Mutex<Option<String>>);
+    impl sc_api::Vault for MemVault {
+        fn read(&self) -> Result<Option<String>, sc_api::VaultLocked> {
+            Ok(self.0.lock().unwrap().clone())
+        }
+        fn write(&self, text: &str) -> std::io::Result<()> {
+            *self.0.lock().unwrap() = Some(text.into());
+            Ok(())
+        }
+        fn ask_unlock(&self) {}
+    }
+    sc_net::testing::host();
+    sc_api::set_vault(Box::new(MemVault(Mutex::new(None))));
+}
+
+/// "+" opens a request, "×" closes one, and "Send" sends: the answer comes into the
+/// response's place, which is there before too.
+#[cfg(test)]
+#[test]
+fn open_send_and_close() {
+    use guirust::geom::pos;
+    use std::io::{Read, Write};
+    struct A(Bench);
+    impl guirust::App for A {
+        fn update(&mut self, fr: &mut guirust::Frame) {
+            fr.central_panel(4.0, |ui| self.0.ui(ui));
+        }
+    }
+    test_host();
+    {
+        let mut g = global();
+        (g.locked, g.error) = (false, None);
+        let ws = Workspace::default();
+        g.saved = store::text(&ws);
+        g.ws = Some(ws);
+    }
+    let Ok(l) = std::net::TcpListener::bind("127.0.0.1:0") else { return }; // no sockets here
+    let addr = l.local_addr().unwrap();
+    std::thread::spawn(move || {
+        if let Ok((mut c, _)) = l.accept() {
+            let _ = c.read(&mut [0u8; 4096]);
+            let _ = c.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nhi");
+        }
+    });
+    let mut h = guirust::testing::Harness::new(A(Bench::default()), (700.0, 700.0));
+    h.step();
+    // The tabs of the open requests are under the page's tabs.
+    let click = |h: &mut guirust::testing::Harness<A>, mut xs: Box<dyn Iterator<Item = i32>>, y: f32, done: &dyn Fn(&Bench) -> bool| {
+        xs.any(|x| {
+            h.click(pos(x as f32, y));
+            h.step();
+            done(&h.app.0)
+        })
+    };
+    assert!(click(&mut h, Box::new((10..400).step_by(8)), 60.0, &|b| b.open.len() == 2), "+ opens one");
+    assert_eq!(h.app.0.cur, 1);
+    h.app.0.open[1].req.url = format!("http://{addr}/");
+    h.step();
+    assert!(click(&mut h, Box::new((640..690).rev().step_by(8)), 96.0, &|b| b.open[1].live.is_some() || b.open[1].resp.is_some()), "Send sends");
+    for _ in 0..200 {
+        if h.app.0.open[1].resp.is_some() && h.app.0.open[1].live.is_none() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        h.step();
+    }
+    h.step();
+    assert_eq!(h.app.0.open[1].resp.as_ref().map(|r| r.status), Some(200), "{:?}", h.app.0.open[1].error);
+    assert_eq!(h.app.0.open[1].shown, "hi");
+    assert!(click(&mut h, Box::new((640..690).rev().step_by(8)), 132.0, &|b| b.open.len() == 1), "× closes it");
+    assert_eq!(h.app.0.cur, 0);
+}
+
 /// Pictures of every tab and sub-tab, narrow and wide:
 /// `SC_PICS=<dir> cargo test -p ext_apitest pictures -- --ignored`.
 #[cfg(test)]
@@ -1372,7 +1571,7 @@ impl Drop for Bench {
 fn pictures() {
     let Some(dir) = std::env::var_os("SC_PICS") else { return };
     let dir = std::path::PathBuf::from(dir);
-    sc_net::testing::host();
+    test_host();
     let long = "C:\\Users\\Valaki\\Nagyon\\Hosszu\\Utvonal\\amiben\\nincs\\szokoz\\sehol\\de\\megis\\ki\\kell\\ferjen\\file.json: connection refused (os error 10061) after 3 retries";
     {
         let mut g = global();
@@ -1387,6 +1586,7 @@ fn pictures() {
         let folder = Folder { name: "Nagyon hosszú mappanév, ami nem fér ki egy sorba".into(), items: vec![Node::Req(req.clone())], ..Default::default() };
         ws.collections.push(Collection { name: "Gyűjtemény hosszú névvel".into(), items: vec![Node::Folder(folder), Node::Req(req.clone())], vars: vec![Kv::new("base", long)], ..Default::default() });
         ws.envs.push(Env { name: "fejlesztői környezet".into(), vars: vec![Kv::new("token", "abc")] });
+        ws.active_env = Some(0);
         ws.globals.push(Kv::new("g", long));
         for i in 0..3 {
             ws.history.push(HistoryEntry { when: "12:00:00.000".into(), status: 200 + i * 100, ms: 1234, req: req.clone() });
@@ -1410,14 +1610,13 @@ fn pictures() {
         ..Default::default()
     };
     for w in [360.0, 640.0] {
-        for tab in 0..7 {
+        for tab in 0..6 {
             let mut b = Bench::default();
             b.tab = tab;
             b.msg = Some((true, long.into()));
             b.expanded.insert((0, vec![]));
             b.expanded.insert((0, vec![0]));
             b.sel = Some((0, vec![]));
-            b.env_sel = Some(0);
             b.runner.error = Some(long.into());
             let gw = global().ws.clone().unwrap_or_default();
             let o = &mut b.open[0];
@@ -1431,10 +1630,10 @@ fn pictures() {
                 for rt in 0..9 {
                     b.open[0].rtab = rt;
                     b.open[0].otab = rt % 6;
-                    sc_net::testing::shoot(&dir, &format!("at_0_{rt}_{w}"), (w, 1400.0), &mut |ui| b.ui(ui));
+                    sc_net::testing::shoot(&dir, &format!("at_0_{rt}_{w}"), (w, 1000.0), &mut |ui| b.ui(ui));
                 }
             } else {
-                sc_net::testing::shoot(&dir, &format!("at_{tab}_{w}"), (w, 1100.0), &mut |ui| b.ui(ui));
+                sc_net::testing::shoot(&dir, &format!("at_{tab}_{w}"), (w, 900.0), &mut |ui| b.ui(ui));
             }
         }
     }

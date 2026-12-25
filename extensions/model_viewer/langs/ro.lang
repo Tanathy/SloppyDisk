@@ -1,0 +1,8 @@
+model_viewer = Vizualizator de modele 3D
+model_viewer_desc = Modele 3D în vizualizarea rapidă (F3, Ctrl+Q)
+model_bad = Deteriorat sau nu este un model 3D
+model_empty = Nimic de afișat în model
+model_too_large = Modelul este prea mare pentru vizualizarea rapidă
+model_variant = Această variantă a formatului nu este acceptată
+model_triangles = Triunghiuri: {}
+model_skipped = părți necitite: {}

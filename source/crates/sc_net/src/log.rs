@@ -4,14 +4,25 @@
 
 use guirust::geom::{pos, vec2};
 use guirust::text::Family;
-use guirust::ui::{ScrollArea, Sense, TextArea, Ui};
+use guirust::ui::{ScrollArea, Sense, TextArea, TextEdit, Ui};
 use guirust::RepaintHandle;
+use crate::page;
+use sc_api::{look, tr};
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 /// Kept at most; older entries go.
 const MAX: usize = 20_000;
+/// Rows the list keeps on a low pane.
+const MIN_ROWS: f32 = 4.0;
+/// The selected entry in full, under the list.
+const DETAIL_H: f32 = 110.0;
+/// Above the first row, so it is not at the card's very edge.
+const LIST_TOP: f32 = 4.0;
+const FILTER_W: f32 = 180.0;
+/// Narrower, and the heading's controls go under its title.
+const FILTER_MIN: f32 = 70.0;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Dir {
@@ -119,41 +130,67 @@ pub struct LogView {
     /// long lines scroll with a bar, they are never cut.
     hoff: f32,
     content_w: f32,
+    view_w: f32,
     hgrab: Option<f32>,
 }
 
 impl Default for LogView {
     fn default() -> Self {
-        LogView { filter: String::new(), sel: None, detail: String::new(), follow: true, seen: u64::MAX, rows: Vec::new(), hoff: 0.0, content_w: 0.0, hgrab: None }
+        LogView { filter: String::new(), sel: None, detail: String::new(), follow: true, seen: u64::MAX, rows: Vec::new(), hoff: 0.0, content_w: 0.0, view_w: 0.0, hgrab: None }
     }
 }
 
 impl LogView {
-    /// The log in `height` points: filter row, list, and the selected entry in full.
-    pub fn ui(&mut self, ui: &mut Ui, log: &Log, salt: &str, height: f32) {
-        let p = sc_api::palette();
-        let l = sc_api::layout();
+    /// Heading with the log's controls, the list down to `bottom` (see `page`), and
+    /// the selected entry in full under it.
+    pub fn ui(&mut self, ui: &mut Ui, log: &Log, salt: &str, bottom: f32) {
         {
             let mut g = lock(log);
             if g.repaint.is_none() {
                 g.repaint = Some(ui.repaint_handle());
             }
         }
-        let tr = sc_api::tr;
-        ui.horizontal(|ui| {
-            let w = (ui.available_width() - 260.0).max(80.0);
-            guirust::ui::TextEdit::new(&mut self.filter).hint(tr("nt_filter")).width(w).show(ui);
-            ui.checkbox(&mut self.follow, tr("nt_follow"));
-            if ui.small_button(tr("nt_copy_all")).clicked {
+        let title = tr("nt_log");
+        let title_w = page::title_width(ui, title);
+        let id = ui.make_id((salt, "filter"));
+        page::heading(ui, title, |ui, fit| {
+            if ui.button(tr("nt_clear")).clicked {
+                log.clear();
+                self.sel = None;
+            }
+            if ui.button(tr("nt_copy_all")).clicked {
                 let t = log.text();
                 ui.memory().clipboard_set(&t);
             }
-            if ui.small_button(tr("nt_clear")).clicked {
-                log.clear();
-                self.sel = None;
-                self.detail.clear();
+            ui.checkbox(&mut self.follow, tr("nt_follow"));
+            let w = if fit.beside {
+                (ui.available_width() - title_w).clamp(FILTER_MIN, FILTER_W)
+            } else if ui.available_width() < FILTER_MIN {
+                ui.max_rect().width()
+            } else {
+                ui.available_width()
+            };
+            fit.slack = w - FILTER_MIN;
+            TextEdit::new(&mut self.filter).id(id).hint(tr("nt_filter")).width(w).show(ui);
+        });
+        let rh = sc_api::layout().row_height;
+        let detail = if self.sel.is_some() { DETAIL_H + look::GAP } else { 0.0 };
+        page::rest(ui, bottom, rh * MIN_ROWS + detail, |ui| {
+            look::card_fill(ui, detail, 0.0, |ui| self.list(ui, log, salt));
+            if self.sel.is_some() {
+                let mut r = ui.max_rect();
+                r.min.y = r.bottom() - DETAIL_H;
+                ui.scope_at(r, "detail", |ui| {
+                    let id = ui.make_id((salt, "detail"));
+                    page::editor(ui, TextArea::new(&mut self.detail).id(id).read_only(true).height(DETAIL_H));
+                });
             }
         });
+    }
+
+    fn list(&mut self, ui: &mut Ui, log: &Log, salt: &str) {
+        let p = sc_api::palette();
+        let l = sc_api::layout();
         // Re-filter only when the log or the filter changed.
         let g = lock(log);
         let key = g.gen ^ (self.filter.len() as u64) << 48;
@@ -163,8 +200,11 @@ impl LogView {
             self.rows = g.v.iter().enumerate().filter(|(_, e)| f.is_empty() || e.text.to_lowercase().contains(&f) || e.peer.to_lowercase().contains(&f)).map(|(i, _)| i).collect();
         }
         let rh = l.row_height;
-        let list_h = (height - rh * 1.5 - 120.0).max(rh * 4.0);
+        ui.add_space(LIST_TOP);
         let n = self.rows.len();
+        // Room for the bar of long lines.
+        let bw = ui.style().scrollbar_width.max(6.0);
+        let list_h = ui.available_height() - if self.content_w > self.view_w { bw } else { 0.0 };
         let mut sa = ScrollArea::vertical().id(&format!("{salt}-log")).max_height(list_h);
         if self.follow {
             sa = sa.offset(f32::MAX / 4.0);
@@ -172,7 +212,7 @@ impl LogView {
         let mut clicked = None;
         let hoff = self.hoff;
         let mut widest = 0.0f32;
-        let mut view_w = 0.0f32;
+        let mut view_w = self.view_w;
         let shift_wheel = ui.input().mods.shift;
         let list = sa.show_rows(ui, rh, n, |ui, range| {
             for ri in range {
@@ -190,8 +230,7 @@ impl LogView {
                     clicked = Some(self.rows[ri]);
                 }
                 let c = match e.dir {
-                    Dir::In => p.accent,
-                    Dir::Out => p.text,
+                    Dir::In | Dir::Out => p.text,
                     Dir::Info => p.text_dim,
                     Dir::Error => p.error,
                 };
@@ -199,7 +238,7 @@ impl LogView {
                 let ty = r.top() + (rh - ui.painter().line_height(fs, Family::Monospace)) * 0.5;
                 // Everything of the row scrolls sideways together.
                 let pt = ui.painter().with_clip(r);
-                let x0 = r.left() + 4.0 - hoff;
+                let x0 = r.left() + look::INSET - hoff;
                 view_w = r.width();
                 pt.text(pos(x0, ty), &e.time, fs, Family::Monospace, p.text_dim);
                 let x = x0 + pt.text_width("00:00:00.000 ", fs, Family::Monospace);
@@ -217,8 +256,8 @@ impl LogView {
                 widest = widest.max(x + hoff - r.left() + pt.text_width(&text, fs, Family::Monospace) + 8.0);
             }
         });
+        self.view_w = view_w;
         // Horizontal bar under the list, only when a row is wider than the list.
-        let bw = ui.style().scrollbar_width.max(6.0);
         let max_off = (self.content_w - view_w).max(0.0);
         if max_off > 0.0 {
             let w = ui.available_width();
@@ -250,14 +289,14 @@ impl LogView {
             self.content_w = widest;
             ui.request_repaint();
         }
-        if let Some(i) = clicked {
+        // A second click closes the entry.
+        if clicked.is_some() && clicked == self.sel {
+            self.sel = None;
+        } else if let Some(i) = clicked {
             self.sel = Some(i);
             self.follow = false;
             self.detail = g.v.get(i).map(|e| e.text.clone()).unwrap_or_default();
         }
-        drop(g);
-        ui.add_space(4.0);
-        TextArea::new(&mut self.detail).id(ui.make_id((salt, "detail"))).read_only(true).height(110.0).show(ui);
     }
 }
 

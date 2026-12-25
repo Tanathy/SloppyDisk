@@ -10,8 +10,9 @@ mod win;
 
 use guirust::geom::{pos, vec2, Rect};
 use guirust::text::Family;
-use guirust::ui::{LineChart, RichText, ScrollArea, Sense, Series, Ui};
-use sc_api::{tr, trf, Command, Ctx, Outcome, Pane, Plugin};
+use guirust::ui::{Cell, Column, LineChart, RichText, ScrollArea, Sense, Series, Sort, Table, TextEdit, Ui};
+use sc_api::{look, tr, trf, Command, Ctx, Outcome, Pane, Plugin};
+use sc_net::page;
 use scan::{vendor_of, Node};
 use std::net::{Ipv4Addr, ToSocketAddrs};
 use std::path::PathBuf;
@@ -43,8 +44,14 @@ impl Plugin for NetScan {
 
 const TABS: [&str; 3] = ["ns_tab_scan", "ns_tab_ping", "ns_tab_lookup"];
 const LABEL_GAP: f32 = 16.0;
-/// Details under a tree row start where its text does.
-const DETAILS_X: f32 = 36.0;
+const ADAPTER_W: f32 = 320.0;
+const ADAPTER_MIN: f32 = 160.0;
+const NUM_W: f32 = 90.0;
+const CHART_H: f32 = 140.0;
+/// Rows the list, the map and the replies keep on a low pane.
+const MIN_ROWS: f32 = 8.0;
+/// Around the details, the map and the replies on their card.
+const PAD: f32 = 6.0;
 const NODE_R: f32 = 18.0;
 const ICON: f32 = icons::SIZE as f32;
 /// Map cell of one device.
@@ -73,10 +80,14 @@ struct View {
     scan: Option<Arc<scan::State>>,
     nodes: Vec<Node>,
     selected: Option<Ipv4Addr>,
-    /// Map click: its tree row opens on the next frame.
+    /// Map click: the list scrolls to it once shown.
     reveal: Option<Ipv4Addr>,
+    /// 0: list, 1: map.
+    shown: usize,
+    /// Height of the selected device's details at the last frame.
+    details_h: f32,
     ping_host: String,
-    ping_count: f64,
+    ping_count: u32,
     ping_forever: bool,
     ping: Option<Arc<PingRun>>,
     query: String,
@@ -99,8 +110,10 @@ impl View {
             nodes: Vec::new(),
             selected: None,
             reveal: None,
+            shown: 0,
+            details_h: 0.0,
             ping_host: String::new(),
-            ping_count: 4.0,
+            ping_count: 4,
             ping_forever: false,
             ping: None,
             query: String::new(),
@@ -153,7 +166,7 @@ impl View {
 
     fn start_ping(&mut self) {
         let run = Arc::new(PingRun::default());
-        let (host, n, forever, r2) = (self.ping_host.trim().to_string(), self.ping_count as u32, self.ping_forever, run.clone());
+        let (host, n, forever, r2) = (self.ping_host.trim().to_string(), self.ping_count, self.ping_forever, run.clone());
         std::thread::spawn(move || {
             ping_loop(&host, if forever { u32::MAX } else { n.max(1) }, &r2);
             r2.finished.store(true, Ordering::Relaxed);
@@ -178,29 +191,18 @@ impl View {
         });
     }
 
-    fn scan_tab(&mut self, ui: &mut Ui) {
+    fn scan_tab(&mut self, ui: &mut Ui, bottom: f32) {
         let running = self.scanning();
         if let Some(st) = &self.scan {
             self.nodes = lock(&st.nodes).clone();
         }
         self.follow();
-        ui.form_section(tr("ns_network"));
-        if self.adapters.is_empty() {
-            ui.label_wrapped(tr("ns_no_adapter"));
-            return;
-        }
-        ui.horizontal(|ui| {
-            ui.set_enabled(!running);
-            let mut a = self.adapter;
-            let name = |a: &win::Adapter| format!("{}/{}  {}", a.ip, u32::from(a.mask).count_ones(), a.description);
-            ui.combo_box("ns_adapter", &name(&self.adapters[a]), ui.available_width().min(420.0), |ui| {
-                for (i, x) in self.adapters.iter().enumerate() {
-                    ui.selectable_value(&mut a, i, name(x));
-                }
-            });
-            self.adapter = a;
-        });
-        ui.horizontal(|ui| {
+        let title = tr("ns_network");
+        let title_w = page::title_width(ui, title);
+        page::heading(ui, title, |ui, fit| {
+            if self.adapters.is_empty() {
+                return;
+            }
             if running {
                 if ui.button(tr("ns_stop")).clicked {
                     if let Some(st) = &self.scan {
@@ -210,19 +212,102 @@ impl View {
             } else if ui.button(tr("ns_scan")).clicked {
                 self.start_scan();
             }
+            ui.set_enabled(!running);
+            let room = if fit.beside { ui.available_width() - title_w } else { ui.available_width() };
+            let w = room.clamp(ADAPTER_MIN, ADAPTER_W);
+            fit.slack = w - ADAPTER_MIN;
+            let mut a = self.adapter;
+            let name = |a: &win::Adapter| format!("{}  {}", a.description, subnet(a));
+            ui.combo_box("ns_adapter", &name(&self.adapters[a]), w, |ui| {
+                for (i, x) in self.adapters.iter().enumerate() {
+                    ui.selectable_value(&mut a, i, name(x));
+                }
+            });
+            self.adapter = a;
         });
-        if let Some(st) = &self.scan {
-            let (d, t) = (st.done.load(Ordering::Relaxed), st.total.load(Ordering::Relaxed));
-            if running {
-                ui.progress_bar(d as f32 / t.max(1) as f32, Some(&format!("{d} / {t}")));
-            }
-            ui.label(trf("ns_found", &[&self.nodes.len().to_string()]));
-        }
-        if self.nodes.is_empty() {
+        if self.adapters.is_empty() {
+            ui.label_wrapped(tr("ns_no_adapter"));
             return;
         }
-        self.map(ui);
-        self.tree(ui);
+        if running {
+            if let Some(st) = &self.scan {
+                let (d, t) = (st.done.load(Ordering::Relaxed), st.total.load(Ordering::Relaxed));
+                ui.progress_bar(d as f32 / t.max(1) as f32, Some(&format!("{d} / {t}")));
+            }
+        }
+        let list = if self.nodes.is_empty() { tr("ns_list").to_string() } else { format!("{} {}", tr("ns_list"), self.nodes.len()) };
+        look::sub_tabs(ui, "ns_shown", &mut self.shown, &[&list, tr("ns_map")]);
+        let min = sc_api::layout().row_height * MIN_ROWS;
+        let node = self.selected.and_then(|ip| self.nodes.iter().find(|n| n.ip == ip)).cloned();
+        let head = look::GAP + ui.style().row_height + ui.style().spacing.y * 2.0;
+        let least = if node.is_some() { min * 2.0 } else { min };
+        page::rest(ui, bottom, least, |ui| {
+            // The details take what they need, but leave half of the room to the list.
+            let details = self.details_h.min(ui.available_height() * 0.5 - head).max(0.0);
+            let below = if node.is_some() { details + head } else { 0.0 };
+            if self.shown == 0 {
+                look::card_fill(ui, below, 0.0, |ui| self.list(ui));
+            } else {
+                look::card_fill(ui, below, PAD, |ui| ScrollArea::vertical().id("ns_map").show(ui, |ui| self.map(ui)));
+            }
+            if let Some(n) = &node {
+                let mut r = ui.max_rect();
+                r.min.y = r.bottom() - below;
+                ui.scope_at(r, "ns_details", |ui| self.details(ui, n));
+            }
+        });
+    }
+
+    /// The devices found, one a row.
+    fn list(&mut self, ui: &mut Ui) {
+        let columns = [
+            Column::new(tr("ns_f_name"), 150.0).min(110.0).fill(1.0),
+            Column::new(tr("ns_f_ip"), 110.0),
+            Column::new(tr("ns_f_vendor"), 150.0).min(130.0).fill(1.0),
+            Column::new(tr("ns_services"), 150.0).min(120.0).fill(1.0),
+        ];
+        let id = ui.make_id("ns_sort");
+        let sort = *ui.memory().data::<Option<Sort>>(id);
+        let rows: Vec<(&Node, [String; 4])> = {
+            let mut v: Vec<_> = self.nodes.iter().map(|n| (n, cells(n))).collect();
+            // By address the router and this computer come first.
+            v.sort_by_key(|(n, _)| (!n.gateway, !n.this, n.ip));
+            if let Some(s) = sort {
+                if s.column == 1 {
+                    v.sort_by_key(|(n, _)| n.ip);
+                } else {
+                    // Nothing known goes last in both directions.
+                    v.sort_by_cached_key(|(_, t)| t[s.column].to_lowercase());
+                }
+                if !s.ascending {
+                    v.reverse();
+                }
+                v.sort_by_key(|(_, t)| t[s.column].is_empty());
+            }
+            v
+        };
+        let dim = sc_api::palette().text_dim;
+        let reveal = self.reveal.take().and_then(|ip| rows.iter().position(|(n, _)| n.ip == ip));
+        let tip = |i: usize| Some(summary(rows[i].0));
+        let out = Table::new("ns_list", &columns)
+            .inset(look::INSET)
+            .reveal(reveal)
+            .row_tooltip(&tip)
+            .show(ui, rows.len(), |i| self.selected == Some(rows[i].0.ip), |i| {
+                let (n, t) = &rows[i];
+                let text = |s: &String| if n.down_since.is_some() { RichText::new(s).color(dim) } else { RichText::new(s) };
+                t.iter().map(|s| Cell::Text(text(s))).collect()
+            });
+        if out.sort != sort {
+            *ui.memory().data::<Option<Sort>>(id) = out.sort;
+            ui.request_repaint();
+        }
+        if let Some(u) = out.double_clicked.and_then(|i| rows[i].0.url()) {
+            win::open_url(&u);
+        }
+        if let Some(i) = out.clicked {
+            self.selected = Some(rows[i].0.ip);
+        }
     }
 
     /// The router on top, a bus under it, and the devices hung on the bus in rows.
@@ -234,6 +319,8 @@ impl View {
         let rest: Vec<usize> = (0..self.nodes.len()).filter(|&i| Some(i) != top).collect();
         let w = ui.available_width();
         let cols = ((w / CELL_W) as usize).clamp(1, rest.len().max(1));
+        // In several rows an even number: the trunk passes between the devices.
+        let cols = if rest.len() > cols && cols > 1 { cols & !1 } else { cols };
         let rows = rest.len().div_ceil(cols);
         let p = ui.painter().clone();
         let lh = p.line_height(small, Family::Proportional);
@@ -266,7 +353,8 @@ impl View {
         let link = c.text_dim.with_alpha(140);
         if top.is_some() && rows > 0 {
             let last_bus = area.top() + head + (rows - 1) as f32 * row_h;
-            p.vline(trunk, area.top() + NODE_R * 2.0 + 4.0, last_bus, 1.0, link);
+            // From under the router's label.
+            p.vline(trunk, area.top() + head - 14.0, last_bus, 1.0, link);
         }
         for r in 0..rows {
             let y = area.top() + head + r as f32 * row_h;
@@ -317,138 +405,161 @@ impl View {
         }
     }
 
-    fn tree(&mut self, ui: &mut Ui) {
-        let Some(a) = self.adapters.get(self.adapter) else { return };
-        let net = format!("{}/{}", Ipv4Addr::from(u32::from(a.ip) & u32::from(a.mask)), u32::from(a.mask).count_ones());
-        let mut order: Vec<usize> = (0..self.nodes.len()).collect();
-        order.sort_by_key(|&i| (!self.nodes[i].gateway, !self.nodes[i].this, self.nodes[i].ip));
-        let (mut pick, mut act) = (None, None);
-        let root_id = ui.make_id(("tree", net.as_str()));
-        if !ui.memory().data::<bool>(root_id).to_owned() {
-            *ui.memory().data::<bool>(root_id) = true;
-        }
-        let nodes = &self.nodes;
-        let (selected, reveal) = (self.selected, self.reveal.take());
-        ui.tree_node(&net, RichText::new(net.clone()).strong(), None, false, |ui| {
-            for &i in &order {
-                let n = &nodes[i];
-                let salt = n.ip.to_string();
-                if reveal == Some(n.ip) {
-                    let id = ui.make_id(("tree", salt.as_str()));
-                    *ui.memory().data::<bool>(id) = true;
-                }
-                let title = RichText::new(format!("{}   {}", n.ip, tr(n.kind())));
-                let title = if n.down_since.is_some() { title.color(sc_api::palette().error) } else { title };
-                let resp = ui.tree_node(&salt, title, None, selected == Some(n.ip), |ui| {
-                    if let Some(a) = details(ui, n) {
-                        act = Some(a);
-                    }
-                });
-                if resp.clicked {
-                    pick = Some(n.ip);
-                }
-                if resp.double_clicked {
-                    if let Some(u) = n.url() {
-                        win::open_url(&u);
-                    }
+    /// Everything known of the selected device, with its actions.
+    fn details(&mut self, ui: &mut Ui, n: &Node) {
+        let title = n.best_name().unwrap_or_else(|| n.ip.to_string());
+        let act = page::heading(ui, &title, |ui, _| {
+            let mut act = None;
+            if ui.button(tr("ns_lookup")).clicked {
+                act = Some(Act::Lookup);
+            }
+            if ui.button(tr("ns_ping")).clicked {
+                act = Some(Act::Ping);
+            }
+            if n.ports.contains(&445) && ui.button(tr("ns_shares")).clicked {
+                act = Some(Act::Shares);
+            }
+            if let Some(u) = n.url() {
+                if ui.button(tr("ns_browser")).clicked {
+                    win::open_url(&u);
                 }
             }
+            act
         });
-        if pick.is_some() {
-            self.selected = pick;
+        let out = look::card_fill(ui, 0.0, 0.0, |ui| ScrollArea::vertical().id("ns_facts").show(ui, |ui| fields(ui, &facts(n))));
+        if (out.content_height - self.details_h).abs() > 0.5 {
+            self.details_h = out.content_height;
+            ui.request_repaint();
         }
         match act {
-            Some(Act::Ping(ip)) => {
-                self.ping_host = ip.to_string();
+            Some(Act::Ping) => {
+                self.ping_host = n.ip.to_string();
                 self.tab = 1;
                 self.start_ping();
             }
-            Some(Act::Lookup(ip)) => {
-                self.query = ip.to_string();
+            Some(Act::Lookup) => {
+                self.query = n.ip.to_string();
                 self.tab = 2;
                 self.start_lookup();
             }
-            Some(Act::Shares(ip)) => self.out = Some(Outcome::Navigate(PathBuf::from(format!(r"\\{ip}")))),
+            Some(Act::Shares) => self.out = Some(Outcome::Navigate(PathBuf::from(format!(r"\\{}", n.ip)))),
             None => {}
         }
     }
 
-    fn ping_tab(&mut self, ui: &mut Ui) {
+    fn ping_tab(&mut self, ui: &mut Ui, bottom: f32) {
         let running = self.pinging();
-        ui.form_section(tr("ns_tab_ping"));
-        ui.set_enabled(!running);
-        ui.text_field(tr("ns_host"), &mut self.ping_host);
-        ui.horizontal(|ui| {
-            ui.number_input(tr("ns_count"), &mut self.ping_count, 1.0..=1000.0, 1.0);
-            ui.checkbox(&mut self.ping_forever, tr("ns_forever"));
-        });
-        ui.set_enabled(true);
-        ui.horizontal(|ui| {
-            if running {
-                if ui.button(tr("ns_stop")).clicked {
-                    if let Some(p) = &self.ping {
-                        p.cancel.store(true, Ordering::Relaxed);
-                    }
-                }
-            } else {
-                ui.set_enabled(!self.ping_host.trim().is_empty());
-                if ui.button(tr("ns_ping")).clicked {
-                    self.start_ping();
+        look::card(ui, |ui| {
+            let (label, enabled) = if running { (tr("ns_stop"), true) } else { (tr("ns_ping"), !self.ping_host.trim().is_empty()) };
+            if go_row(ui, tr("ns_host"), "ns_host", &mut self.ping_host, !running, label, enabled) {
+                match &self.ping {
+                    Some(p) if running => p.cancel.store(true, Ordering::Relaxed),
+                    _ => self.start_ping(),
                 }
             }
+            look::row(ui, tr("ns_count"), |ui| {
+                ui.horizontal(|ui| {
+                    ui.set_enabled(!running);
+                    let mut n = self.ping_count.to_string();
+                    if TextEdit::new(&mut n).id(ui.make_id("ns_count")).width(NUM_W).show(ui).changed {
+                        self.ping_count = n.trim().parse::<u32>().unwrap_or(1).clamp(1, 1000);
+                    }
+                    ui.checkbox(&mut self.ping_forever, tr("ns_forever"));
+                });
+            });
         });
-        let Some(run) = &self.ping else { return };
+        let run = self.ping.clone().unwrap_or_default();
         let rtts = lock(&run.rtts).clone();
         let sent = *lock(&run.sent);
         let got = rtts.len() as u32;
-        if let Some(loss) = (100 * (sent - got)).checked_div(sent) {
-            ui.label(trf("ns_ping_stats", &[&sent.to_string(), &got.to_string(), &loss.to_string()]));
-            if let (Some(lo), Some(hi)) = (rtts.iter().min(), rtts.iter().max()) {
-                let avg = rtts.iter().sum::<u32>() / got.max(1);
-                ui.label(trf("ns_ping_times", &[&lo.to_string(), &avg.to_string(), &hi.to_string()]));
+        page::heading(ui, tr("ns_replies"), |ui, _| {
+            if let Some(loss) = (100 * (sent - got)).checked_div(sent) {
+                ui.label_dim(trf("ns_ping_stats", &[&sent.to_string(), &got.to_string(), &loss.to_string()]));
             }
-        }
+        });
         if rtts.len() > 1 {
-            let v: Vec<f32> = rtts.iter().map(|&r| r as f32).collect();
-            let f = |x: f32| format!("{x:.0} ms");
-            LineChart::new("ns_rtt", 140.0).format(&f).show(ui, &[Series { name: "RTT", color: sc_api::palette().accent, values: &v, area: false }]);
+            look::card(ui, |ui| {
+                let v: Vec<f32> = rtts.iter().map(|&r| r as f32).collect();
+                let f = |x: f32| format!("{x:.0} ms");
+                LineChart::new("ns_rtt", CHART_H).format(&f).show(ui, &[Series { name: "RTT", color: sc_api::palette().accent, values: &v, area: false }]);
+                if let (Some(lo), Some(hi)) = (rtts.iter().min(), rtts.iter().max()) {
+                    let avg = rtts.iter().sum::<u32>() / got.max(1);
+                    look::full(ui, |ui| ui.label_wrapped(&trf("ns_ping_times", &[&lo.to_string(), &avg.to_string(), &hi.to_string()])));
+                }
+            });
         }
         let lines = lock(&run.lines).clone();
         let c = sc_api::palette();
-        ScrollArea::vertical().id("ns_ping_lines").max_height(260.0).show(ui, |ui| {
-            for (l, ok) in lines.iter().rev() {
-                ui.label_wrapped_color(l, if *ok { c.text } else { c.error });
-            }
+        page::rest(ui, bottom, sc_api::layout().row_height * MIN_ROWS, |ui| {
+            look::card_fill(ui, 0.0, PAD, |ui| {
+                ScrollArea::vertical().id("ns_ping_lines").show(ui, |ui| {
+                    for (l, ok) in lines.iter().rev() {
+                        look::full(ui, |ui| ui.label_wrapped_color(l, if *ok { c.text } else { c.error }));
+                    }
+                });
+            });
         });
     }
 
-    fn lookup_tab(&mut self, ui: &mut Ui) {
+    fn lookup_tab(&mut self, ui: &mut Ui, bottom: f32) {
         let busy = self.looking.load(Ordering::Relaxed);
-        ui.form_section(tr("ns_tab_lookup"));
-        ui.set_enabled(!busy);
-        ui.text_field(tr("ns_query"), &mut self.query);
-        ui.horizontal(|ui| {
-            ui.set_enabled(!busy && !self.query.trim().is_empty());
-            if ui.button(tr("ns_lookup")).clicked {
+        look::card(ui, |ui| {
+            let enabled = !busy && !self.query.trim().is_empty();
+            if go_row(ui, tr("ns_query"), "ns_query", &mut self.query, !busy, tr("ns_lookup"), enabled) {
                 self.start_lookup();
             }
         });
-        ui.set_enabled(true);
-        if busy {
-            ui.label(tr("ns_looking"));
-        }
-        if let Some(rows) = lock(&self.lookup).as_ref() {
-            ScrollArea::vertical().id("ns_lookup_rows").show(ui, |ui| {
-                fields(ui, rows);
+        page::heading(ui, tr("ns_result"), |ui, _| {
+            if busy {
+                ui.label_dim(tr("ns_looking"));
+            }
+        });
+        page::rest(ui, bottom, sc_api::layout().row_height * MIN_ROWS, |ui| {
+            look::card_fill(ui, 0.0, 0.0, |ui| {
+                if let Some(rows) = lock(&self.lookup).as_ref() {
+                    ScrollArea::vertical().id("ns_lookup_rows").show(ui, |ui| fields(ui, rows));
+                }
             });
-        }
+        });
     }
 }
 
+/// A field and the main button of its page beside it; true when it was pressed.
+fn go_row(ui: &mut Ui, label: &str, salt: &str, text: &mut String, edit: bool, button: &str, enabled: bool) -> bool {
+    look::row(ui, label, |ui| {
+        ui.horizontal(|ui| {
+            let b = ui.text_size(&button.into()).0 + ui.style().padding.x * 2.0 + ui.style().spacing.x;
+            let w = ui.available_width() - b;
+            ui.set_enabled(edit);
+            TextEdit::new(text).id(ui.make_id(salt)).width(w).show(ui);
+            ui.set_enabled(true);
+            look::main_button(ui, button, enabled).clicked
+        })
+    })
+}
+
+fn subnet(a: &win::Adapter) -> String {
+    format!("{}/{}", Ipv4Addr::from(u32::from(a.ip) & u32::from(a.mask)), u32::from(a.mask).count_ones())
+}
+
+/// A device in the list: name (else its type), address, maker, services.
+fn cells(n: &Node) -> [String; 4] {
+    let mut services: Vec<String> = n.ports.iter().map(|&p| scan::service(p)).filter(|s| !s.is_empty()).map(String::from).collect();
+    services.extend(n.mdns.iter().flat_map(|m| &m.services).map(|s| service_name(s)));
+    let mut seen = std::collections::HashSet::new();
+    services.retain(|s| seen.insert(s.to_lowercase()));
+    [
+        n.best_name().unwrap_or_else(|| tr(n.kind()).into()),
+        n.ip.to_string(),
+        n.told_maker().or_else(|| n.vendor.as_ref().map(|v| v.0.clone())).unwrap_or_default(),
+        services.join(", "),
+    ]
+}
+
 enum Act {
-    Ping(Ipv4Addr),
-    Lookup(Ipv4Addr),
-    Shares(Ipv4Addr),
+    Ping,
+    Lookup,
+    Shares,
 }
 
 /// Lines of at most `max` px, broken at spaces and dots; a longer piece is cut.
@@ -485,20 +596,23 @@ fn join(a: &str, b: &str) -> String {
     }
 }
 
-/// Label in a fixed column, the value wrapped beside it.
-/// Rows of a label column as wide as its longest label, the values wrapped beside it.
+/// Rows of a label column (the one of `look::row`, or as wide as the longest label), the
+/// values wrapped beside it; from edge to edge of a card.
 fn fields(ui: &mut Ui, rows: &[(String, String)]) {
     let c = sc_api::palette();
-    let fs = sc_api::layout().font_size;
+    let fs = ui.style().font_size;
     let p = ui.painter().clone();
-    let w = rows.iter().map(|r| p.text_width(&r.0, fs, Family::Proportional)).fold(0.0, f32::max) + LABEL_GAP;
+    let w = rows.iter().map(|r| p.text_width(&r.0, fs, Family::Proportional) + LABEL_GAP).fold(look::LABEL, f32::max);
+    ui.add_space(PAD);
     for (label, value) in rows {
         ui.horizontal(|ui| {
+            ui.add_space(look::INSET);
             let r = ui.allocate(vec2(w, p.line_height(fs, Family::Proportional)));
-            p.text(r.min, label, fs, Family::Proportional, c.text_dim);
+            p.text(r.min, label, fs, Family::Proportional, c.text);
             ui.vertical(|ui| ui.label_wrapped_color(value, c.text));
         });
     }
+    ui.allocate(vec2(0.0, PAD));
 }
 
 fn summary(n: &Node) -> String {
@@ -519,38 +633,6 @@ fn vendor_text(v: &(String, String)) -> String {
 
 fn ports_text(ports: &[u16]) -> String {
     ports.iter().map(|&p| format!("{p} {}", scan::service(p))).collect::<Vec<_>>().join(", ")
-}
-
-/// Everything known of a device, with its actions.
-fn details(ui: &mut Ui, n: &Node) -> Option<Act> {
-    let mut act = None;
-    ui.horizontal(|ui| {
-        ui.add_space(DETAILS_X);
-        ui.vertical(|ui| details_rows(ui, n, &mut act));
-    });
-    act
-}
-
-fn details_rows(ui: &mut Ui, n: &Node, act: &mut Option<Act>) {
-    {
-        fields(ui, &facts(n));
-        ui.horizontal(|ui| {
-            if let Some(u) = n.url() {
-                if ui.small_button(tr("ns_browser")).clicked {
-                    win::open_url(&u);
-                }
-            }
-            if n.ports.contains(&445) && ui.small_button(tr("ns_shares")).clicked {
-                *act = Some(Act::Shares(n.ip));
-            }
-            if ui.small_button(tr("ns_ping")).clicked {
-                *act = Some(Act::Ping(n.ip));
-            }
-            if ui.small_button(tr("ns_lookup")).clicked {
-                *act = Some(Act::Lookup(n.ip));
-            }
-        });
-    }
 }
 
 /// mDNS service types people know by another name.
@@ -746,14 +828,14 @@ impl Pane for View {
     }
     fn ui(&mut self, ui: &mut Ui) {
         let titles: Vec<&str> = TABS.iter().map(|k| tr(k)).collect();
-        ui.tabs("ns_tabs", &mut self.tab, &titles);
+        look::tabs(ui, "ns_tabs", &mut self.tab, &titles);
         if self.scanning() || self.pinging() {
             ui.repaint_handle().request_after(Duration::from_millis(200));
         }
-        ScrollArea::vertical().id("ns_page").show(ui, |ui| match self.tab {
-            0 => self.scan_tab(ui),
-            1 => self.ping_tab(ui),
-            _ => self.lookup_tab(ui),
+        page::page(ui, "ns_page", |ui, bottom| match self.tab {
+            0 => self.scan_tab(ui, bottom),
+            1 => self.ping_tab(ui, bottom),
+            _ => self.lookup_tab(ui, bottom),
         });
     }
     fn busy(&self) -> bool {
@@ -823,34 +905,46 @@ mod tests {
         })
     }
 
-    /// A node clicked on the map is selected and its tree row opens with what is
-    /// known of it; a tree row selects too; "Ping" there pings it on the Ping tab.
+    /// The list selects a device and shows what is known of it, a header click sorts,
+    /// the map selects the same devices, and "Ping" in the details pings.
     #[test]
-    fn map_and_tree_select_and_act() {
+    fn list_and_map_select_and_act() {
         sc_net::testing::host();
         let mut v = fake();
-        let mut h = guirust::testing::Harness::new(App(&mut v), (900.0, 1400.0));
+        let mut h = guirust::testing::Harness::new(App(&mut v), (900.0, 900.0));
         h.step();
-        let router = Ipv4Addr::new(192, 168, 1, 1);
-        // The router on top in the middle; under it the middle one of the row of five.
+        let ip = |last| Some(Ipv4Addr::new(192, 168, 1, last));
+        // Router first, then this computer, then by address.
+        let y = click_until(&mut h, 300.0, 156..700, |v| v.selected.is_some()).expect("a row selects");
+        assert_eq!(h.app.0.selected, ip(1));
+        click_until(&mut h, 300.0, y as i32..700, |v| v.selected != ip(1));
+        assert_eq!(h.app.0.selected, ip(20));
+        // Each row between the header and the first device: the address header sorts.
+        h.app.0.selected = None;
+        h.click(pos(400.0, y - 20.0));
+        h.step();
+        h.click(pos(400.0, y - 20.0));
+        h.step();
+        h.step();
+        h.click(pos(300.0, y + 2.0));
+        h.step();
+        assert_ne!(h.app.0.selected, ip(1), "another device is first after sorting");
+
+        h.app.0.shown = 1;
+        h.app.0.selected = None;
+        h.step();
         let y = click_until(&mut h, 450.0, 100..700, |v| v.selected.is_some());
-        assert_eq!(h.app.0.selected, Some(router), "the router is on top");
-        let y = click_until(&mut h, 450.0, y.unwrap() as i32 + 40..700, |v| v.selected != Some(router));
-        assert!(y.is_some());
-        assert_eq!(h.app.0.selected, Some(Ipv4Addr::new(192, 168, 1, 40)), "the devices hang on the bus in a row");
-        let y = click_until(&mut h, 450.0, 100..700, |v| v.selected == Some(router));
-        assert!(y.is_some());
+        assert_eq!(h.app.0.selected, ip(1), "the router is on top");
+        h.app.0.selected = None;
         h.step();
-        // Its tree row is open: the Ping button of its details sits below the rows.
-        let printer = Ipv4Addr::new(192, 168, 1, 31);
-        // Row text, right of the buttons: only tree rows take these clicks.
-        let y = click_until(&mut h, 300.0, 400..1380, |v| v.selected == Some(printer));
-        let y = y.expect("a tree row selects its device");
-        h.double_click(pos(300.0, y));
+        click_until(&mut h, 450.0, y.unwrap() as i32 + 40..700, |v| v.selected.is_some());
+        assert_eq!(h.app.0.selected, ip(40), "the devices hang on the bus in a row");
         h.step();
-        let hit = click_until(&mut h, DETAILS_X + 16.0, y as i32 + 12..1380, |v| v.tab == 1);
-        assert!(hit.is_some(), "the details of an opened row have a Ping button");
-        assert_eq!(h.app.0.ping_host, "192.168.1.31");
+        h.step();
+        // At the right end of the details' heading, left of "Lookup".
+        let hit = click_until(&mut h, 760.0, 440..860, |v| v.tab == 1);
+        assert!(hit.is_some(), "the details have a Ping button");
+        assert_eq!(h.app.0.ping_host, "192.168.1.40");
         h.app.0.ping.as_ref().inspect(|p| p.cancel.store(true, Ordering::Relaxed));
     }
 
@@ -860,7 +954,7 @@ mod tests {
         sc_net::testing::host();
         let mut v = fake();
         v.tab = 1;
-        v.ping_count = 2.0;
+        v.ping_count = 2;
         let mut h = guirust::testing::Harness::new(App(&mut v), (700.0, 900.0));
         h.step();
         let y = (40..300).step_by(3).map(|y| y as f32).find(|&y| {
@@ -873,7 +967,7 @@ mod tests {
         h.type_text("27.0.0.1");
         h.step();
         assert_eq!(h.app.0.ping_host, "127.0.0.1");
-        let hit = click_until(&mut h, 20.0, y.unwrap() as i32..600, |v| v.ping.is_some());
+        let hit = click_until(&mut h, 665.0, y.unwrap() as i32 - 6..600, |v| v.ping.is_some());
         assert!(hit.is_some(), "the Ping button starts it");
         for _ in 0..100 {
             if !h.app.0.pinging() {
@@ -912,13 +1006,28 @@ mod tests {
             v.selected = Some(Ipv4Addr::new(192, 168, 1, 41));
             v.reveal = v.selected;
             v.nodes[4].down_since = Some("19:52:10".into());
-            sc_net::testing::shoot(&dir, &format!("netscan_fake_{w}"), (w, 1300.0), &mut |ui| v.ui(ui));
+            for (shown, name) in ["list", "map"].iter().enumerate() {
+                v.shown = shown;
+                sc_net::testing::shoot(&dir, &format!("netscan_{name}_{w}"), (w, 650.0), &mut |ui| v.ui(ui));
+            }
         }
         let mut v = fake();
         v.tab = 2;
         v.query = "00:00:0c:12:34:56".into();
         *lock(&v.lookup) = Some(lookup(&v.query, &[]));
         sc_net::testing::shoot(&dir, "netscan_lookup", (600.0, 400.0), &mut |ui| v.ui(ui));
+        v.tab = 1;
+        v.ping_host = "192.168.1.1".into();
+        let run = PingRun { finished: true.into(), ..Default::default() };
+        *lock(&run.sent) = 4;
+        *lock(&run.rtts) = vec![3, 8, 4];
+        for i in 0..4 {
+            lock(&run.lines).push(if i == 1 { (trf("ns_timeout", &["192.168.1.1"]), false) } else { (trf("ns_reply", &["192.168.1.1", "3", "64"]), true) });
+        }
+        v.ping = Some(Arc::new(run));
+        for w in [360.0, 640.0] {
+            sc_net::testing::shoot(&dir, &format!("netscan_ping_{w}"), (w, 650.0), &mut |ui| v.ui(ui));
+        }
         if std::env::var_os("NS_LIVE").is_some() {
             let mut v = View::new(win::adapters());
             let st = Arc::new(scan::State::default());
@@ -930,12 +1039,12 @@ mod tests {
             let mut p = View::new(Vec::new());
             p.tab = 1;
             p.ping_host = "1.1.1.1".into();
-            p.ping_count = 5.0;
+            p.ping_count = 5;
             p.start_ping();
             while p.pinging() {
                 std::thread::sleep(Duration::from_millis(100));
             }
-            sc_net::testing::shoot(&dir, "netscan_ping", (700.0, 700.0), &mut |ui| p.ui(ui));
+            sc_net::testing::shoot(&dir, "netscan_ping_live", (700.0, 700.0), &mut |ui| p.ui(ui));
         }
     }
 }

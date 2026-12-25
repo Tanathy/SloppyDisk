@@ -10,8 +10,8 @@ use compare::Verdict;
 use guirust::geom::{pos, vec2, Color, Rect};
 use guirust::image::Image;
 use guirust::paint::Painter;
-use guirust::ui::{RichText, ScrollArea, Sense, Ui};
-use sc_api::{tr, trf, Command, Ctx, JobProgress, Outcome, Pane, Plugin};
+use guirust::ui::{RichText, ScrollArea, Sense, TextEdit, Ui};
+use sc_api::{look, tr, trf, Command, Ctx, JobProgress, Outcome, Pane, Plugin};
 use scan::{Phase, State};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
@@ -277,16 +277,27 @@ impl View {
     fn search_tab(&mut self, ui: &mut Ui) {
         let running = self.running();
         let (mut drop, mut browse) = (None, None);
-        for (i, r) in self.roots.iter_mut().enumerate() {
-            ui.horizontal(|ui| {
+        let add = look::heading(ui, tr("dup_folders"), |ui| {
+            ui.set_enabled(!running);
+            ui.button(tr("dup_add_folder")).clicked
+        });
+        if !self.roots.is_empty() {
+            look::card(ui, |ui| {
                 ui.set_enabled(!running);
-                if ui.small_button("×").clicked {
-                    drop = Some(i);
+                for (i, r) in self.roots.iter_mut().enumerate() {
+                    look::line(ui, |ui| {
+                        ui.right_to_left(|ui| {
+                            if ui.small_button("×").clicked {
+                                drop = Some(i);
+                            }
+                            if ui.button(tr("dup_browse")).clicked {
+                                browse = Some(i);
+                            }
+                            let w = ui.available_width();
+                            TextEdit::new(r).width(w).show(ui);
+                        });
+                    });
                 }
-                if ui.button(tr("dup_browse")).clicked {
-                    browse = Some(i);
-                }
-                ui.text_edit(r);
             });
         }
         if let Some(i) = drop {
@@ -298,27 +309,29 @@ impl View {
             self.picking = Some((i, answer.clone()));
             pick::folder(Path::new(self.roots[i].trim()), answer, sc_api::host().request_repaint);
         }
-        ui.horizontal(|ui| {
+        if add {
+            self.roots.push(String::new());
+        }
+        look::section(ui, tr("dup_compare"), |ui| {
             ui.set_enabled(!running);
-            if ui.button(tr("dup_add_folder")).clicked {
-                self.roots.push(String::new());
-            }
-        });
-        ui.add_space(8.0);
-        ui.horizontal(|ui| {
-            ui.set_enabled(!running);
-            ui.checkbox(&mut self.recursive, tr("dup_subfolders"));
-            ui.checkbox(&mut self.crops, tr("dup_crops"));
-            let mut lv = self.level;
-            ui.combo_box("dup_level", tr(LEVELS[lv].1), 200.0, |ui| {
-                for (i, l) in LEVELS.iter().enumerate() {
-                    ui.selectable_value(&mut lv, i, tr(l.1));
-                }
+            look::row(ui, tr("dup_match"), |ui| {
+                let w = ui.available_width();
+                ui.combo_box("dup_level", tr(LEVELS[self.level].1), w, |ui| {
+                    for (i, l) in LEVELS.iter().enumerate() {
+                        ui.selectable_value(&mut self.level, i, tr(l.1));
+                    }
+                });
             });
-            self.level = lv;
+            look::row(ui, "", |ui| {
+                ui.horizontal(|ui| {
+                    ui.checkbox(&mut self.recursive, tr("dup_subfolders"));
+                    ui.checkbox(&mut self.crops, tr("dup_crops"));
+                });
+            });
         });
-        ui.add_space(8.0);
-        ui.horizontal(|ui| {
+        let ready = !self.dirs().is_empty();
+        let (state, part) = self.progress();
+        look::footer(ui, |ui| {
             if running {
                 if ui.button(tr("dup_stop")).clicked {
                     if let Some(st) = &self.st {
@@ -326,95 +339,94 @@ impl View {
                     }
                     self.st = None;
                 }
-            } else {
-                ui.set_enabled(!self.dirs().is_empty());
-                if ui.button(tr("dup_start")).clicked {
-                    self.start();
-                }
+                beside(ui, |ui| {
+                    ui.label_dim(&state);
+                    if let Some(p) = part {
+                        ui.progress_bar(p, None);
+                    }
+                });
+            } else if look::main_button(ui, tr("dup_start"), ready).clicked {
+                self.start();
             }
         });
         if running {
-            self.progress(ui);
+            ui.repaint_handle().request_after(Duration::from_millis(150));
         }
     }
 
-    fn progress(&self, ui: &mut Ui) {
-        let Some(st) = &self.st else { return };
+    /// What the search is doing, and how far it is where that is known.
+    fn progress(&self) -> (String, Option<f32>) {
+        let Some(st) = &self.st else { return Default::default() };
+        let (d, t) = (st.done.load(Ordering::Relaxed), st.total.load(Ordering::Relaxed));
         let key = match self.phase() {
-            Some(Phase::Listing) | None => "dup_listing",
+            Some(Phase::Listing) | None => return (format!("{}  {}", tr("dup_listing"), trf("dup_found_files", &[&t.to_string()])), None),
             Some(Phase::Hashing) => "dup_hashing",
             Some(Phase::Crops) => "dup_searching_crops",
             Some(Phase::Comparing) | Some(Phase::Done) => "dup_comparing",
         };
-        let (d, t) = (st.done.load(Ordering::Relaxed), st.total.load(Ordering::Relaxed));
-        ui.label(tr(key));
-        if self.phase() != Some(Phase::Listing) {
-            ui.progress_bar(d as f32 / t.max(1) as f32, Some(&format!("{d} / {t}")));
-        } else {
-            ui.label_dim(trf("dup_found_files", &[&t.to_string()]));
-        }
-        ui.repaint_handle().request_after(Duration::from_millis(150));
+        (format!("{}  {d} / {t}", tr(key)), Some(d as f32 / t.max(1) as f32))
     }
 
     fn results(&mut self, ui: &mut Ui) {
-        let marked = self.marked();
-        let bytes: u64 = self.groups.iter().flatten().filter(|r| r.marked).map(|r| r.m.bytes).sum();
         if !self.searched {
             return;
         }
+        ui.add_space(look::GAP);
+        if self.failed > 0 {
+            ui.label_wrapped(&trf("dup_failed", &[&self.failed.to_string()]));
+        }
         if self.groups.is_empty() {
             ui.label(tr("dup_none"));
-        } else {
-            ui.label(trf("dup_summary", &[&self.groups.len().to_string(), &marked.len().to_string(), &(sc_api::host().fmt_size)(bytes)]));
-        }
-        if self.failed > 0 {
-            ui.label_dim(trf("dup_failed", &[&self.failed.to_string()]));
-        }
-        if self.groups.is_empty() {
             return;
         }
         let before = self.rules;
-        ui.horizontal(|ui| {
-            ui.checkbox(&mut self.rules.smaller, tr("dup_rule_smaller"));
-            ui.checkbox(&mut self.rules.same, tr("dup_rule_same"));
-            ui.checkbox(&mut self.rules.ask_renamed, tr("dup_rule_ask"));
+        look::card(ui, |ui| {
+            for (on, key) in [(&mut self.rules.smaller, "dup_rule_smaller"), (&mut self.rules.same, "dup_rule_same"), (&mut self.rules.ask_renamed, "dup_rule_ask")] {
+                look::line(ui, |ui| ui.checkbox(on, tr(key)));
+            }
         });
         if self.rules != before {
             self.remark();
         }
-        ui.horizontal(|ui| {
-            let mut a = self.action;
-            let names = ["dup_act_trash", "dup_act_move"];
-            ui.combo_box("dup_action", tr(names[a]), 200.0, |ui| {
-                for (i, k) in names.iter().enumerate() {
-                    ui.selectable_value(&mut a, i, tr(k));
-                }
-            });
-            self.action = a;
-            if a == 1 {
-                ui.text_edit(&mut self.target);
-            }
-            ui.set_enabled(!marked.is_empty() && self.asked.is_none() && (self.action == 0 || !self.target.trim().is_empty()));
-            if ui.button(tr("dup_run")).clicked {
-                self.act();
-            }
-            if ui.button(tr("dup_unmark")).clicked {
-                self.groups.iter_mut().flatten().for_each(|r| r.marked = false);
-            }
+        let marked = self.marked();
+        let bytes: u64 = self.groups.iter().flatten().filter(|r| r.marked).map(|r| r.m.bytes).sum();
+        let sum = trf("dup_summary", &[&self.groups.len().to_string(), &marked.len().to_string(), &(sc_api::host().fmt_size)(bytes)]);
+        let unmark = look::heading(ui, &sum, |ui| {
+            ui.set_enabled(!marked.is_empty());
+            ui.button(tr("dup_unmark")).clicked
         });
-        // The rest of the window: the gallery, and beside it the selected picture large.
-        let area = ui.available_rect();
-        if area.height() < TILE {
-            return;
+        if unmark {
+            self.groups.iter_mut().flatten().for_each(|r| r.marked = false);
         }
-        ui.allocate(area.size());
+        // The rest of the window: the gallery, and beside it the selected picture large.
+        let mut area = ui.available_rect();
+        area.max.y = (area.max.y - look::footer_height(ui)).max(area.min.y + TILE);
         let side = if area.width() >= 720.0 { (area.width() * 0.42).clamp(300.0, 900.0) } else { 0.0 };
-        let split = if side > 0.0 { area.right() - side - GAP } else { area.right() };
-        ui.scope_at(Rect::from_min_max(area.min, pos(split, area.bottom())), "dup_gallery", |ui| self.gallery(ui));
+        let split = if side > 0.0 { area.right() - side - sc_api::layout().gap } else { area.right() };
+        ui.scope_at(Rect::from_min_max(area.min, pos(split, area.bottom())), "dup_gallery", |ui| look::card_fill(ui, 0.0, GAP, |ui| self.gallery(ui)));
         if side > 0.0 {
             self.load_big();
-            ui.scope_at(Rect::from_min_max(pos(area.right() - side, area.top()), area.max), "dup_preview", |ui| self.preview(ui));
+            ui.scope_at(Rect::from_min_max(pos(area.right() - side, area.top()), area.max), "dup_preview", |ui| look::card_fill(ui, 0.0, GAP, |ui| self.preview(ui)));
         }
+        ui.allocate(area.size());
+        look::footer(ui, |ui| {
+            let ready = !marked.is_empty() && self.asked.is_none() && (self.action == 0 || !self.target.trim().is_empty());
+            if look::main_button(ui, tr("dup_run"), ready).clicked {
+                self.act();
+            }
+            beside(ui, |ui| {
+                let names = ["dup_act_trash", "dup_act_move"];
+                ui.combo_box("dup_action", tr(names[self.action]), 200.0, |ui| {
+                    for (i, k) in names.iter().enumerate() {
+                        ui.selectable_value(&mut self.action, i, tr(k));
+                    }
+                });
+                if self.action == 1 {
+                    let w = ui.available_width();
+                    TextEdit::new(&mut self.target).width(w).show(ui);
+                }
+            });
+        });
     }
 
     /// Every group as a row of tiles; a click picks the picture shown large.
@@ -435,7 +447,6 @@ impl View {
                     let keep = &g[0].m;
                     let text = trf("dup_group", &[&(gi + 1).to_string(), &format!("{} × {}", keep.w, keep.h)]);
                     ui.scope_at(hr, ("dup_head", gi), |ui| {
-                        ui.separator();
                         ui.label(RichText::new(text).strong());
                     });
                 }
@@ -453,9 +464,9 @@ impl View {
                         let resp = ui.interact(sq, ui.make_id(("dup_tile", gi, ri)), Sense::CLICK);
                         let p = ui.painter().clone();
                         if sel.as_ref() == Some(&r.m.path) {
-                            p.rect(sq, lay.radius, c.cursor_inactive);
+                            p.rect(sq, lay.radius, ui.style().active_bg);
                         } else if resp.hovered {
-                            p.rect(sq, lay.radius, c.button);
+                            p.rect(sq, lay.radius, ui.style().hover);
                         }
                         if let Some(img) = &r.img {
                             picture(&p, sq.shrink(6.0), img, &frames(r, &crops), c.error);
@@ -521,13 +532,19 @@ impl View {
     }
 }
 
+/// What is left of the footer's line, from its left edge.
+fn beside(ui: &mut Ui, f: impl FnOnce(&mut Ui)) {
+    let r = ui.available_rect();
+    ui.scope_at(r, "beside", |ui| ui.horizontal(f));
+}
+
 fn file_name(p: &Path) -> String {
     p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()
 }
 
 fn verdict_color(v: &Option<Verdict>, c: &sc_api::Palette) -> Color {
     match v {
-        None => c.accent,
+        None => c.accent_text(),
         Some(Verdict::Same | Verdict::Worse) => c.text_dim,
         Some(Verdict::Differs(_)) => c.error,
         Some(Verdict::Crop(_)) => c.warn,
@@ -570,7 +587,8 @@ impl Pane for View {
         }
         self.poll_answer();
         self.poll_pick();
-        ui.tabs("dup_tabs", &mut self.tab, &[tr("dup_where"), tr("dup_results")]);
+        let results = if self.searched { format!("{} {}", tr("dup_results"), self.groups.len()) } else { tr("dup_results").to_string() };
+        look::tabs(ui, "dup_tabs", &mut self.tab, &[tr("dup_where"), &results]);
         if self.tab == 0 {
             self.search_tab(ui);
         } else {
@@ -598,17 +616,20 @@ impl Pane for Ask {
     }
     fn ui(&mut self, ui: &mut Ui) {
         ui.label_wrapped(&trf("dup_ask", &[&self.files.len().to_string()]));
-        ScrollArea::vertical().id("dup_ask_list").max_height(240.0).show(ui, |ui| {
-            for f in &self.files {
-                ui.label_wrapped(&f.to_string_lossy());
-            }
+        ui.add_space(4.0);
+        look::card(ui, |ui| {
+            ScrollArea::vertical().id("dup_ask_list").max_height(240.0).show(ui, |ui| {
+                for f in &self.files {
+                    ui.label_wrapped(&f.to_string_lossy());
+                }
+            });
         });
-        ui.horizontal(|ui| {
+        look::footer(ui, |ui| {
             let mut say = |yes| {
                 *self.answer.lock().unwrap_or_else(|e| e.into_inner()) = Some(yes);
                 self.done = true;
             };
-            if ui.button(tr("dup_ask_yes")).clicked {
+            if look::main_button(ui, tr("dup_ask_yes"), true).clicked {
                 say(true);
             }
             if ui.button(tr("dup_ask_no")).clicked {
@@ -694,10 +715,6 @@ fn trash(paths: &[PathBuf], p: &(dyn JobProgress + 'static)) -> std::io::Result<
 mod tests {
     use super::*;
 
-    /// Top-left of the first tile in a 1400 × 800 window.
-    const TILE_X: f32 = 4.0;
-    const TILE_Y: f32 = 150.0;
-
     struct Quiet;
     impl JobProgress for Quiet {
         fn set_total(&self, _: u64) {}
@@ -766,17 +783,15 @@ mod tests {
         let mut h = guirust::testing::Harness::new(A(gallery_view()), (1400.0, 800.0));
         h.step();
         assert_eq!(h.app.0.sel, Some(PathBuf::from("C:/p/keep0.png")), "the first picture is selected");
-        // Second tile of the first group, then its checkbox in the caption strip.
-        h.click(pos(TILE_X + TILE + GAP + TILE / 2.0, TILE_Y + TILE / 2.0));
+        // The first copy of the first group, above its size; then the checkbox left of it.
+        let size = h.text_rects("1452 × 1452")[0];
+        h.click(pos(size.center().x, size.top() - TILE / 2.0));
         assert_eq!(h.app.0.sel, Some(PathBuf::from("C:/p/sub/copy0_0.png")));
         assert!(h.app.0.groups[0][1].marked);
-        let unmarked = (0..15).any(|i| {
-            h.click(pos(TILE_X + TILE + GAP + 10.0, TILE_Y + TILE - CAPTION + 5.0 * i as f32));
-            !h.app.0.groups[0][1].marked
-        });
-        assert!(unmarked, "the caption's box unmarks it");
+        h.click(pos(size.left() - 12.0, size.center().y));
+        assert!(!h.app.0.groups[0][1].marked, "the caption's box unmarks it");
         // The tabs: back to the folders.
-        h.click(pos(40.0, 16.0));
+        h.click(h.text_rects(tr("dup_where"))[0].center());
         assert_eq!(h.app.0.tab, 0);
     }
 

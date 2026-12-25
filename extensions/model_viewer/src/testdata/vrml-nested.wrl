@@ -1,0 +1,45 @@
+#VRML V2.0 utf8
+Group {
+  children [
+    DEF Outer Transform {
+      translation 1 0 0
+      children [
+        DEF Inner Transform {
+          translation 0 2 0
+          rotation 0 1 0 1.5707963
+          children [
+            Shape {
+              appearance Appearance { material Material { diffuseColor 1 0 0 } }
+              geometry IndexedFaceSet {
+                coord Coordinate { point [ 0 0 0, 1 0 0, 1 1 0, 0 1 0 ] }
+                coordIndex [ 0 1 2 3 -1 ]
+                normal Normal { vector [ 0 0 1, 0.6 0 0.8 ] }
+                normalIndex [ 0 1 1 0 -1 ]
+                creaseAngle 0.5
+              }
+            }
+            Shape {
+              appearance Appearance { material Material { diffuseColor 0 0 1 } }
+              geometry IndexedFaceSet {
+                coord Coordinate { point [ 2 0 0, 3 0 0, 3 1 0 ] }
+                coordIndex [ 0 1 2 -1 ]
+              }
+            }
+          ]
+        }
+      ]
+    }
+    Group { children [ ] }
+    DEF Single Transform {
+      translation 0 0 5
+      children [
+        Shape {
+          geometry IndexedFaceSet {
+            coord Coordinate { point [ 0 0 0, 1 0 0, 0 1 0 ] }
+            coordIndex [ 0 1 2 -1 ]
+          }
+        }
+      ]
+    }
+  ]
+}

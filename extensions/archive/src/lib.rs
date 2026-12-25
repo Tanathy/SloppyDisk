@@ -59,7 +59,7 @@ impl Plugin for Archives {
         let mut cur = default_format();
         let before = cur;
         ui.form_row(tr("archive_default_format"), 230.0, |ui| {
-            ui.combo_box("archive_default", cur.ext(), 240.0, |ui| {
+            ui.combo_box("archive_default", cur.ext(), ui.available_width(), |ui| {
                 for f in PACK {
                     ui.selectable_value(&mut cur, f, f.ext());
                 }

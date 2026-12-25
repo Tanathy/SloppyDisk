@@ -1,4 +1,4 @@
-//! Copy / move engine (F5 / F6), after .develop/docs/copy-engine.md.
+//! Copy / move engine (F5 / F6).
 //! Plan first, then execute. Conflicts and errors never stop the other items: a
 //! conflicting file waits for its answer while the rest goes on; failures are
 //! retried, then listed in the report.
@@ -477,7 +477,7 @@ impl Opts {
     }
 }
 
-/// Total Commander style rename mask: the parts before and after the last dot are
+/// Rename mask: the parts before and after the last dot are
 /// applied to the name's stem and extension; `*` is the whole original part, `?`
 /// its character at that position.
 pub fn apply_mask(mask: &str, name: &str) -> String {

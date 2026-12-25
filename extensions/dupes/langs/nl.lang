@@ -45,3 +45,6 @@ dup_ask_no = Laten staan
 dup_add_folder = Map toevoegen
 dup_mark = Markeren
 dup_browse = Bladeren
+dup_folders = Mappen
+dup_compare = Vergelijken
+dup_match = Overeenkomst

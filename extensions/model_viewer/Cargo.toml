@@ -1,0 +1,25 @@
+[package]
+workspace = "../../source"
+name = "ext_model_viewer"
+version = "0.1.0"
+edition = "2021"
+description = "Sloppy Disk extension: 3D model quick view"
+
+[lib]
+name = "model_viewer"
+crate-type = ["cdylib"]
+
+[dependencies]
+sc_api = { path = "../../source/crates/sc_api" }
+guirust = { path = "../../../../GUI Systems/RUST GUI" }
+# glTF.
+serde_json = "1"
+# 3MF, AMF, Collada, X3D.
+quick-xml = "0.41"
+# Packages: 3MF, USDZ, zipped AMF.
+zip = { version = "9.9", default-features = false, features = ["deflate-flate2"] }
+# Packed arrays in FBX.
+flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
+
+[dev-dependencies]
+sc_net = { path = "../../source/crates/sc_net" }

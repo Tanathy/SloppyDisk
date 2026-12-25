@@ -260,6 +260,8 @@ pub fn apply(st: &mut guirust::ui::Style) {
     st.bg = c.bg;
     // A floating window or popup is a raised surface.
     st.panel = c.button;
+    // Page, card, the controls on a card, those under the pointer.
+    st.surface = [c.bg, c.button, mix(c.button, c.text, 0.055), mix(c.button, c.text, 0.11)];
     st.titlebar = c.panel;
     // Fields and dropdowns: a fill barely lighter than the surface, no border.
     st.input = c.text.with_alpha(14);
@@ -269,10 +271,17 @@ pub fn apply(st: &mut guirust::ui::Style) {
     st.border = mix(c.button, c.text, 0.16);
     st.text = c.text;
     st.text_dim = c.text_dim;
+    // Table headers and rows as in the file list.
+    st.text_faint = c.text_dim;
+    st.table_title_plain = true;
+    st.table_row_height = lay.row_height;
     st.text_bright = c.text;
     st.accent = c.accent;
+    st.accent_text = Some(c.accent_text());
     st.accent_hover = c.accent;
     st.accent_fg = c.cursor_text;
+    st.check_mark = Some(c.text);
+    st.check_label = Some(c.text);
     st.focus_ring = c.accent.with_alpha(64);
     st.selection = c.accent.with_alpha(110);
     st.danger = c.text;
@@ -309,7 +318,8 @@ mod tests {
         let (_, lay) = read(BASE_STYLE);
         assert_eq!((lay.font_size, lay.chip_gap, lay.cell_pad_x, lay.toolbar_min_w, lay.col_date), (12.0, 3.0, 6.0, 52.0, 118.0));
         for n in &styles {
-            let (_, lay) = read(n);
+            let (pal, lay) = read(n);
+            assert_eq!(pal.accent_text() == pal.accent, n != "dark", "{n}: a grey accent is no text colour, a blue one is");
             assert!(lay.row_height >= 8.0 && lay.chip_pad_x > 0.0 && lay.scrollbar_size >= 2.0, "{n}");
         }
         // Every key the parser knows is written out in every shipped style.

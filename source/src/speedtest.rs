@@ -38,6 +38,8 @@ pub struct Row {
     pub keys: Vec<String>,
     pub letters: String,
     pub kind: Kind,
+    /// The disk's model or the share's path.
+    pub name: String,
     /// Where the test files go: the volume with the most free space.
     root: PathBuf,
     free: u64,
@@ -109,7 +111,7 @@ fn row_of(c: char) -> Option<Row> {
     let share = v.id.starts_with(r"\\") && !v.id.starts_with(r"\\?\");
     let virtual_fs = v.disks.is_empty() && v.kind != Kind::Ram && !share;
     let free = free_space(&v.root)?;
-    (!skip && !virtual_fs).then(|| Row { keys: v.keys(), letters: format!("{c}:"), kind: v.kind, root: v.root, free, state: State::Idle })
+    (!skip && !virtual_fs).then(|| Row { keys: v.keys(), letters: format!("{c}:"), kind: v.kind, name: v.name, root: v.root, free, state: State::Idle })
 }
 
 /// Drive letters of one device share a row.
@@ -300,6 +302,20 @@ fn noise(seed: u64) -> Vec<u8> {
     v
 }
 
+/// Made-up devices for the pictures of the README.
+#[cfg(test)]
+pub fn demo() {
+    let gb = 1e9;
+    let list = [("C:", Kind::Nvme, "Fast NVMe SSD 1TB", 6.4 * gb, 4.9 * gb), ("D:", Kind::Hdd, "Archive HDD 8TB", 0.24 * gb, 0.22 * gb), ("E:", Kind::ExtSsd, "Portable SSD 500GB", 0.98 * gb, 0.9 * gb), ("N:", Kind::Network, r"\\nas\media", 0.11 * gb, 0.1 * gb)];
+    let rows = list.iter().map(|&(l, kind, name, read, write)| {
+        let key = format!("demo-{l}");
+        volume::set_tested(&key, read, write);
+        Row { keys: vec![key], letters: l.into(), kind, name: name.into(), root: PathBuf::new(), free: 0, state: State::Idle }
+    });
+    let rows = rows.collect();
+    with(|t| (t.letters, t.rows) = (crate::drives::letters(), rows));
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -324,7 +340,7 @@ mod tests {
 
     #[test]
     fn letters_of_a_disk_share_a_row() {
-        let row = |l: &str, k: &str, free| Row { keys: vec![k.into()], letters: l.into(), kind: Kind::Ssd, root: PathBuf::from(l), free, state: State::Idle };
+        let row = |l: &str, k: &str, free| Row { keys: vec![k.into()], letters: l.into(), kind: Kind::Ssd, name: String::new(), root: PathBuf::from(l), free, state: State::Idle };
         let mut v = Vec::new();
         for r in [row("C:", "disk0", 5), row("D:", "disk1", 5), row("E:", "disk0", 9)] {
             merge(&mut v, r);

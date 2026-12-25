@@ -25,7 +25,7 @@ pub struct Settings {
     pub video_args: String,
     pub text_path: String,
     pub text_args: String,
-    /// Shortcut overrides: (action id, "Ctrl+X; F2"). Missing ids use the TC defaults.
+    /// Shortcut overrides: (action id, "Ctrl+X; F2"). Missing ids use the defaults.
     pub keys: Vec<(String, String)>,
     /// Column boundaries as fractions of the width: two panels, and with the terminal column.
     pub split2: [f32; 1],
@@ -45,9 +45,9 @@ pub struct Settings {
     /// Copy engine tuning (speed limit, verification, buffer); keys owned by copy.rs.
     pub copy: crate::copy::Tuning,
     pub term_font_size: f32,
-    /// TC `UseRightButton=0`: the left button selects (rubber band), right opens the menu.
+    /// The left button selects (rubber band), right opens the menu.
     pub left_button: bool,
-    /// Space steps to the next row after marking (TC default).
+    /// Space steps to the next row after marking (default).
     pub space_moves: bool,
     /// Button bar icon size: 16, 24 or 32 px.
     pub toolbar_icon: u32,

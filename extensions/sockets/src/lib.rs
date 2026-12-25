@@ -6,9 +6,9 @@ mod net;
 
 use guirust::ui::{TextArea, TextEdit, Ui};
 use net::{Cmd, Conn, Mqtt, MqttConn, MqttOpts, Server, Udp};
-use sc_api::{tr, trf, Command, Ctx, Outcome, Pane, Plugin};
+use sc_api::{look, tr, trf, Command, Ctx, Outcome, Pane, Plugin};
 use sc_net::log::LogView;
-use sc_net::{Dir, Log};
+use sc_net::{page, Dir, Log};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
@@ -34,14 +34,14 @@ impl Plugin for SocketsExt {
     }
 }
 
-const LW: f32 = 110.0;
-
-fn row(ui: &mut Ui, label: &str, f: impl FnOnce(&mut Ui)) {
-    ui.form_row(label, LW, f);
-}
+/// Width of a number field (port, seconds).
+const NUM_W: f32 = 90.0;
+const DATA_H: f32 = 80.0;
+/// Room beside the MQTT topic for its QoS and "Retain".
+const QOS_W: f32 = 250.0;
 
 fn field(ui: &mut Ui, label: &str, text: &mut String, hint: &str) {
-    row(ui, label, |ui| {
+    look::row(ui, label, |ui| {
         let w = ui.available_width();
         TextEdit::new(text).hint(hint).width(w).show(ui);
     });
@@ -69,10 +69,15 @@ fn port_of(s: &str, log: &Log) -> Option<u16> {
     p
 }
 
-/// TLS choice: off, on (verified), on without verification (with a warning).
-fn tls_row(ui: &mut Ui, tls: &mut bool, no_verify: &mut bool) -> Option<bool> {
-    row(ui, "", |ui| {
+fn tls_of(on: bool, no_verify: bool) -> Option<bool> {
+    on.then_some(!no_verify)
+}
+
+/// Port, and beside it TLS: off, on (verified), or on without verification (with a warning).
+fn port_row(ui: &mut Ui, port: &mut String, hint: &str, tls: &mut bool, no_verify: &mut bool) {
+    look::row(ui, tr("sk_port"), |ui| {
         ui.horizontal(|ui| {
+            TextEdit::new(port).hint(hint).width(NUM_W).show(ui);
             ui.checkbox(tls, "TLS");
             if *tls {
                 ui.checkbox(no_verify, tr("sk_no_verify"));
@@ -82,21 +87,36 @@ fn tls_row(ui: &mut Ui, tls: &mut bool, no_verify: &mut bool) -> Option<bool> {
     if *tls && *no_verify {
         ui.info_note(guirust::ui::Note::Warn, tr("sk_no_verify_warn"));
     }
-    tls.then_some(!*no_verify)
 }
 
-fn send_row(ui: &mut Ui, enabled: bool, hex: &AtomicBool) -> bool {
-    let mut go = false;
-    ui.horizontal(|ui| {
+/// Address and port to listen on.
+fn bind_rows(ui: &mut Ui, host: &mut String, port: &mut String, hint: &str) {
+    field(ui, tr("sk_bind"), host, "127.0.0.1");
+    look::row(ui, tr("sk_port"), |ui| {
+        TextEdit::new(port).hint(hint).width(NUM_W).show(ui);
+    });
+    if !is_local(host) {
+        ui.info_note(guirust::ui::Note::Warn, tr("sk_bind_warn"));
+    }
+}
+
+/// The "Data" heading with its send button and the hex switch; true: send.
+fn data_heading(ui: &mut Ui, send: &str, enabled: bool, hex: &AtomicBool) -> bool {
+    page::heading(ui, tr("sk_data"), |ui, _| {
         ui.set_enabled(enabled);
-        go = ui.button(tr("sk_send")).clicked;
+        let go = ui.button(send).clicked;
         ui.set_enabled(true);
         let mut h = hex.load(Ordering::Relaxed);
         if ui.checkbox(&mut h, tr("sk_hex")).changed {
             hex.store(h, Ordering::Relaxed);
         }
-    });
-    go
+        go
+    })
+}
+
+fn data_field(ui: &mut Ui, salt: &str, msg: &mut String) {
+    let id = ui.make_id(salt);
+    page::editor(ui, TextArea::new(msg).id(id).hint(tr("sk_msg_hint")).height(DATA_H));
 }
 
 fn state(ui: &mut Ui, on: bool) {
@@ -208,16 +228,13 @@ fn alive(a: Option<&Arc<AtomicBool>>) -> bool {
 }
 
 impl Bench {
-    fn tcp_ui(&mut self, ui: &mut Ui, log_h: f32) {
+    fn tcp_ui(&mut self, ui: &mut Ui, bottom: f32) {
         let t = &mut self.tcp;
         let on = alive(t.conn.as_ref().map(|c| &c.alive));
-        field(ui, tr("sk_host"), &mut t.host, "example.org");
-        field(ui, tr("sk_port"), &mut t.port, "80");
-        let tls = tls_row(ui, &mut t.tls, &mut t.no_verify);
-        ui.horizontal(|ui| {
+        page::heading(ui, tr("sk_connection"), |ui, _| {
             if !on && ui.button(tr("sk_connect")).clicked {
                 if let Some(p) = port_of(&t.port, &t.log) {
-                    t.conn = Some(net::tcp_client(t.host.trim().to_string(), p, tls, t.log.clone(), self.hex.clone()));
+                    t.conn = Some(net::tcp_client(t.host.trim().to_string(), p, tls_of(t.tls, t.no_verify), t.log.clone(), self.hex.clone()));
                 }
             }
             if on && ui.button(tr("sk_disconnect")).clicked {
@@ -227,24 +244,23 @@ impl Bench {
             }
             state(ui, on);
         });
-        TextArea::new(&mut t.msg).id(ui.make_id("sk-tcp-msg")).hint(tr("sk_msg_hint")).height(80.0).show(ui);
-        if send_row(ui, on, &self.hex) {
+        look::card(ui, |ui| {
+            field(ui, tr("sk_host"), &mut t.host, "example.org");
+            port_row(ui, &mut t.port, "80", &mut t.tls, &mut t.no_verify);
+        });
+        if data_heading(ui, tr("sk_send"), on, &self.hex) {
             if let Some(c) = &t.conn {
                 let _ = c.tx.send(Cmd::Send(payload(&t.msg)));
             }
         }
-        t.view.ui(ui, &t.log, "sk-tcp", log_h);
+        data_field(ui, "sk-tcp-msg", &mut t.msg);
+        t.view.ui(ui, &t.log, "sk-tcp", bottom);
     }
 
-    fn server_ui(&mut self, ui: &mut Ui, log_h: f32) {
+    fn server_ui(&mut self, ui: &mut Ui, bottom: f32) {
         let s = &mut self.server;
         let on = s.srv.as_ref().is_some_and(|v| !v.stop.load(Ordering::Relaxed));
-        field(ui, tr("sk_bind"), &mut s.host, "127.0.0.1");
-        field(ui, tr("sk_port"), &mut s.port, "9000");
-        if !is_local(&s.host) {
-            ui.info_note(guirust::ui::Note::Warn, tr("sk_bind_warn"));
-        }
-        ui.horizontal(|ui| {
+        page::heading(ui, tr("sk_connection"), |ui, _| {
             if !on && ui.button(tr("sk_listen")).clicked {
                 let addr = bind_addr(&s.host, &s.port);
                 match net::tcp_server(&addr, s.log.clone(), self.hex.clone()) {
@@ -258,54 +274,52 @@ impl Bench {
                 }
             }
         });
+        look::card(ui, |ui| bind_rows(ui, &mut s.host, &mut s.port, "9000"));
         let peers: Vec<(u64, String)> = s.srv.as_ref().map(|v| v.peers.lock().unwrap_or_else(|e| e.into_inner()).iter().map(|p| (p.id, p.addr.clone())).collect()).unwrap_or_default();
         if s.target.is_some_and(|t| !peers.iter().any(|p| p.0 == t)) {
             s.target = None;
         }
-        let all = trf("sk_all_clients", &[&peers.len().to_string()]);
-        row(ui, tr("sk_send_to"), |ui| {
-            let cur = match s.target {
-                Some(t) => peers.iter().find(|p| p.0 == t).map(|p| format!("#{} {}", p.0, p.1)).unwrap_or_default(),
-                None => all.clone(),
-            };
-            let w = ui.available_width();
-            ui.combo_box("sk-target", &cur, w, |ui| {
-                if ui.selectable(s.target.is_none(), &all).clicked {
-                    s.target = None;
-                }
-                for (id, a) in &peers {
-                    if ui.selectable(s.target == Some(*id), format!("#{id} {a}")).clicked {
-                        s.target = Some(*id);
-                    }
-                }
-            });
-        });
-        TextArea::new(&mut s.msg).id(ui.make_id("sk-srv-msg")).hint(tr("sk_msg_hint")).height(80.0).show(ui);
-        if send_row(ui, on && !peers.is_empty(), &self.hex) {
+        if data_heading(ui, tr("sk_send"), on && !peers.is_empty(), &self.hex) {
             if let Some(v) = &s.srv {
                 let b = payload(&s.msg);
                 v.send(s.target, || Cmd::Send(b.clone()));
             }
         }
-        if let Some(t) = s.target {
-            if ui.small_button(tr("sk_kick")).clicked {
-                if let Some(v) = &s.srv {
-                    v.send(Some(t), || Cmd::Close);
+        look::card(ui, |ui| {
+            let all = trf("sk_all_clients", &[&peers.len().to_string()]);
+            look::row(ui, tr("sk_send_to"), |ui| {
+                let cur = match s.target {
+                    Some(t) => peers.iter().find(|p| p.0 == t).map(|p| format!("#{} {}", p.0, p.1)).unwrap_or_default(),
+                    None => all.clone(),
+                };
+                let w = ui.available_width();
+                ui.combo_box("sk-target", &cur, w, |ui| {
+                    if ui.selectable(s.target.is_none(), &all).clicked {
+                        s.target = None;
+                    }
+                    for (id, a) in &peers {
+                        if ui.selectable(s.target == Some(*id), format!("#{id} {a}")).clicked {
+                            s.target = Some(*id);
+                        }
+                    }
+                });
+                if let Some(t) = s.target {
+                    if ui.button(tr("sk_kick")).clicked {
+                        if let Some(v) = &s.srv {
+                            v.send(Some(t), || Cmd::Close);
+                        }
+                    }
                 }
-            }
-        }
-        s.view.ui(ui, &s.log, "sk-srv", log_h);
+            });
+        });
+        data_field(ui, "sk-srv-msg", &mut s.msg);
+        s.view.ui(ui, &s.log, "sk-srv", bottom);
     }
 
-    fn udp_ui(&mut self, ui: &mut Ui, log_h: f32) {
+    fn udp_ui(&mut self, ui: &mut Ui, bottom: f32) {
         let u = &mut self.udp;
         let on = u.sock.as_ref().is_some_and(|v| !v.stop.load(Ordering::Relaxed));
-        field(ui, tr("sk_bind"), &mut u.host, "127.0.0.1");
-        field(ui, tr("sk_port"), &mut u.port, "0");
-        if !is_local(&u.host) {
-            ui.info_note(guirust::ui::Note::Warn, tr("sk_bind_warn"));
-        }
-        ui.horizontal(|ui| {
+        page::heading(ui, tr("sk_connection"), |ui, _| {
             if !on && ui.button(tr("sk_open_socket")).clicked {
                 let addr = bind_addr(&u.host, &u.port);
                 match net::udp(&addr, u.log.clone(), self.hex.clone()) {
@@ -320,38 +334,22 @@ impl Bench {
             }
             state(ui, on);
         });
-        field(ui, tr("sk_udp_to"), &mut u.to, "127.0.0.1:9000");
-        TextArea::new(&mut u.msg).id(ui.make_id("sk-udp-msg")).hint(tr("sk_msg_hint")).height(80.0).show(ui);
-        if send_row(ui, on, &self.hex) {
+        look::card(ui, |ui| bind_rows(ui, &mut u.host, &mut u.port, "0"));
+        if data_heading(ui, tr("sk_send"), on, &self.hex) {
             if let Some(v) = &u.sock {
                 v.send(&u.to, &payload(&u.msg), &u.log, self.hex.load(Ordering::Relaxed));
             }
         }
-        u.view.ui(ui, &u.log, "sk-udp", log_h);
+        look::card(ui, |ui| field(ui, tr("sk_udp_to"), &mut u.to, "127.0.0.1:9000"));
+        data_field(ui, "sk-udp-msg", &mut u.msg);
+        u.view.ui(ui, &u.log, "sk-udp", bottom);
     }
 
-    fn mqtt_ui(&mut self, ui: &mut Ui, log_h: f32) {
+    fn mqtt_ui(&mut self, ui: &mut Ui, bottom: f32) {
         let m = &mut self.mqtt;
         let on = alive(m.conn.as_ref().map(|c| &c.alive));
-        field(ui, tr("sk_host"), &mut m.host, "broker.example.org");
-        field(ui, tr("sk_port"), &mut m.port, "1883 / 8883");
-        let tls = tls_row(ui, &mut m.tls, &mut m.no_verify);
-        field(ui, tr("sk_mqtt_client_id"), &mut m.client_id, "");
-        field(ui, tr("sk_user"), &mut m.user, "");
-        row(ui, tr("sk_pass"), |ui| {
-            let w = ui.available_width();
-            TextEdit::new(&mut m.pass).password(true).width(w).show(ui);
-        });
-        if tls.is_none() && !m.pass.is_empty() && !is_local(&m.host) {
-            ui.info_note(guirust::ui::Note::Warn, tr("sk_plain_pass"));
-        }
-        row(ui, tr("sk_mqtt_keep_alive"), |ui| {
-            ui.horizontal(|ui| {
-                TextEdit::new(&mut m.keep_alive).width(60.0).show(ui);
-                ui.checkbox(&mut m.clean, tr("sk_mqtt_clean"));
-            });
-        });
-        ui.horizontal(|ui| {
+        let tls = tls_of(m.tls, m.no_verify);
+        page::heading(ui, tr("sk_connection"), |ui, _| {
             if !on && ui.button(tr("sk_connect")).clicked {
                 if let Some(p) = port_of(&m.port, &m.log) {
                     let o = MqttOpts {
@@ -374,15 +372,23 @@ impl Bench {
             }
             state(ui, on);
         });
-        field(ui, tr("sk_mqtt_topic"), &mut m.topic, "sensors/+/temp");
-        row(ui, "QoS", |ui| {
-            ui.horizontal(|ui| {
-                for q in 0..3 {
-                    if ui.selectable(m.qos == q, q.to_string()).clicked {
-                        m.qos = q;
-                    }
-                }
-                ui.checkbox(&mut m.retain, tr("sk_mqtt_retain"));
+        look::card(ui, |ui| {
+            field(ui, tr("sk_host"), &mut m.host, "broker.example.org");
+            port_row(ui, &mut m.port, "1883 / 8883", &mut m.tls, &mut m.no_verify);
+            field(ui, tr("sk_mqtt_client_id"), &mut m.client_id, "");
+            field(ui, tr("sk_user"), &mut m.user, "");
+            look::row(ui, tr("sk_pass"), |ui| {
+                let w = ui.available_width();
+                TextEdit::new(&mut m.pass).password(true).width(w).show(ui);
+            });
+            if tls.is_none() && !m.pass.is_empty() && !is_local(&m.host) {
+                ui.info_note(guirust::ui::Note::Warn, tr("sk_plain_pass"));
+            }
+            look::row(ui, tr("sk_mqtt_keep_alive"), |ui| {
+                ui.horizontal(|ui| {
+                    TextEdit::new(&mut m.keep_alive).width(NUM_W).show(ui);
+                    ui.checkbox(&mut m.clean, tr("sk_mqtt_clean"));
+                });
             });
         });
         let send = |c: &Option<MqttConn>, cmd: Mqtt| {
@@ -390,45 +396,41 @@ impl Bench {
                 let _ = c.tx.send(cmd);
             }
         };
-        ui.horizontal(|ui| {
+        let topic = m.topic.trim().to_string();
+        page::heading(ui, tr("sk_mqtt_topic"), |ui, _| {
             ui.set_enabled(on);
-            if ui.button(tr("sk_mqtt_subscribe")).clicked {
-                send(&m.conn, Mqtt::Subscribe { topic: m.topic.trim().into(), qos: m.qos as u8 });
-            }
             if ui.button(tr("sk_mqtt_unsubscribe")).clicked {
-                send(&m.conn, Mqtt::Unsubscribe(m.topic.trim().into()));
+                send(&m.conn, Mqtt::Unsubscribe(topic.clone()));
             }
-            ui.set_enabled(true);
-        });
-        TextArea::new(&mut m.msg).id(ui.make_id("sk-mqtt-msg")).hint(tr("sk_msg_hint")).height(80.0).show(ui);
-        ui.horizontal(|ui| {
-            ui.set_enabled(on && !m.topic.contains(['+', '#']));
-            if ui.button(tr("sk_mqtt_publish")).clicked {
-                send(&m.conn, Mqtt::Publish { topic: m.topic.trim().into(), payload: payload(&m.msg), qos: m.qos as u8, retain: m.retain });
-            }
-            ui.set_enabled(true);
-            let mut h = self.hex.load(Ordering::Relaxed);
-            if ui.checkbox(&mut h, tr("sk_hex")).changed {
-                self.hex.store(h, Ordering::Relaxed);
+            if ui.button(tr("sk_mqtt_subscribe")).clicked {
+                send(&m.conn, Mqtt::Subscribe { topic: topic.clone(), qos: m.qos as u8 });
             }
         });
-        m.view.ui(ui, &m.log, "sk-mqtt", log_h);
-    }
-
-    fn dns_ui(&mut self, ui: &mut Ui, log_h: f32) {
-        let d = &mut self.dns;
-        field(ui, tr("sk_dns_name"), &mut d.name, "example.com / 1.2.3.4");
-        field(ui, tr("sk_dns_server"), &mut d.server, "1.1.1.1  8.8.8.8:53");
-        row(ui, tr("sk_dns_type"), |ui| {
-            ui.combo_box("sk-dns-type", net::TYPES[d.kind].0, 120.0, |ui| {
-                for (i, (n, _)) in net::TYPES.iter().enumerate() {
-                    if ui.selectable(d.kind == i, *n).clicked {
-                        d.kind = i;
+        look::card(ui, |ui| {
+            look::row(ui, tr("sk_mqtt_topic_name"), |ui| {
+                ui.horizontal(|ui| {
+                    let w = (ui.available_width() - QOS_W).max(NUM_W * 2.0);
+                    TextEdit::new(&mut m.topic).hint("sensors/+/temp").width(w).show(ui);
+                    ui.label("QoS");
+                    for q in 0..3 {
+                        if ui.selectable(m.qos == q, q.to_string()).clicked {
+                            m.qos = q;
+                        }
                     }
-                }
+                    ui.checkbox(&mut m.retain, tr("sk_mqtt_retain"));
+                });
             });
         });
-        ui.horizontal(|ui| {
+        if data_heading(ui, tr("sk_mqtt_publish"), on && !topic.contains(['+', '#']), &self.hex) {
+            send(&m.conn, Mqtt::Publish { topic, payload: payload(&m.msg), qos: m.qos as u8, retain: m.retain });
+        }
+        data_field(ui, "sk-mqtt-msg", &mut m.msg);
+        m.view.ui(ui, &m.log, "sk-mqtt", bottom);
+    }
+
+    fn dns_ui(&mut self, ui: &mut Ui, bottom: f32) {
+        let d = &mut self.dns;
+        page::heading(ui, tr("sk_dns_lookup"), |ui, _| {
             if ui.button(tr("sk_dns_query")).clicked {
                 let (n, t) = net::TYPES[d.kind];
                 let name = if t == 12 { net::ptr_name(&d.name) } else { d.name.trim().to_string() };
@@ -448,7 +450,20 @@ impl Bench {
                 });
             }
         });
-        d.view.ui(ui, &d.log, "sk-dns", log_h);
+        look::card(ui, |ui| {
+            field(ui, tr("sk_dns_name"), &mut d.name, "example.com / 1.2.3.4");
+            field(ui, tr("sk_dns_server"), &mut d.server, "1.1.1.1  8.8.8.8:53");
+            look::row(ui, tr("sk_dns_type"), |ui| {
+                ui.combo_box("sk-dns-type", net::TYPES[d.kind].0, NUM_W, |ui| {
+                    for (i, (n, _)) in net::TYPES.iter().enumerate() {
+                        if ui.selectable(d.kind == i, *n).clicked {
+                            d.kind = i;
+                        }
+                    }
+                });
+            });
+        });
+        d.view.ui(ui, &d.log, "sk-dns", bottom);
     }
 }
 
@@ -459,14 +474,13 @@ impl Pane for Bench {
 
     fn ui(&mut self, ui: &mut Ui) {
         let titles = [tr("sk_tab_tcp"), tr("sk_tab_server"), "UDP", "MQTT", "DNS"];
-        ui.tabs("sk-tabs", &mut self.tab, &titles);
-        let log_h = (ui.available_height() - 330.0).max(220.0);
-        guirust::ui::ScrollArea::vertical().id("sk-bench").show(ui, |ui| match self.tab {
-            0 => self.tcp_ui(ui, log_h),
-            1 => self.server_ui(ui, log_h),
-            2 => self.udp_ui(ui, log_h),
-            3 => self.mqtt_ui(ui, log_h),
-            _ => self.dns_ui(ui, log_h),
+        look::tabs(ui, "sk-tabs", &mut self.tab, &titles);
+        page::page(ui, "sk-bench", |ui, bottom| match self.tab {
+            0 => self.tcp_ui(ui, bottom),
+            1 => self.server_ui(ui, bottom),
+            2 => self.udp_ui(ui, bottom),
+            3 => self.mqtt_ui(ui, bottom),
+            _ => self.dns_ui(ui, bottom),
         });
     }
 }
@@ -573,7 +587,7 @@ fn pictures() {
                 l.push(Dir::Error, "", LONG);
                 l.push(Dir::In, "1.1.1.1", "status: NOERROR, flags: rd ra\n;; ANSWER\nexample.com\t300\tA\t93.184.215.14");
             }
-            sc_net::testing::shoot(&dir, &format!("sk_{tab}_{w}"), (w, 1100.0), &mut |ui| b.ui(ui));
+            sc_net::testing::shoot(&dir, &format!("sk_{tab}_{w}"), (w, 650.0), &mut |ui| b.ui(ui));
         }
     }
 }

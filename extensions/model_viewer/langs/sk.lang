@@ -1,0 +1,8 @@
+model_viewer = Prehliadač 3D modelov
+model_viewer_desc = 3D modely v rýchlom náhľade (F3, Ctrl+Q)
+model_bad = Poškodený súbor alebo nie je 3D model
+model_empty = V modeli nie je čo zobraziť
+model_too_large = Model je príliš veľký pre rýchly náhľad
+model_variant = Tento variant formátu nie je podporovaný
+model_triangles = Trojuholníky: {}
+model_skipped = neprečítané časti: {}

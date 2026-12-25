@@ -2,17 +2,20 @@
 //! Looked up first; a miss is extracted on a thread and appended. The key holds the
 //! file's size and modification time, so a changed file simply misses.
 //!
-//! `cache/iconcache.bin` (rebuildable), append-only records:
-//! `u16 key_len, key, u16 w, u16 h, u32 data_len, deflated RGBA`. Over the size
+//! `cache/iconcache.bin` (rebuildable): `MAGIC`, then records of
+//! `u32 day of the last use, u16 key_len, key, u16 w, u16 h, u32 data_len, deflated RGBA`.
+//! What was not used for `KEEP_DAYS` is dropped when the file is opened. Over the size
 //! limit the file starts over: it is a cache, losing it costs only re-extraction.
 
 use std::collections::HashMap;
 use std::fs::{File, OpenOptions};
-use std::io::{BufReader, Read, Seek, SeekFrom, Write};
+use std::io::{BufReader, BufWriter, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
+const MAGIC: &[u8; 8] = b"SDICONS2";
 const LIMIT: u64 = 256 << 20;
+const KEEP_DAYS: u32 = 30;
 
 #[derive(Clone, Copy)]
 pub enum Kind {
@@ -27,14 +30,44 @@ pub struct Pic {
     pub rgba: Vec<u8>,
 }
 
+/// A record in the file, `at` its first byte.
+#[derive(Clone, Copy)]
+struct Rec {
+    at: u64,
+    day: u32,
+    w: u16,
+    h: u16,
+    len: u32,
+}
+
+impl Rec {
+    /// Everything before the data.
+    fn head(&self, key: &str) -> Vec<u8> {
+        let mut b = Vec::with_capacity(14 + key.len() + self.len as usize);
+        b.extend_from_slice(&self.day.to_le_bytes());
+        b.extend_from_slice(&(key.len() as u16).to_le_bytes());
+        b.extend_from_slice(key.as_bytes());
+        b.extend_from_slice(&self.w.to_le_bytes());
+        b.extend_from_slice(&self.h.to_le_bytes());
+        b.extend_from_slice(&self.len.to_le_bytes());
+        b
+    }
+    fn size(&self, key: &str) -> u64 {
+        14 + key.len() as u64 + self.len as u64
+    }
+}
+
 struct Cache {
     file: PathBuf,
-    /// key → (offset of the data, w, h, data length).
-    index: HashMap<String, (u64, u16, u16, u32)>,
-    end: u64,
+    index: HashMap<String, Rec>,
 }
 
 static CACHE: Mutex<Option<Cache>> = Mutex::new(None);
+
+/// Days since 1970.
+fn today() -> u32 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| (d.as_secs() / 86400) as u32)
+}
 
 fn key(kind: Kind, path: &Path) -> Option<String> {
     let md = std::fs::metadata(path).ok()?;
@@ -51,56 +84,146 @@ fn key(kind: Kind, path: &Path) -> Option<String> {
 
 fn with<T>(f: impl FnOnce(&mut Cache) -> T) -> T {
     let mut g = CACHE.lock().unwrap_or_else(|e| e.into_inner());
-    let c = g.get_or_insert_with(|| open(crate::util::cache_file("iconcache.bin")));
+    let c = g.get_or_insert_with(|| Cache::open(crate::util::cache_file("iconcache.bin"), today()));
     f(c)
 }
 
-/// Reads the keys (skipping the data); a damaged tail is cut off.
-fn open(file: PathBuf) -> Cache {
-    let mut index = HashMap::new();
-    let mut end = 0u64;
-    if let Ok(f) = File::open(&file) {
-        let len = f.metadata().map(|m| m.len()).unwrap_or(0);
-        let mut r = BufReader::new(f);
-        loop {
-            let mut h = [0u8; 2];
-            if r.read_exact(&mut h).is_err() {
-                break;
+/// The records of a file and where the last whole one ends; None: not one of ours.
+fn scan(file: &Path) -> Option<(HashMap<String, Rec>, u64)> {
+    let mut r = BufReader::new(File::open(file).ok()?);
+    let len = r.get_ref().metadata().ok()?.len();
+    let mut magic = [0u8; 8];
+    r.read_exact(&mut magic).ok().filter(|_| &magic == MAGIC)?;
+    let (mut index, mut at) = (HashMap::new(), MAGIC.len() as u64);
+    let mut next = |at: u64| -> Option<(String, Rec)> {
+        let (mut a, mut b) = ([0u8; 6], [0u8; 8]);
+        r.read_exact(&mut a).ok()?;
+        let mut k = vec![0u8; u16::from_le_bytes([a[4], a[5]]) as usize];
+        r.read_exact(&mut k).ok()?;
+        r.read_exact(&mut b).ok()?;
+        let rec = Rec {
+            at,
+            day: u32::from_le_bytes([a[0], a[1], a[2], a[3]]),
+            w: u16::from_le_bytes([b[0], b[1]]),
+            h: u16::from_le_bytes([b[2], b[3]]),
+            len: u32::from_le_bytes([b[4], b[5], b[6], b[7]]),
+        };
+        let k = String::from_utf8(k).ok()?;
+        (at + rec.size(&k) <= len).then_some(())?;
+        r.seek_relative(rec.len as i64).ok()?;
+        Some((k, rec))
+    };
+    while let Some((k, rec)) = next(at) {
+        at += rec.size(&k);
+        index.insert(k, rec);
+    }
+    Some((index, at))
+}
+
+/// Copies the records in `index` to a new file in the old one's place.
+fn compact(file: &Path, index: &mut HashMap<String, Rec>) -> std::io::Result<()> {
+    let tmp = file.with_extension("tmp");
+    let made = (|| {
+        let (mut from, mut to) = (File::open(file)?, BufWriter::new(File::create(&tmp)?));
+        to.write_all(MAGIC)?;
+        let mut live: Vec<(&String, &mut Rec)> = index.iter_mut().collect();
+        live.sort_unstable_by_key(|r| r.1.at);
+        let (mut at, mut moved) = (MAGIC.len() as u64, Vec::with_capacity(live.len()));
+        for (k, r) in &live {
+            from.seek(SeekFrom::Start(r.at))?;
+            if std::io::copy(&mut (&mut from).take(r.size(k)), &mut to)? != r.size(k) {
+                return Err(std::io::ErrorKind::UnexpectedEof.into());
             }
-            let mut k = vec![0u8; u16::from_le_bytes(h) as usize];
-            let mut rest = [0u8; 8];
-            if r.read_exact(&mut k).is_err() || r.read_exact(&mut rest).is_err() {
-                break;
-            }
-            let w = u16::from_le_bytes([rest[0], rest[1]]);
-            let hh = u16::from_le_bytes([rest[2], rest[3]]);
-            let n = u32::from_le_bytes([rest[4], rest[5], rest[6], rest[7]]);
-            let data_at = end + 2 + k.len() as u64 + 8;
-            if data_at + n as u64 > len || r.seek_relative(n as i64).is_err() {
-                break;
-            }
-            index.insert(String::from_utf8_lossy(&k).into_owned(), (data_at, w, hh, n));
-            end = data_at + n as u64;
+            moved.push(at);
+            at += r.size(k);
         }
-        if end < len {
-            if let Ok(f) = OpenOptions::new().write(true).open(&file) {
-                let _ = f.set_len(end);
-            }
+        to.into_inner().map_err(|e| e.into_error())?;
+        std::fs::rename(&tmp, file)?;
+        live.into_iter().zip(moved).for_each(|((_, r), at)| r.at = at);
+        Ok(())
+    })();
+    if made.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    made
+}
+
+impl Cache {
+    /// Reads the keys (skipping the data); what is long unused goes, a damaged tail is cut off.
+    fn open(file: PathBuf, today: u32) -> Cache {
+        let Some((mut index, end)) = scan(&file) else {
+            let _ = std::fs::remove_file(&file);
+            return Cache { file, index: HashMap::new() };
+        };
+        index.retain(|_, r| today.saturating_sub(r.day) < KEEP_DAYS);
+        let live: u64 = index.iter().map(|(k, r)| r.size(k)).sum();
+        if MAGIC.len() as u64 + live < end {
+            // Failed (another window reads it): the next start tries again.
+            let _ = compact(&file, &mut index);
+        } else if let Ok(f) = OpenOptions::new().write(true).open(&file) {
+            let _ = f.set_len(end);
+        }
+        Cache { file, index }
+    }
+
+    fn put(&mut self, k: String, pic: &Pic, z: &[u8], today: u32) {
+        if std::fs::metadata(&self.file).is_ok_and(|m| m.len() > LIMIT) {
+            let _ = std::fs::remove_file(&self.file);
+            self.index.clear();
+        }
+        let Ok(mut f) = OpenOptions::new().create(true).append(true).open(&self.file) else { return };
+        // The real end: another window of the app may have added to it.
+        let Ok(mut at) = f.seek(SeekFrom::End(0)) else { return };
+        let mut b = Vec::new();
+        if at == 0 {
+            b.extend_from_slice(MAGIC);
+            at = MAGIC.len() as u64;
+        }
+        let rec = Rec { at, day: today, w: pic.w as u16, h: pic.h as u16, len: z.len() as u32 };
+        b.extend(rec.head(&k));
+        b.extend_from_slice(z);
+        if f.write_all(&b).is_ok() {
+            self.index.insert(k, rec);
         }
     }
-    Cache { file, index, end }
+}
+
+/// The picture of a record, which is marked as used today.
+fn read(file: &Path, k: &str, rec: Rec, today: u32) -> Option<Pic> {
+    let mark = rec.day != today;
+    let mut f = OpenOptions::new().read(true).write(mark).open(file).ok()?;
+    f.seek(SeekFrom::Start(rec.at)).ok()?;
+    let mut b = vec![0u8; rec.size(k) as usize];
+    f.read_exact(&mut b).ok()?;
+    // Another window may have rewritten the file; the day is not compared, it may have been marked there.
+    let head = rec.head(k);
+    if b[4..head.len()] != head[4..] {
+        return None;
+    }
+    if mark && f.seek(SeekFrom::Start(rec.at)).is_ok() {
+        let _ = f.write_all(&today.to_le_bytes());
+    }
+    let (w, h) = (rec.w as usize, rec.h as usize);
+    let mut rgba = Vec::with_capacity(w * h * 4);
+    flate2::read::DeflateDecoder::new(&b[head.len()..]).read_to_end(&mut rgba).ok()?;
+    (rgba.len() == w * h * 4).then_some(Pic { w, h, rgba })
 }
 
 pub fn get(kind: Kind, path: &Path) -> Option<Pic> {
-    let k = key(kind, path)?;
-    let (at, w, h, n) = with(|c| c.index.get(&k).copied())?;
-    let mut f = File::open(with(|c| c.file.clone())).ok()?;
-    f.seek(SeekFrom::Start(at)).ok()?;
-    let mut z = vec![0u8; n as usize];
-    f.read_exact(&mut z).ok()?;
-    let mut rgba = Vec::with_capacity(w as usize * h as usize * 4);
-    flate2::read::DeflateDecoder::new(&z[..]).read_to_end(&mut rgba).ok()?;
-    (rgba.len() == w as usize * h as usize * 4).then_some(Pic { w: w as usize, h: h as usize, rgba })
+    let (k, today) = (key(kind, path)?, today());
+    let (file, rec) = with(|c| {
+        let r = c.index.get_mut(&k)?;
+        let old = *r;
+        r.day = today;
+        Some((c.file.clone(), old))
+    })?;
+    read(&file, &k, rec, today)
+}
+
+fn deflate(rgba: &[u8]) -> Option<Vec<u8>> {
+    let mut z = flate2::write::DeflateEncoder::new(Vec::new(), flate2::Compression::fast());
+    z.write_all(rgba).ok()?;
+    z.finish().ok()
 }
 
 pub fn put(kind: Kind, path: &Path, pic: &Pic) {
@@ -108,31 +231,8 @@ pub fn put(kind: Kind, path: &Path, pic: &Pic) {
     if pic.w > u16::MAX as usize || pic.h > u16::MAX as usize || k.len() > u16::MAX as usize {
         return;
     }
-    let mut z = flate2::write::DeflateEncoder::new(Vec::new(), flate2::Compression::fast());
-    if z.write_all(&pic.rgba).is_err() {
-        return;
-    }
-    let Ok(z) = z.finish() else { return };
-    with(|c| {
-        if c.end > LIMIT {
-            let _ = std::fs::remove_file(&c.file);
-            c.index.clear();
-            c.end = 0;
-        }
-        let Ok(mut f) = OpenOptions::new().create(true).append(true).open(&c.file) else { return };
-        let mut rec = Vec::with_capacity(12 + k.len() + z.len());
-        rec.extend_from_slice(&(k.len() as u16).to_le_bytes());
-        rec.extend_from_slice(k.as_bytes());
-        rec.extend_from_slice(&(pic.w as u16).to_le_bytes());
-        rec.extend_from_slice(&(pic.h as u16).to_le_bytes());
-        rec.extend_from_slice(&(z.len() as u32).to_le_bytes());
-        rec.extend_from_slice(&z);
-        if f.write_all(&rec).is_ok() {
-            let data_at = c.end + 2 + k.len() as u64 + 8;
-            c.index.insert(k, (data_at, pic.w as u16, pic.h as u16, z.len() as u32));
-            c.end = data_at + z.len() as u64;
-        }
-    });
+    let Some(z) = deflate(&pic.rgba) else { return };
+    with(|c| c.put(k, pic, &z, today()));
 }
 
 /// Cached picture, else `make()` (slow: call on a thread) stored for next time.
@@ -250,32 +350,86 @@ mod tests {
         assert!(p.rgba.chunks(4).any(|c| c[3] == 255));
     }
 
+    fn dir(name: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!("sc_iconcache_{name}_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        d
+    }
+    /// A picture that tells which one it is, too varied to pack away.
+    fn pic(n: u8) -> Pic {
+        Pic { w: 8, h: 4, rgba: (0..128u8).map(|i| i.wrapping_mul(37) ^ n).collect() }
+    }
+    fn put(c: &mut Cache, k: &str, n: u8, day: u32) {
+        let p = pic(n);
+        c.put(k.into(), &p, &deflate(&p.rgba).unwrap(), day);
+    }
+    fn seen(c: &Cache, k: &str, day: u32) -> Option<u8> {
+        read(&c.file, k, *c.index.get(k)?, day).map(|p| p.rgba[0])
+    }
+
     #[test]
-    fn roundtrip_and_reopen() {
-        let dir = std::env::temp_dir().join(format!("sc_iconcache_{}", std::process::id()));
-        let _ = std::fs::create_dir_all(&dir);
-        let src = dir.join("a.png");
-        std::fs::write(&src, b"x").unwrap();
-        let file = dir.join("cache.bin");
-        let pic = Pic { w: 2, h: 1, rgba: vec![1, 2, 3, 4, 5, 6, 7, 8] };
-        // Drive a private cache instead of the global one.
-        let mut c = open(file.clone());
-        let k = key(Kind::Thumb, &src).unwrap();
-        let mut z = flate2::write::DeflateEncoder::new(Vec::new(), flate2::Compression::fast());
-        z.write_all(&pic.rgba).unwrap();
-        let z = z.finish().unwrap();
-        let mut rec = Vec::new();
-        rec.extend_from_slice(&(k.len() as u16).to_le_bytes());
-        rec.extend_from_slice(k.as_bytes());
-        rec.extend_from_slice(&2u16.to_le_bytes());
-        rec.extend_from_slice(&1u16.to_le_bytes());
-        rec.extend_from_slice(&(z.len() as u32).to_le_bytes());
-        rec.extend_from_slice(&z);
-        std::fs::write(&file, [&rec[..], &[9, 9, 9]].concat()).unwrap();
-        c = open(c.file);
-        assert_eq!(c.index.len(), 1);
-        // The damaged tail was cut.
-        assert_eq!(std::fs::metadata(&file).unwrap().len(), rec.len() as u64);
-        let _ = std::fs::remove_dir_all(&dir);
+    fn unused_pictures_go_after_30_days() {
+        let d = dir("days");
+        let file = d.join("cache.bin");
+        let mut c = Cache::open(file.clone(), 100);
+        for (k, n) in [("old", 1), ("used", 2), ("new", 3)] {
+            put(&mut c, k, n, if k == "new" { 101 } else { 100 });
+        }
+        // Looked at later: the 30 days start again.
+        assert_eq!(seen(&c, "used", 120), Some(2));
+        let full = std::fs::metadata(&file).unwrap().len();
+        // The 29th day keeps all, the 30th does not.
+        assert_eq!(Cache::open(file.clone(), 129).index.len(), 3);
+        assert_eq!(std::fs::metadata(&file).unwrap().len(), full);
+        let mut c = Cache::open(file.clone(), 130);
+        assert_eq!((seen(&c, "old", 130), seen(&c, "used", 130), seen(&c, "new", 130)), (None, Some(2), Some(3)));
+        assert!(std::fs::metadata(&file).unwrap().len() < full && !file.with_extension("tmp").exists());
+        // The rewritten file takes new ones and opens again.
+        put(&mut c, "next", 4, 131);
+        let c = Cache::open(file.clone(), 131);
+        assert_eq!((seen(&c, "used", 131), seen(&c, "new", 131), seen(&c, "next", 131)), (Some(2), Some(3), Some(4)));
+        // All of them unused.
+        assert!(Cache::open(file.clone(), 200).index.is_empty());
+        assert_eq!(std::fs::metadata(&file).unwrap().len(), MAGIC.len() as u64);
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn damaged_and_foreign_files() {
+        let d = dir("damaged");
+        let file = d.join("cache.bin");
+        let mut c = Cache::open(file.clone(), 100);
+        put(&mut c, "a", 1, 100);
+        let len = std::fs::metadata(&file).unwrap().len();
+        OpenOptions::new().append(true).open(&file).unwrap().write_all(&[9, 9, 9]).unwrap();
+        let c = Cache::open(file.clone(), 100);
+        assert_eq!((seen(&c, "a", 100), std::fs::metadata(&file).unwrap().len()), (Some(1), len), "the tail is cut");
+        // A file of the version before starts over.
+        std::fs::write(&file, b"\x05\0i|1|2rest").unwrap();
+        let mut c = Cache::open(file.clone(), 100);
+        assert!(c.index.is_empty());
+        put(&mut c, "b", 2, 100);
+        assert_eq!(seen(&Cache::open(file, 100), "b", 100), Some(2));
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    /// Two windows of the app on one file: never another file's picture.
+    #[test]
+    fn two_windows() {
+        let d = dir("two");
+        let file = d.join("cache.bin");
+        let mut a = Cache::open(file.clone(), 100);
+        put(&mut a, "a", 1, 100);
+        put(&mut a, "b", 2, 120);
+        let mut b = Cache::open(file.clone(), 120);
+        put(&mut a, "c", 3, 120);
+        put(&mut b, "d", 4, 120);
+        assert_eq!((seen(&a, "c", 120), seen(&b, "d", 120), seen(&b, "b", 120)), (Some(3), Some(4), Some(2)));
+        // A third one drops "a" and moves the rest.
+        let c = Cache::open(file, 130);
+        assert_eq!((seen(&c, "b", 130), seen(&c, "c", 130), seen(&c, "d", 130)), (Some(2), Some(3), Some(4)));
+        assert_eq!((seen(&a, "a", 130), seen(&a, "b", 130)), (None, None));
+        std::fs::remove_dir_all(&d).unwrap();
     }
 }

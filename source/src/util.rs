@@ -63,7 +63,7 @@ pub fn exe_dir() -> PathBuf {
 
 pub const APP_NAME: &str = "Sloppy Disk";
 /// Shown version; Cargo needs semver, this one is the release name.
-pub const VERSION: &str = "0.89g";
+pub const VERSION: &str = "0.90a";
 pub const AUTHOR: &str = "Tanathy";
 pub const DONATE_URL: &str = "https://ko-fi.com/tanathy";
 
@@ -411,7 +411,7 @@ pub fn launch(file: &Path, args: &str, dir: &Path, show: u8, admin: bool) -> Res
     shell_execute(admin.then_some("runas"), file.as_os_str(), args, Some(dir), sw, 0)
 }
 
-/// TC file mask: "*.txt *.doc|*.bak" (include|exclude, space or ; separated).
+/// File mask: "*.txt *.doc|*.bak" (include|exclude, space or ; separated).
 /// A leading '<' makes the rest a regular expression (case-insensitive).
 pub struct Mask {
     inc: Vec<String>,

@@ -1,13 +1,14 @@
-//! Ctrl+M: Multi-Rename tool. Name/extension masks with TC placeholders, search
+//! Ctrl+M: Multi-Rename tool. Name/extension masks with placeholders, search
 //! and replace (optionally a regular expression), case change and a counter.
 //! The preview is rebuilt only when an input changes; sizes and dates are read once.
 //! The window stays open after renaming, so the last run can be undone.
 
 use crate::i18n::{tr, trf};
-use crate::{theme, util};
+use crate::{presets, theme, util};
 use guirust::geom::{pos, vec2, Rect};
 use guirust::ui::{Id, RichText, ScrollArea, TextEdit, Ui, Window};
 use guirust::keyboard::{Key, NamedKey};
+use sc_api::look;
 use std::path::{Path, PathBuf};
 
 pub enum Out {
@@ -331,157 +332,140 @@ impl MultiRename {
         let mut out = Out::None;
         let mut open = true;
         let (mut run, mut undo) = (false, false);
-        Window::new(tr("mr_title")).id("mr_window").detached(crate::detached()).open(&mut open).width(820.0).show(ui, |ui| {
+        look::dialog(ui, Window::new(tr("mr_title")).id("mr_window").detached(crate::detached()).open(&mut open).width(820.0), |ui| {
             let m = &mut self.m;
-            let (presets, preset_name, refocus_next) = (&mut self.presets, &mut self.preset_name, &mut self.refocus);
+            let (saved, preset_name, refocus_next) = (&mut self.presets, &mut self.preset_name, &mut self.refocus);
             let field = |ui: &mut Ui, s: &mut String, salt: &str| {
                 let w = ui.available_width();
                 // Stable ids: a form row's own id follows its position.
                 TextEdit::new(s).id(Id::new(salt)).width(w).show(ui)
             };
-            ui.columns(2, |cols| {
-                let (l, r) = cols.split_at_mut(1);
-                let (ui, ur) = (&mut l[0], &mut r[0]);
-                ui.form_row(tr("mr_name"), LABEL_W, |ui| {
-                    field(ui, &mut m.name, "mr_name");
-                    if first || refocus {
-                        ui.memory().request_focus(Id::new("mr_name"));
-                    }
-                    ui.horizontal(|ui| {
-                        for ph in PLACEHOLDERS {
-                            let b = ui.small_button(ph);
-                            hit(ph, b.rect);
-                            if b.clicked {
-                                m.name.push_str(ph);
-                                *refocus_next = true;
+            look::sections(ui, &[tr("name"), tr("mr_group_replace")], |ui, i| {
+                if i == 0 {
+                    ui.form_row(tr("mr_name"), LABEL_W, |ui| {
+                        field(ui, &mut m.name, "mr_name");
+                        if first || refocus {
+                            ui.memory().request_focus(Id::new("mr_name"));
+                        }
+                        // One line in the usual window.
+                        let (spacing, padding) = (ui.style().spacing.x, ui.style().padding.x);
+                        (ui.style_mut().spacing.x, ui.style_mut().padding.x) = (1.0, 3.0);
+                        ui.horizontal(|ui| {
+                            for ph in PLACEHOLDERS {
+                                let b = ui.small_button(ph);
+                                hit(ph, b.rect);
+                                if b.clicked {
+                                    m.name.push_str(ph);
+                                    *refocus_next = true;
+                                }
                             }
-                        }
+                        });
+                        (ui.style_mut().spacing.x, ui.style_mut().padding.x) = (spacing, padding);
                     });
-                });
-                ui.form_row(tr("mr_ext"), LABEL_W, |ui| field(ui, &mut m.ext, "mr_ext"));
-                ui.form_row(tr("mr_case"), LABEL_W, |ui| {
-                    let names = [tr("mr_case_keep"), tr("mr_case_lower"), tr("mr_case_upper"), tr("mr_case_first")];
-                    let w = ui.available_width();
-                    ui.combo_box("mr_case_combo", names[m.case], w, |ui| {
-                        for (i, n) in names.iter().enumerate() {
-                            ui.selectable_value(&mut m.case, i, *n);
-                        }
-                    });
-                });
-                let ui = ur;
-                ui.form_row(tr("mr_search"), LABEL_W, |ui| field(ui, &mut m.search, "mr_search"));
-                ui.form_row(tr("mr_replace"), LABEL_W, |ui| field(ui, &mut m.replace, "mr_replace"));
-                ui.form_row("", LABEL_W, |ui| ui.checkbox(&mut m.regex, tr("mr_regex")));
-                ui.form_row(tr("mr_counter"), LABEL_W, |ui| {
-                    ui.horizontal(|ui| {
-                        TextEdit::new(&mut m.start).id(Id::new("mr_start")).width(56.0).show(ui);
-                        ui.label_dim(tr("mr_step"));
-                        TextEdit::new(&mut m.step).id(Id::new("mr_step")).width(44.0).show(ui);
-                        ui.label_dim(tr("mr_digits"));
-                        TextEdit::new(&mut m.digits).id(Id::new("mr_digits")).width(36.0).show(ui);
-                    });
-                });
-            });
-            ui.form_row(tr("mr_presets"), LABEL_W, |ui| {
-                ui.horizontal(|ui| {
-                    let mut load = None;
-                    ui.combo_box("mr_preset", preset_name.as_str(), 180.0, |ui| {
-                        for (i, (n, _)) in presets.iter().enumerate() {
-                            if ui.selectable(n == preset_name, n.as_str()).clicked {
-                                load = Some(i);
+                    ui.form_row(tr("mr_ext"), LABEL_W, |ui| field(ui, &mut m.ext, "mr_ext"));
+                    ui.form_row(tr("mr_case"), LABEL_W, |ui| {
+                        let names = [tr("mr_case_keep"), tr("mr_case_lower"), tr("mr_case_upper"), tr("mr_case_first")];
+                        let w = ui.available_width();
+                        ui.combo_box("mr_case_combo", names[m.case], w, |ui| {
+                            for (i, n) in names.iter().enumerate() {
+                                ui.selectable_value(&mut m.case, i, *n);
                             }
-                        }
+                        });
                     });
-                    if let Some(i) = load {
-                        *preset_name = presets[i].0.clone();
-                        *m = presets[i].1.clone();
-                    }
-                    TextEdit::new(preset_name).id(Id::new("mr_preset_name")).width(160.0).show(ui);
-                    let name = preset_name.trim().replace(['[', ']'], "");
-                    ui.set_enabled(!name.is_empty());
-                    if ui.button(tr("save")).clicked {
-                        match presets.iter_mut().find(|(n, _)| *n == name) {
-                            Some(p) => p.1 = m.clone(),
-                            None => presets.push((name.clone(), m.clone())),
-                        }
-                        save_presets(presets);
-                    }
-                    ui.set_enabled(presets.iter().any(|(n, _)| *n == name));
-                    if ui.button(tr("delete")).clicked {
-                        presets.retain(|(n, _)| *n != name);
-                        save_presets(presets);
-                        preset_name.clear();
-                    }
-                    ui.set_enabled(true);
-                });
+                } else {
+                    ui.form_row(tr("mr_search"), LABEL_W, |ui| field(ui, &mut m.search, "mr_search"));
+                    ui.form_row(tr("mr_replace"), LABEL_W, |ui| field(ui, &mut m.replace, "mr_replace"));
+                    ui.form_row("", LABEL_W, |ui| ui.checkbox(&mut m.regex, tr("mr_regex")));
+                    ui.form_row(tr("mr_counter"), LABEL_W, |ui| {
+                        ui.horizontal(|ui| {
+                            TextEdit::new(&mut m.start).id(Id::new("mr_start")).width(56.0).show(ui);
+                            ui.label_dim(tr("mr_step"));
+                            TextEdit::new(&mut m.step).id(Id::new("mr_step")).width(44.0).show(ui);
+                            ui.label_dim(tr("mr_digits"));
+                            TextEdit::new(&mut m.digits).id(Id::new("mr_digits")).width(36.0).show(ui);
+                        });
+                    });
+                }
             });
-            ui.add_space(6.0);
+            look::heading(ui, tr("preview"), |ui| {
+                match presets::ui(ui, "mr", tr("mr_presets"), saved, preset_name, m) {
+                    presets::Act::Load(masks) => *m = masks,
+                    presets::Act::Changed => save_presets(saved),
+                    presets::Act::None => {}
+                }
+            });
             self.update();
-            let row = theme::l().row_height;
-            // Column edges as fractions of the row: old, new, size, date (, location).
-            let cols: &[f32] = if self.several_dirs { &[0.0, 0.24, 0.48, 0.58, 0.76, 1.0] } else { &[0.0, 0.32, 0.64, 0.76, 1.0] };
-            let cell = |r: Rect, i: usize| Rect::from_min_max(pos(r.left() + r.width() * cols[i] + 4.0, r.top()), pos(r.left() + r.width() * cols[i + 1] - 8.0, r.bottom()));
-            {
-                // The rows end before the scroll bar's strip.
-                let w = ui.available_width();
-                let r = Rect::from_min_size(ui.allocate(vec2(w, row)).min, vec2(w - ui.style().bar_room(), row));
-                let mut heads = vec![tr("mr_old"), tr("mr_new"), tr("size"), tr("modified")];
-                if self.several_dirs {
-                    heads.push(tr("mr_location"));
-                }
-                for (i, h) in heads.iter().enumerate() {
-                    let cr = cell(r, i);
-                    let p = ui.painter().with_clip(cr);
-                    if i == 2 {
-                        crate::gfx::text_right(&p, cr.right(), r.center().y, h, c.text_dim);
-                    } else {
-                        crate::gfx::text_left(&p, cr.left(), r.center().y, h, c.text_dim);
-                    }
-                }
-            }
-            let (rows, preview, several) = (&self.rows, &self.preview, self.several_dirs);
-            // One allocation per row: a row taller than `row` breaks the virtual list.
-            ScrollArea::vertical().id("mr_list").max_height(320.0).show_rows(ui, row, rows.len(), |ui, range| {
-                for i in range {
+            let spacing = ui.style().spacing.y;
+            look::card_m(ui, 0.0, |ui| {
+                ui.style_mut().spacing.y = 0.0;
+                let row = theme::l().row_height;
+                // Column edges as fractions of the row: old, new, size, date (, location).
+                let cols: &[f32] = if self.several_dirs { &[0.0, 0.24, 0.48, 0.58, 0.76, 1.0] } else { &[0.0, 0.32, 0.64, 0.76, 1.0] };
+                let cell = |r: Rect, i: usize| {
+                    let (x, w) = (r.left() + look::INSET, r.width() - look::INSET);
+                    Rect::from_min_max(pos(x + w * cols[i], r.top()), pos(x + w * cols[i + 1] - 12.0, r.bottom()))
+                };
+                {
+                    // The rows end before the scroll bar's strip.
                     let w = ui.available_width();
-                    let r = ui.allocate(vec2(w, row));
-                    let y = r.center().y;
-                    let rw = &rows[i];
-                    let old = rw.path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-                    let (txt, col) = match &preview[i] {
-                        Ok(n) if *n == old => (n.clone(), c.text_dim),
-                        Ok(n) => (n.clone(), c.text),
-                        Err(e) => (e.clone(), c.text),
-                    };
-                    let text = |i: usize, s: &str, col| {
+                    let r = Rect::from_min_size(ui.allocate(vec2(w, row)).min, vec2(w - ui.style().bar_room(), row));
+                    let mut heads = vec![tr("mr_old"), tr("mr_new"), tr("size"), tr("modified")];
+                    if self.several_dirs {
+                        heads.push(tr("mr_location"));
+                    }
+                    for (i, h) in heads.iter().enumerate() {
                         let cr = cell(r, i);
-                        crate::gfx::text_left(&ui.painter().with_clip(cr), cr.left(), y, s, col);
-                    };
-                    text(0, &old, c.text_dim);
-                    text(1, &txt, col);
-                    let cr = cell(r, 2);
-                    crate::gfx::text_right(&ui.painter().with_clip(cr), cr.right(), y, &rw.size, c.text_dim);
-                    text(3, &rw.date, c.text_dim);
-                    if several {
-                        text(4, &rw.path.parent().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default(), c.text_dim);
+                        let p = ui.painter().with_clip(cr);
+                        if i == 2 {
+                            crate::gfx::text_right(&p, cr.right(), r.center().y, h, c.text_dim);
+                        } else {
+                            crate::gfx::text_left(&p, cr.left(), r.center().y, h, c.text_dim);
+                        }
                     }
                 }
+                let (rows, preview, several) = (&self.rows, &self.preview, self.several_dirs);
+                // One allocation per row: a row taller than `row` breaks the virtual list.
+                ScrollArea::vertical().id("mr_list").max_height(320.0).show_rows(ui, row, rows.len(), |ui, range| {
+                    for i in range {
+                        let w = ui.available_width();
+                        let r = ui.allocate(vec2(w, row));
+                        let y = r.center().y;
+                        let rw = &rows[i];
+                        let old = rw.path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                        let (txt, col) = match &preview[i] {
+                            Ok(n) if *n == old => (n.clone(), c.text_dim),
+                            Ok(n) => (n.clone(), c.text),
+                            Err(e) => (e.clone(), c.text),
+                        };
+                        let text = |i: usize, s: &str, col| {
+                            let cr = cell(r, i);
+                            crate::gfx::text_left(&ui.painter().with_clip(cr), cr.left(), y, s, col);
+                        };
+                        text(0, &old, c.text_dim);
+                        text(1, &txt, col);
+                        let cr = cell(r, 2);
+                        crate::gfx::text_right(&ui.painter().with_clip(cr), cr.right(), y, &rw.size, c.text_dim);
+                        text(3, &rw.date, c.text_dim);
+                        if several {
+                            text(4, &rw.path.parent().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default(), c.text_dim);
+                        }
+                    }
+                });
             });
-            ui.add_space(4.0);
-            ui.horizontal(|ui| {
+            ui.style_mut().spacing.y = spacing;
+            look::footer(ui, |ui| {
                 let ok = self.preview.iter().all(|p| p.is_ok());
-                ui.set_enabled(ok);
-                let b = ui.button(tr("mr_start_btn"));
+                let b = look::main_button(ui, tr("mr_start_btn"), ok);
                 hit("start", b.rect);
                 run = b.clicked;
+                if ui.button(tr("close")).clicked {
+                    out = Out::Close;
+                }
                 ui.set_enabled(!self.undo.is_empty());
                 let b = ui.button(tr("undo"));
                 hit("undo", b.rect);
                 undo = b.clicked;
                 ui.set_enabled(true);
-                if ui.button(tr("close")).clicked {
-                    out = Out::Close;
-                }
                 let status = match (self.preview.iter().find_map(|p| p.as_ref().err()), &self.status) {
                     (Some(e), _) => Some((e.as_str(), c.text)),
                     (None, Some(Err(e))) => Some((e.as_str(), c.text)),

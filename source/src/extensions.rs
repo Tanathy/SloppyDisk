@@ -170,8 +170,6 @@ pub fn viewer_presets() -> Vec<Preset> {
     &[
         ("IrfanView", r"C:\Program Files\IrfanView\i_view64.exe", "\"%F\""),
         ("IrfanView", r"C:\Program Files (x86)\IrfanView\i_view32.exe", "\"%F\""),
-        ("Total Commander Lister", r"C:\Program Files\totalcmd\TOTALCMD64.EXE", "/S=L \"%F\""),
-        ("Total Commander Lister", r"C:\totalcmd\TOTALCMD64.EXE", "/S=L \"%F\""),
     ]
     )
 }

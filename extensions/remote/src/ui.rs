@@ -1,12 +1,20 @@
 //! Third-column views: the connection manager (Ctrl+F) and URL download.
 
 use crate::store::{self, Conn, Proto};
-use guirust::ui::{TextEdit, Ui};
-use sc_api::{tr, trf, JobProgress, Outcome, Pane};
+use guirust::geom::{pos, vec2, Rect};
+use guirust::text::Family;
+use guirust::ui::{ScrollArea, Sense, TextEdit, Ui};
+use sc_api::{look, tr, trf, JobProgress, Outcome, Pane};
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 
+/// Width of the list of saved connections beside the form, and the least of the pane for it.
+const LIST_W: f32 = 190.0;
+const WIDE: f32 = 560.0;
+/// Label column, less in a narrow form.
 const LABEL_W: f32 = 200.0;
+/// Width of a number's field.
+const NUM_W: f32 = 64.0;
 
 pub struct Manager {
     sel: Option<usize>,
@@ -22,10 +30,18 @@ pub struct Manager {
     kex_all: Vec<String>,
     msg: String,
     out: Option<Outcome>,
+    /// Height the messages and buttons under the form took.
+    below: f32,
+}
+
+/// Row of a form, every label in the same column.
+fn row<R>(ui: &mut Ui, label: &str, f: impl FnOnce(&mut Ui) -> R) -> R {
+    let inner = ui.available_width() - ui.style().padding.x * 2.0;
+    ui.form_row(label, LABEL_W.min(inner * 0.4), f)
 }
 
 fn field(ui: &mut Ui, label: &str, text: &mut String, password: bool) {
-    ui.form_row(label, LABEL_W, |ui| {
+    row(ui, label, |ui| {
         let w = ui.available_width();
         TextEdit::new(text).password(password).width(w).show(ui);
     });
@@ -46,6 +62,7 @@ impl Manager {
             kex_all: crate::ssh::kex_algorithms(),
             msg: String::new(),
             out: None,
+            below: 0.0,
         };
         if !fresh && store::with(|s| !s.conns.is_empty()) {
             m.select(0);
@@ -131,17 +148,102 @@ impl Manager {
     }
 
     fn locked_ui(&mut self, ui: &mut Ui) {
-        ui.label(tr("rm_locked"));
-        ui.add_space(6.0);
-        if ui.button(tr("rm_unlock")).clicked {
-            sc_api::vault().ask_unlock();
+        ui.label_wrapped(tr("rm_locked"));
+        look::footer(ui, |ui| {
+            if look::main_button(ui, tr("rm_unlock"), true).clicked {
+                sc_api::vault().ask_unlock();
+            }
+        });
+    }
+
+    /// The saved connections; a double click connects.
+    fn list_ui(&mut self, ui: &mut Ui) {
+        let names: Vec<(String, &'static str)> = store::with(|s| s.conns.iter().map(|c| (c.name.clone(), c.proto.label())).collect());
+        let online = crate::pool::connected();
+        look::heading(ui, tr("rm_connections"), |_| {});
+        if !names.is_empty() {
+            let (mut pick, mut open) = (None, false);
+            look::card_m(ui, 0.0, |ui| {
+                let gap = std::mem::take(&mut ui.style_mut().spacing.y);
+                for (i, (name, proto)) in names.iter().enumerate() {
+                    let r = conn_row(ui, i, name, proto, self.sel == Some(i), online.contains(name));
+                    if r.clicked || r.double_clicked {
+                        (pick, open) = (Some(i), r.double_clicked);
+                    }
+                }
+                ui.style_mut().spacing.y = gap;
+            });
+            if let Some(i) = pick {
+                self.select(i);
+                if open {
+                    self.connect(i);
+                }
+            }
+        }
+        if look::on_page(ui, |ui| ui.button(tr("rm_new")).clicked) {
+            *self = Manager { below: self.below, ..Manager::new(true) };
         }
     }
 
+    fn connect(&mut self, i: usize) {
+        let name = store::with(|s| s.conns[i].name.clone());
+        crate::links::set_on(&name);
+        self.out = Some(Outcome::Navigate(crate::pool::path_of(&name, "")));
+    }
+
+    fn delete(&mut self) {
+        let i = self.sel.take().unwrap_or(0);
+        let r = store::with(|s| {
+            if i < s.conns.len() {
+                let c = s.conns.remove(i);
+                crate::pool::disconnect(&c.name);
+            }
+            s.save()
+        });
+        self.report(r, tr("rm_deleted"));
+        self.edit = Conn::new(String::new());
+        (sc_api::host().notify)();
+    }
+
+    /// What happened last, then the buttons.
+    fn footer_ui(&mut self, ui: &mut Ui) {
+        for m in [self.msg.clone(), crate::status()] {
+            if !m.is_empty() {
+                ui.label_wrapped(&m);
+            }
+        }
+        look::footer(ui, |ui| {
+            if look::main_button(ui, tr("rm_connect"), true).clicked {
+                if let Some(i) = self.save() {
+                    self.connect(i);
+                }
+            }
+            if ui.button(tr("rm_save")).clicked && self.save().is_some() {
+                (sc_api::host().notify)();
+            }
+            if crate::pool::connected().contains(&self.edit.name) && ui.button(tr("rm_disconnect")).clicked {
+                crate::links::disconnect(&self.edit.name);
+                self.msg = trf("rm_disconnected", &[&self.edit.name]);
+                (sc_api::host().notify)();
+            }
+            if self.sel.is_some() && ui.button(tr("rm_delete")).clicked {
+                self.delete();
+            }
+        });
+    }
+
     fn form_ui(&mut self, ui: &mut Ui) {
+        look::section(ui, tr("rm_edit"), |ui| self.address_ui(ui));
+        look::section(ui, tr("rm_sec_reconnect"), |ui| self.reconnect_ui(ui));
+        if self.edit.proto.is_ssh() {
+            look::section(ui, tr("rm_sec_ssh"), |ui| self.ssh_ui(ui));
+        }
+    }
+
+    fn address_ui(&mut self, ui: &mut Ui) {
         let e = &mut self.edit;
         field(ui, tr("rm_f_name"), &mut e.name, false);
-        ui.form_row(tr("rm_f_proto"), LABEL_W, |ui| {
+        row(ui, tr("rm_f_proto"), |ui| {
             let w = ui.available_width();
             ui.combo_box("rm-proto", e.proto.label(), w, |ui| {
                 for p in Proto::ALL {
@@ -156,9 +258,13 @@ impl Manager {
             ui.info_note(guirust::ui::Note::Warn, tr("rm_plaintext"));
         }
         let host_label = if e.proto == Proto::S3 { tr("rm_f_endpoint") } else { tr("rm_f_host") };
-        field(ui, host_label, &mut e.host, false);
-        ui.form_row(tr("rm_f_port"), LABEL_W, |ui| {
-            TextEdit::new(&mut self.port).hint(&e.proto.default_port().to_string()).width(90.0).show(ui);
+        row(ui, host_label, |ui| {
+            ui.horizontal(|ui| {
+                let w = ui.available_width() - NUM_W - ui.style().spacing.x;
+                TextEdit::new(&mut e.host).width(w).show(ui);
+                let port = TextEdit::new(&mut self.port).hint(&e.proto.default_port().to_string()).width(NUM_W).show(ui);
+                ui.tooltip(&port, tr("rm_f_port"));
+            });
         });
         let (user_l, pass_l) = match e.proto {
             Proto::S3 => (tr("rm_f_access_key"), tr("rm_f_secret_key")),
@@ -167,97 +273,123 @@ impl Manager {
         };
         field(ui, user_l, &mut e.user, false);
         field(ui, pass_l, &mut e.password, true);
+        if e.proto.is_ssh() {
+            field(ui, tr("rm_f_key_file"), &mut e.key_file, false);
+        }
         let path_l = if e.proto == Proto::S3 { tr("rm_f_bucket_path") } else { tr("rm_f_path") };
         field(ui, path_l, &mut e.path, false);
         match e.proto {
-            p if p.is_ssh() => {
-                field(ui, tr("rm_f_key_file"), &mut e.key_file, false);
-                if !e.host_key.is_empty() {
-                    ui.form_row(tr("rm_f_host_key"), LABEL_W, |ui| {
-                        ui.horizontal(|ui| {
-                            ui.label_dim(format!("SHA256 {}…", &e.host_key[..e.host_key.len().min(24)]));
-                            // Accepts a new key on the next connect (the server was reinstalled).
-                            if ui.small_button(tr("rm_forget_key")).clicked {
-                                e.host_key.clear();
-                            }
-                        });
+            p if p.is_ssh() && !e.host_key.is_empty() => {
+                row(ui, tr("rm_f_host_key"), |ui| {
+                    ui.vertical(|ui| {
+                        ui.label_wrapped(&format!("SHA256 {}", e.host_key));
+                        // Accepts a new key on the next connect (the server was reinstalled).
+                        if ui.button(tr("rm_forget_key")).clicked {
+                            e.host_key.clear();
+                        }
                     });
-                }
+                });
             }
             Proto::Ftp | Proto::Ftps | Proto::FtpsImplicit => {
-                ui.form_row("", LABEL_W, |ui| {
-                    ui.checkbox(&mut e.passive, tr("rm_f_passive"));
-                });
+                row(ui, "", |ui| ui.checkbox(&mut e.passive, tr("rm_f_passive")));
             }
             Proto::S3 => {
                 field(ui, tr("rm_f_region"), &mut e.region, false);
-                ui.form_row("", LABEL_W, |ui| {
-                    ui.checkbox(&mut e.path_style, tr("rm_f_path_style"));
-                });
+                row(ui, "", |ui| ui.checkbox(&mut e.path_style, tr("rm_f_path_style")));
             }
             _ => {}
         }
-        let secs = |ui: &mut Ui, label: &str, text: &mut String, hint: &str| {
-            ui.form_row(label, LABEL_W, |ui| {
-                TextEdit::new(text).hint(hint).width(90.0).show(ui);
+    }
+
+    fn reconnect_ui(&mut self, ui: &mut Ui) {
+        let num = |ui: &mut Ui, label: &str, text: &mut String, hint: &str| {
+            row(ui, label, |ui| {
+                TextEdit::new(text).hint(hint).width(NUM_W).show(ui);
             });
         };
-        secs(ui, tr("rm_f_timeout"), &mut self.timeout, &store::TIMEOUT.to_string());
-        secs(ui, tr("rm_f_retries"), &mut self.retries, "0");
-        secs(ui, tr("rm_f_retry_wait"), &mut self.retry_wait, "0");
-        secs(ui, tr("rm_f_next_wait"), &mut self.next_wait, "0");
+        num(ui, tr("rm_f_retries"), &mut self.retries, "0");
+        num(ui, tr("rm_f_retry_wait"), &mut self.retry_wait, "0");
+        num(ui, tr("rm_f_next_wait"), &mut self.next_wait, "0");
         // FTP and SSH hold a connection; S3 and WebDAV open one per request.
-        if !matches!(e.proto, Proto::S3 | Proto::WebDav | Proto::WebDavs) {
-            secs(ui, tr("rm_f_idle_close"), &mut self.idle_close, "0");
-            secs(ui, tr("rm_f_keepalive"), &mut self.keepalive, "0");
+        if !matches!(self.edit.proto, Proto::S3 | Proto::WebDav | Proto::WebDavs) {
+            num(ui, tr("rm_f_idle_close"), &mut self.idle_close, "0");
+            num(ui, tr("rm_f_keepalive"), &mut self.keepalive, "0");
         }
-        if e.proto.is_ssh() {
-            ui.form_section(tr("rm_sec_ssh"));
-            ui.form_row(tr("rm_f_auth"), LABEL_W, |ui| {
-                ui.vertical(|ui| {
-                    ui.checkbox(&mut e.agent, tr("rm_f_agent"));
-                    ui.checkbox(&mut e.kbd, tr("rm_f_kbd"));
-                });
+        num(ui, tr("rm_f_timeout"), &mut self.timeout, &store::TIMEOUT.to_string());
+    }
+
+    fn ssh_ui(&mut self, ui: &mut Ui) {
+        let e = &mut self.edit;
+        row(ui, tr("rm_f_auth"), |ui| {
+            ui.vertical(|ui| {
+                ui.checkbox(&mut e.agent, tr("rm_f_agent"));
+                ui.checkbox(&mut e.kbd, tr("rm_f_kbd"));
             });
-            ui.form_row("", LABEL_W, |ui| {
-                ui.vertical(|ui| {
-                    ui.checkbox(&mut e.compress, tr("rm_f_compress"));
-                    if e.proto == Proto::Sftp {
-                        ui.checkbox(&mut e.scp_fallback, tr("rm_f_scp_fallback"));
-                    }
-                });
+        });
+        row(ui, "", |ui| {
+            ui.vertical(|ui| {
+                ui.checkbox(&mut e.compress, tr("rm_f_compress"));
+                if e.proto == Proto::Sftp {
+                    ui.checkbox(&mut e.scp_fallback, tr("rm_f_scp_fallback"));
+                }
             });
-            // Key exchange: the connection's order, then what it does not name.
-            let mut order: Vec<String> = e.kex.split(',').map(|k| k.trim().to_string()).filter(|k| self.kex_all.contains(k)).collect();
-            order.extend(self.kex_all.iter().filter(|k| !order.contains(k)).cloned().collect::<Vec<_>>());
-            let mut swap = None;
-            ui.form_row(tr("rm_f_kex"), LABEL_W, |ui| {
-                ui.vertical(|ui| {
-                    for (i, k) in order.iter().enumerate() {
-                        ui.horizontal(|ui| {
-                            ui.set_enabled(i > 0);
-                            if ui.small_button("▲").clicked {
-                                swap = Some((i, i - 1));
-                            }
-                            ui.set_enabled(i + 1 < order.len());
-                            if ui.small_button("▼").clicked {
-                                swap = Some((i, i + 1));
-                            }
-                            ui.set_enabled(true);
-                            ui.label(k.as_str());
-                        });
-                    }
-                    if !e.kex.is_empty() && ui.small_button(tr("rm_kex_default")).clicked {
-                        e.kex.clear();
-                    }
-                });
-            });
-            if let Some((a, b)) = swap {
-                order.swap(a, b);
-                e.kex = order.join(",");
+        });
+        // Key exchange: the connection's order, then what it does not name.
+        let mut order: Vec<String> = e.kex.split(',').map(|k| k.trim().to_string()).filter(|k| self.kex_all.contains(k)).collect();
+        order.extend(self.kex_all.iter().filter(|k| !order.contains(k)).cloned().collect::<Vec<_>>());
+        let mut swap = None;
+        // On lines of their own: the names are long.
+        row(ui, tr("rm_f_kex"), |ui| {
+            ui.set_enabled(!e.kex.is_empty());
+            if ui.button(tr("rm_kex_default")).clicked {
+                e.kex.clear();
             }
+            ui.set_enabled(true);
+        });
+        for (i, k) in order.iter().enumerate() {
+            look::line(ui, |ui| {
+                ui.set_enabled(i > 0);
+                if ui.small_button("▲").clicked {
+                    swap = Some((i, i - 1));
+                }
+                ui.set_enabled(i + 1 < order.len());
+                if ui.small_button("▼").clicked {
+                    swap = Some((i, i + 1));
+                }
+                ui.set_enabled(true);
+                ui.label(k.as_str());
+            });
+        }
+        if let Some((a, b)) = swap {
+            order.swap(a, b);
+            e.kex = order.join(",");
         }
     }
+}
+
+/// A saved connection: the name at the left (wrapped, never cut), the protocol at the
+/// right, and under the name that it is connected.
+fn conn_row(ui: &mut Ui, i: usize, name: &str, proto: &str, selected: bool, connected: bool) -> guirust::ui::Response {
+    let (fs, text, dim) = (ui.style().font_size, ui.style().text, ui.style().text_dim);
+    let p = ui.painter().clone();
+    let (th, pw) = (p.line_height(fs, Family::Proportional), p.text_width(proto, fs, Family::Proportional));
+    let w = ui.available_width();
+    let mut lines: Vec<(String, _)> = ui.wrap(name, fs, (w - pw - look::INSET * 3.0).max(40.0)).into_iter().map(|l| (l, text)).collect();
+    if connected {
+        lines.push((tr("rm_connected").into(), dim));
+    }
+    let one = ui.style().row_height;
+    let r = ui.allocate(vec2(w, one + (lines.len() - 1) as f32 * th));
+    let resp = ui.interact(r, ui.make_id(("rm-conn", i)), Sense::CLICK);
+    if selected || resp.hovered {
+        p.rect(r, 0.0, if selected { ui.style().active_bg } else { ui.style().hover });
+    }
+    let y = r.top() + (one - th) * 0.5;
+    for (k, (l, c)) in lines.iter().enumerate() {
+        p.text(pos(r.left() + look::INSET, y + k as f32 * th), l, fs, Family::Proportional, *c);
+    }
+    p.text(pos(r.right() - look::INSET - pw, y), proto, fs, Family::Proportional, dim);
+    resp
 }
 
 impl Pane for Manager {
@@ -266,86 +398,34 @@ impl Pane for Manager {
     }
 
     fn ui(&mut self, ui: &mut Ui) {
-        guirust::ui::ScrollArea::vertical().id("rm-manager").show(ui, |ui| {
-            if store::with(|s| s.locked) {
-                self.locked_ui(ui);
-            } else {
-                let names: Vec<(String, &'static str)> = store::with(|s| s.conns.iter().map(|c| (c.name.clone(), c.proto.label())).collect());
-                let online = crate::pool::connected();
-                ui.form_section(tr("rm_connections"));
-                let c = sc_api::palette();
-                for (i, (n, p)) in names.iter().enumerate() {
-                    let on = online.contains(n);
-                    ui.horizontal(|ui| {
-                        let r = ui.selectable(self.sel == Some(i), format!("{n}   ({p})"));
-                        if r.clicked {
-                            self.select(i);
-                        }
-                        if r.double_clicked {
-                            self.select(i);
-                            crate::links::set_on(n);
-                            self.out = Some(Outcome::Navigate(crate::pool::path_of(n, "")));
-                        }
-                        let (text, col) = if on { (tr("rm_connected"), c.accent) } else { (tr("rm_disconnected_state"), c.text_dim) };
-                        ui.label(guirust::ui::RichText::new(text).color(col));
-                        if on {
-                            let x = ui.small_button("×");
-                            ui.tooltip(&x, tr("rm_disconnect"));
-                            if x.clicked {
-                                crate::links::disconnect(n);
-                                (sc_api::host().notify)();
-                            }
-                        }
-                    });
-                }
-                ui.horizontal(|ui| {
-                    if ui.button(tr("rm_new")).clicked {
-                        *self = Manager { sel: None, ..Manager::new(true) };
-                    }
-                    if self.sel.is_some() && ui.button(tr("rm_delete")).clicked {
-                        let i = self.sel.take().unwrap_or(0);
-                        let r = store::with(|s| {
-                            if i < s.conns.len() {
-                                let c = s.conns.remove(i);
-                                crate::pool::disconnect(&c.name);
-                            }
-                            s.save()
-                        });
-                        self.report(r, tr("rm_deleted"));
-                        self.edit = Conn::new(String::new());
-                        (sc_api::host().notify)();
-                    }
-                });
-                ui.form_section(if self.sel.is_some() { tr("rm_edit") } else { tr("rm_new") });
-                self.form_ui(ui);
-                ui.add_space(6.0);
-                ui.horizontal(|ui| {
-                    if ui.button(tr("rm_connect")).clicked {
-                        if let Some(i) = self.save() {
-                            let c = store::with(|s| s.conns[i].clone());
-                            crate::links::set_on(&c.name);
-                            self.out = Some(Outcome::Navigate(crate::pool::path_of(&c.name, "")));
-                        }
-                    }
-                    if ui.button(tr("rm_save")).clicked && self.save().is_some() {
-                        (sc_api::host().notify)();
-                    }
-                    if online.contains(&self.edit.name) && ui.button(tr("rm_disconnect")).clicked {
-                        crate::links::disconnect(&self.edit.name);
-                        self.msg = trf("rm_disconnected", &[&self.edit.name]);
-                        (sc_api::host().notify)();
-                    }
-                });
-            }
-            if !self.msg.is_empty() {
-                ui.add_space(6.0);
-                ui.label_wrapped(&self.msg);
-            }
-            let st = crate::status();
-            if !st.is_empty() {
-                ui.label_wrapped(&st);
-            }
+        if store::with(|s| s.locked) {
+            return self.locked_ui(ui);
+        }
+        let area = ui.available_rect();
+        let split = (area.bottom() - self.below).max(area.top());
+        let part = |x0: f32, x1: f32| Rect::from_min_max(pos(x0, area.top()), pos(x1, split));
+        if area.width() >= WIDE {
+            let x = area.left() + LIST_W;
+            ui.scope_at(part(area.left(), x), "rm-list", |ui| ScrollArea::vertical().id("rm-list").show(ui, |ui| self.list_ui(ui)));
+            ui.scope_at(part(x + look::GAP, area.right()), "rm-form", |ui| ScrollArea::vertical().id("rm-form").show(ui, |ui| self.form_ui(ui)));
+        } else {
+            ui.scope_at(part(area.left(), area.right()), "rm-all", |ui| {
+                ScrollArea::vertical().id("rm-all").show(ui, |ui| {
+                    self.list_ui(ui);
+                    self.form_ui(ui);
+                })
+            });
+        }
+        let foot = Rect::from_min_max(pos(area.left(), split), area.max);
+        let used = ui.scope_at(foot, "rm-foot", |ui| {
+            self.footer_ui(ui);
+            ui.min_rect().bottom() - split
         });
+        ui.allocate(area.size());
+        if (used - self.below).abs() > 0.5 {
+            self.below = used;
+            ui.request_repaint();
+        }
     }
 
     fn take_outcome(&mut self) -> Option<Outcome> {
@@ -418,22 +498,22 @@ impl Pane for Login {
         if !self.why.is_empty() {
             ui.label_wrapped_color(&self.why, sc_api::palette().error);
         }
-        field(ui, tr("rm_f_user"), &mut self.user, false);
-        let mut enter = false;
-        ui.form_row(tr("rm_f_password"), LABEL_W, |ui| {
+        ui.add_space(4.0);
+        look::field(ui, tr("rm_f_user"), |ui| {
+            let w = ui.available_width();
+            TextEdit::new(&mut self.user).width(w).show(ui);
+        });
+        let enter = look::field(ui, tr("rm_f_password"), |ui| {
             let w = ui.available_width();
             let r = TextEdit::new(&mut self.password).password(true).width(w).show(ui);
-            enter = r.lost_focus && ui.input().key_pressed(&guirust::keyboard::Key::Named(guirust::keyboard::NamedKey::Enter));
+            r.lost_focus && ui.input().key_pressed(&guirust::keyboard::Key::Named(guirust::keyboard::NamedKey::Enter))
         });
-        ui.form_row("", LABEL_W, |ui| {
-            ui.checkbox(&mut self.remember, tr("rm_login_remember"));
-        });
-        ui.horizontal(|ui| {
-            ui.set_enabled(!self.user.trim().is_empty());
-            if ui.button(tr("rm_connect")).clicked || (enter && !self.user.trim().is_empty()) {
+        ui.checkbox(&mut self.remember, tr("rm_login_remember"));
+        look::footer(ui, |ui| {
+            let ready = !self.user.trim().is_empty();
+            if look::main_button(ui, tr("rm_connect"), ready).clicked || (enter && ready) {
                 self.accept();
             }
-            ui.set_enabled(true);
             if ui.button(tr("cancel")).clicked {
                 // Back out of the folder that cannot be listed.
                 self.out = Some(Outcome::Navigate(PathBuf::from(crate::ROOT)));
@@ -536,10 +616,12 @@ impl Pane for Download {
     }
 
     fn ui(&mut self, ui: &mut Ui) {
-        ui.form_section(tr("rm_dl_title"));
-        field(ui, tr("rm_dl_url"), &mut self.url, false);
-        field(ui, tr("rm_dl_dest"), &mut self.dest, false);
-        if ui.button(tr("rm_dl_start")).clicked {
+        ui.add_space(look::GAP);
+        look::card(ui, |ui| {
+            field(ui, tr("rm_dl_url"), &mut self.url, false);
+            field(ui, tr("rm_dl_dest"), &mut self.dest, false);
+        });
+        if look::footer(ui, |ui| look::main_button(ui, tr("rm_dl_start"), !self.url.trim().is_empty()).clicked) {
             let url = self.url.trim().to_string();
             let dest = PathBuf::from(self.dest.trim());
             if !(url.starts_with("http://") || url.starts_with("https://")) {
@@ -573,6 +655,44 @@ mod tests {
         assert_eq!(super::url_name("https://x.org/.."), "download");
         assert_eq!(super::url_name("https://x.org/a%2F..%5Cb"), "a_.._b");
     }
+
+    struct App(super::Manager);
+    impl guirust::App for App {
+        fn update(&mut self, f: &mut guirust::Frame) {
+            f.ui(|ui| {
+                // As the app has it.
+                (ui.style_mut().spacing.y, ui.style_mut().row_height) = (6.0, 24.0);
+                sc_api::Pane::ui(&mut self.0, ui);
+            });
+        }
+    }
+
+    /// The saved list stands beside the form, on a narrow pane above it; a click loads a
+    /// connection into the form, New empties it, and the buttons stay in view.
+    #[test]
+    fn saved_list_and_form() {
+        use super::*;
+        let _turn = crate::tests::test_host();
+        store::with(|s| s.conns = ["One", "Two"].map(|n| Conn { host: format!("{n}.example.org"), ..Conn::new(n.into()) }).into());
+        for (w, beside) in [(700.0, true), (360.0, false)] {
+            let mut h = guirust::testing::Harness::new(App(Manager::new(false)), (w, 420.0));
+            h.step();
+            h.step();
+            assert_eq!(h.app.0.edit.name, "One");
+            let two = h.text_rects("Two")[0];
+            let form = h.text_rects(tr("rm_edit"))[0];
+            assert_eq!(form.left() > two.right(), beside, "{w}");
+            h.click(two.center());
+            assert_eq!((h.app.0.sel, h.app.0.edit.host.as_str()), (Some(1), "Two.example.org"));
+            let connect = h.text_rects(tr("rm_connect")).last().copied().unwrap();
+            assert!(connect.bottom() <= 420.0 && connect.top() > 380.0);
+            // Room for the gap and a whole button.
+            assert_eq!(h.app.0.below, look::GAP - 6.0 + 24.0, "{w}: cut at the bottom");
+            h.click(h.text_rects(tr("rm_new"))[0].center());
+            assert_eq!((h.app.0.sel, h.app.0.edit.host.as_str()), (None, ""));
+        }
+        store::with(|s| s.conns.clear());
+    }
 }
 
 #[test]
@@ -581,12 +701,16 @@ fn pictures() {
     let Some(dir) = std::env::var_os("SC_PICS") else { return };
     let dir = std::path::PathBuf::from(dir);
     sc_net::testing::host();
+    let _turn = crate::tests::test_host();
+    store::with(|s| s.conns = ["Web server", "Backup NAS a pincében, a kazán mellett", "Photo bucket"].map(|n| Conn::new(n.into())).into());
+    let mut login = Login::new(Conn { host: "example.org".into(), ..Conn::new("Web server".into()) }, "connection refused (os error 10061)".into());
     for w in [360.0, 640.0] {
-        let mut m = Manager::new(true);
+        let mut m = Manager::new(false);
         m.edit.host = "nagyon-hosszu-szervernev.valahol.example.org".into();
         m.msg = "C:\\Users\\Valaki\\Nagyon\\Hosszu\\Utvonal\\amiben\\nincs\\szokoz: connection refused (os error 10061)".into();
-        sc_net::testing::shoot(&dir, &format!("rm_mgr_{w}"), (w, 900.0), &mut |ui| m.ui(ui));
+        sc_net::testing::shoot(&dir, &format!("rm_mgr_{w}"), (w, 1100.0), &mut |ui| m.ui(ui));
         let mut d = Download::new(std::path::Path::new("C:\\Users\\Valaki\\Nagyon\\Hosszu\\Utvonal\\amiben\\nincs\\szokoz"));
+        sc_net::testing::shoot(&dir, &format!("rm_login_{w}"), (w, 300.0), &mut |ui| login.ui(ui));
         d.url = "https://example.org/nagyon/hosszu/eleresi/ut/file.zip".into();
         sc_net::testing::shoot(&dir, &format!("rm_dl_{w}"), (w, 400.0), &mut |ui| d.ui(ui));
     }

@@ -7,11 +7,12 @@
 
 use crate::i18n::{tr, trf};
 use crate::util::{self, Mask};
-use crate::{archive, theme};
+use crate::{archive, presets, theme};
 use guirust::geom::vec2;
 use guirust::ui::{Column, Id, RichText, Table, TextEdit, Ui, Window};
 use guirust::keyboard::{Key, NamedKey};
 use guirust::RepaintHandle;
+use sc_api::look;
 use std::collections::HashMap;
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -795,178 +796,158 @@ impl Find {
             goto |= enter;
         }
         let has_archiver = crate::plugin::enabled().any(|p| p.archiver().is_some());
-        Window::new(tr("find_title")).id("find_window").detached(crate::detached()).open(&mut open).width(780.0).show(ui, |ui| {
+        look::dialog(ui, Window::new(tr("find_title")).id("find_window").detached(crate::detached()).open(&mut open).width(780.0), |ui| {
+            let status = self.status(running);
             let f = &mut self.f;
             let field = |ui: &mut Ui, s: &mut String, salt: &str| {
                 let w = ui.available_width();
                 TextEdit::new(s).id(Id::new(("find", salt))).width(w).show(ui).lost_focus && enter
             };
-            let tabs = [tr("find_tab_general"), tr("find_tab_advanced")];
-            ui.tabs("find_tabs", &mut self.tab, &tabs);
+            look::tabs(ui, "find_tabs", &mut self.tab, &[tr("find_tab_general"), tr("find_tab_advanced")]);
             if self.tab == 0 {
-                ui.form_row(tr("find_mask"), LABEL_W, |ui| {
-                    start |= field(ui, &mut f.mask, "mask");
-                    if first {
-                        ui.memory().request_focus(Id::new(("find", "mask")));
-                    }
-                });
-                ui.form_row(tr("find_in"), LABEL_W, |ui| start |= field(ui, &mut f.dir, "dir"));
-                ui.form_row(tr("find_depth"), LABEL_W, |ui| {
-                    let name = |d: usize| match d {
-                        0 => tr("find_depth_all").to_string(),
-                        1 => tr("find_depth_here").to_string(),
-                        n => trf("find_depth_n", &[&(n - 1).to_string()]),
-                    };
-                    ui.combo_box("find_depth", &name(f.depth), 220.0, |ui| {
-                        for d in 0..DEPTHS {
-                            ui.selectable_value(&mut f.depth, d, name(d));
+                look::section(ui, tr("search"), |ui| {
+                    ui.form_row(tr("find_mask"), LABEL_W, |ui| {
+                        start |= field(ui, &mut f.mask, "mask");
+                        if first {
+                            ui.memory().request_focus(Id::new(("find", "mask")));
                         }
                     });
-                });
-                ui.form_row("", LABEL_W, |ui| {
-                    ui.horizontal(|ui| {
-                        // Nothing to search within before a first search.
-                        ui.set_enabled(!self.results.is_empty());
-                        ui.checkbox(&mut f.in_results, tr("find_in_results"));
-                        ui.set_enabled(true);
-                        if has_archiver {
-                            ui.checkbox(&mut f.archives, tr("find_archives"));
-                        }
+                    ui.form_row(tr("find_in"), LABEL_W, |ui| start |= field(ui, &mut f.dir, "dir"));
+                    ui.form_row(tr("find_depth"), LABEL_W, |ui| {
+                        let name = |d: usize| match d {
+                            0 => tr("find_depth_all").to_string(),
+                            1 => tr("find_depth_here").to_string(),
+                            n => trf("find_depth_n", &[&(n - 1).to_string()]),
+                        };
+                        ui.combo_box("find_depth", &name(f.depth), 220.0, |ui| {
+                            for d in 0..DEPTHS {
+                                ui.selectable_value(&mut f.depth, d, name(d));
+                            }
+                        });
+                    });
+                    ui.form_row("", LABEL_W, |ui| {
+                        ui.horizontal(|ui| {
+                            // Nothing to search within before a first search.
+                            ui.set_enabled(!self.results.is_empty());
+                            ui.checkbox(&mut f.in_results, tr("find_in_results"));
+                            ui.set_enabled(true);
+                            if has_archiver {
+                                ui.checkbox(&mut f.archives, tr("find_archives"));
+                            }
+                        });
                     });
                 });
-                ui.form_row(tr("find_text"), LABEL_W, |ui| {
-                    start |= field(ui, &mut f.text, "text");
-                    let mut opts = [(&mut f.case, "find_case"), (&mut f.words, "find_words"), (&mut f.regex, "find_regex"), (&mut f.hex, "find_hex"), (&mut f.utf16, "find_utf16"), (&mut f.not, "find_not")];
-                    // As many columns as the longest label (box + gap + text) allows in this language.
-                    let widest = opts.iter().map(|(_, k)| crate::gfx::width(ui.painter(), tr(k))).fold(0.0, f32::max) + 22.0;
-                    let gap = ui.style().gutter;
-                    let n = (1..=3).rev().find(|&n| n as f32 * widest + (n - 1) as f32 * gap <= ui.available_width()).unwrap_or(1);
-                    let per = opts.len().div_ceil(n);
-                    ui.columns(n, |cols| {
-                        for (i, (on, k)) in opts.iter_mut().enumerate() {
-                            cols[i / per].checkbox(on, tr(k));
-                        }
+                look::section(ui, tr("find_group_text"), |ui| {
+                    ui.form_row(tr("find_text"), LABEL_W, |ui| {
+                        start |= field(ui, &mut f.text, "text");
+                        let mut opts = [(&mut f.case, "find_case"), (&mut f.words, "find_words"), (&mut f.regex, "find_regex"), (&mut f.hex, "find_hex"), (&mut f.utf16, "find_utf16"), (&mut f.not, "find_not")];
+                        // As many columns as the longest label (box + gap + text) allows in this language.
+                        let widest = opts.iter().map(|(_, k)| crate::gfx::width(ui.painter(), tr(k))).fold(0.0, f32::max) + 22.0;
+                        let gap = ui.style().gutter;
+                        let n = (1..=6).rev().find(|&n| n as f32 * widest + (n - 1) as f32 * gap <= ui.available_width()).unwrap_or(1);
+                        let per = opts.len().div_ceil(n);
+                        ui.columns(n, |cols| {
+                            for (i, (on, k)) in opts.iter_mut().enumerate() {
+                                cols[i / per].checkbox(on, tr(k));
+                            }
+                        });
                     });
                 });
             } else {
-                let time = |ui: &mut Ui, on: &mut bool, n: &mut String, unit: &mut usize, salt: &str| {
-                    ui.horizontal(|ui| {
-                        ui.checkbox(on, "");
-                        ui.set_enabled(*on);
-                        TextEdit::new(n).id(Id::new(("find", salt))).width(60.0).show(ui);
-                        ui.combo_box(&format!("find_{salt}_unit"), tr(UNITS_TIME[*unit].0), 120.0, |ui| {
-                            for (i, (k, _)) in UNITS_TIME.iter().enumerate() {
-                                ui.selectable_value(unit, i, tr(k));
-                            }
-                        });
-                        ui.set_enabled(true);
-                    });
-                };
-                ui.form_row(tr("find_newer"), LABEL_W, |ui| time(ui, &mut f.newer, &mut f.newer_n, &mut f.newer_unit, "newer"));
-                ui.form_row(tr("find_older"), LABEL_W, |ui| time(ui, &mut f.older, &mut f.older_n, &mut f.older_unit, "older"));
-                ui.form_row(tr("find_between"), LABEL_W, |ui| {
-                    ui.horizontal(|ui| {
-                        ui.checkbox(&mut f.between, "");
-                        ui.set_enabled(f.between);
-                        TextEdit::new(&mut f.from).id(Id::new(("find", "from"))).hint("YYYY-MM-DD").width(120.0).show(ui);
-                        ui.label_dim("\u{2013}");
-                        TextEdit::new(&mut f.to).id(Id::new(("find", "to"))).hint("YYYY-MM-DD").width(120.0).show(ui);
-                        ui.set_enabled(true);
-                    });
-                });
-                ui.form_row(tr("find_size"), LABEL_W, |ui| {
-                    ui.horizontal(|ui| {
-                        ui.checkbox(&mut f.size, "");
-                        ui.set_enabled(f.size);
-                        ui.combo_box("find_size_op", SIZE_OPS[f.size_op], 56.0, |ui| {
-                            for (i, o) in SIZE_OPS.iter().enumerate() {
-                                ui.selectable_value(&mut f.size_op, i, *o);
-                            }
-                        });
-                        TextEdit::new(&mut f.size_n).id(Id::new(("find", "size"))).width(80.0).show(ui);
-                        ui.combo_box("find_size_unit", UNITS_SIZE[f.size_unit].0, 70.0, |ui| {
-                            for (i, (u, _)) in UNITS_SIZE.iter().enumerate() {
-                                ui.selectable_value(&mut f.size_unit, i, *u);
-                            }
-                        });
-                        ui.set_enabled(true);
-                    });
-                });
-                ui.form_row(tr("find_attrs"), LABEL_W, |ui| {
-                    let states = [tr("find_any"), tr("find_yes"), tr("find_no")];
-                    ui.grid("find_attrs", |ui| {
-                        for (i, a) in ATTRS.iter().enumerate() {
-                            ui.label_dim(tr(a));
-                            ui.combo_box(&format!("find_attr_{i}"), states[f.attrs[i]], 100.0, |ui| {
-                                for (k, s) in states.iter().enumerate() {
-                                    ui.selectable_value(&mut f.attrs[i], k, *s);
+                ui.add_space(look::GAP);
+                look::card(ui, |ui| {
+                    let time = |ui: &mut Ui, on: &mut bool, n: &mut String, unit: &mut usize, salt: &str| {
+                        ui.horizontal(|ui| {
+                            ui.checkbox(on, "");
+                            ui.set_enabled(*on);
+                            TextEdit::new(n).id(Id::new(("find", salt))).width(60.0).show(ui);
+                            ui.combo_box(&format!("find_{salt}_unit"), tr(UNITS_TIME[*unit].0), 120.0, |ui| {
+                                for (i, (k, _)) in UNITS_TIME.iter().enumerate() {
+                                    ui.selectable_value(unit, i, tr(k));
                                 }
                             });
-                            if i % 2 == 1 {
-                                ui.end_row();
-                            }
-                        }
+                            ui.set_enabled(true);
+                        });
+                    };
+                    ui.form_row(tr("find_newer"), LABEL_W, |ui| time(ui, &mut f.newer, &mut f.newer_n, &mut f.newer_unit, "newer"));
+                    ui.form_row(tr("find_older"), LABEL_W, |ui| time(ui, &mut f.older, &mut f.older_n, &mut f.older_unit, "older"));
+                    ui.form_row(tr("find_between"), LABEL_W, |ui| {
+                        ui.horizontal(|ui| {
+                            ui.checkbox(&mut f.between, "");
+                            ui.set_enabled(f.between);
+                            TextEdit::new(&mut f.from).id(Id::new(("find", "from"))).hint("YYYY-MM-DD").width(120.0).show(ui);
+                            ui.label_dim("\u{2013}");
+                            TextEdit::new(&mut f.to).id(Id::new(("find", "to"))).hint("YYYY-MM-DD").width(120.0).show(ui);
+                            ui.set_enabled(true);
+                        });
                     });
-                });
-                ui.form_row(tr("find_dups"), LABEL_W, |ui| {
-                    ui.horizontal(|ui| {
-                        ui.checkbox(&mut f.dups, "");
-                        ui.set_enabled(f.dups);
-                        ui.checkbox(&mut f.dup_name, tr("find_dup_name"));
-                        ui.checkbox(&mut f.dup_size, tr("find_dup_size"));
-                        ui.checkbox(&mut f.dup_content, tr("find_dup_content"));
-                        ui.set_enabled(true);
+                    ui.form_row(tr("find_size"), LABEL_W, |ui| {
+                        ui.horizontal(|ui| {
+                            ui.checkbox(&mut f.size, "");
+                            ui.set_enabled(f.size);
+                            ui.combo_box("find_size_op", SIZE_OPS[f.size_op], 56.0, |ui| {
+                                for (i, o) in SIZE_OPS.iter().enumerate() {
+                                    ui.selectable_value(&mut f.size_op, i, *o);
+                                }
+                            });
+                            TextEdit::new(&mut f.size_n).id(Id::new(("find", "size"))).width(80.0).show(ui);
+                            ui.combo_box("find_size_unit", UNITS_SIZE[f.size_unit].0, 70.0, |ui| {
+                                for (i, (u, _)) in UNITS_SIZE.iter().enumerate() {
+                                    ui.selectable_value(&mut f.size_unit, i, *u);
+                                }
+                            });
+                            ui.set_enabled(true);
+                        });
+                    });
+                    ui.form_row(tr("find_attrs"), LABEL_W, |ui| {
+                        let states = [tr("find_any"), tr("find_yes"), tr("find_no")];
+                        ui.grid("find_attrs", |ui| {
+                            for (i, a) in ATTRS.iter().enumerate() {
+                                ui.label_dim(tr(a));
+                                ui.combo_box(&format!("find_attr_{i}"), states[f.attrs[i]], 100.0, |ui| {
+                                    for (k, s) in states.iter().enumerate() {
+                                        ui.selectable_value(&mut f.attrs[i], k, *s);
+                                    }
+                                });
+                                if i % 2 == 1 {
+                                    ui.end_row();
+                                }
+                            }
+                        });
+                    });
+                    ui.form_row(tr("find_dups"), LABEL_W, |ui| {
+                        ui.horizontal(|ui| {
+                            ui.checkbox(&mut f.dups, "");
+                            ui.set_enabled(f.dups);
+                            ui.checkbox(&mut f.dup_name, tr("find_dup_name"));
+                            ui.checkbox(&mut f.dup_size, tr("find_dup_size"));
+                            ui.checkbox(&mut f.dup_content, tr("find_dup_content"));
+                            ui.set_enabled(true);
+                        });
                     });
                 });
             }
-            ui.form_row(tr("find_saved"), LABEL_W, |ui| {
-                ui.horizontal(|ui| {
-                    let (saved, name) = (&mut self.saved, &mut self.saved_name);
-                    let mut load = None;
-                    ui.combo_box("find_saved", name.as_str(), 180.0, |ui| {
-                        for (i, (n, _)) in saved.iter().enumerate() {
-                            if ui.selectable(n == name, n.as_str()).clicked {
-                                load = Some(i);
-                            }
-                        }
-                    });
-                    if let Some(i) = load {
-                        *name = saved[i].0.clone();
-                        *f = saved[i].1.clone();
-                    }
-                    TextEdit::new(name).id(Id::new(("find", "saved_name"))).width(160.0).show(ui);
-                    let key = name.trim().replace(['[', ']'], "");
-                    ui.set_enabled(!key.is_empty());
-                    if ui.button(tr("save")).clicked {
-                        match saved.iter_mut().find(|(n, _)| *n == key) {
-                            Some(s) => s.1 = f.clone(),
-                            None => saved.push((key.clone(), f.clone())),
-                        }
-                        save_saved(saved);
-                    }
-                    ui.set_enabled(saved.iter().any(|(n, _)| *n == key));
-                    if ui.button(tr("delete")).clicked {
-                        saved.retain(|(n, _)| *n != key);
-                        save_saved(saved);
-                        name.clear();
-                    }
-                    ui.set_enabled(true);
-                });
-            });
-            ui.add_space(4.0);
-            ui.horizontal(|ui| {
+            let (saved, name, error) = (&mut self.saved, &mut self.saved_name, &self.error);
+            let mut stop = false;
+            look::heading(ui, tr("find_results"), |ui| {
                 if running {
-                    if ui.button(tr("find_stop")).clicked {
-                        self.stop();
-                    }
-                } else if ui.button(tr("find_start")).clicked {
-                    start = true;
+                    stop = ui.button(tr("find_stop")).clicked;
+                } else {
+                    start |= look::main_button(ui, tr("find_start"), true).clicked;
                 }
-                match &self.error {
+                match presets::ui(ui, "find", tr("find_saved"), saved, name, f) {
+                    presets::Act::Load(form) => *f = form,
+                    presets::Act::Changed => save_saved(saved),
+                    presets::Act::None => {}
+                }
+                match error {
                     Some(e) => ui.label(e.as_str()),
-                    None => ui.label_dim(self.status(running)),
+                    None => ui.label_dim(status),
                 };
             });
+            if stop {
+                self.stop();
+            }
             let dups = self.results.first().is_some_and(|r| r.hit.group > 0);
             let mut cols = vec![Column::new(tr("name"), 220.0), Column::new(tr("mr_location"), 300.0), Column::new(tr("size"), 90.0).right(), Column::new(tr("modified"), 140.0)];
             if dups {
@@ -974,11 +955,11 @@ impl Find {
             }
             let st = ui.style().clone();
             let rows = 12;
-            let h = (rows + 1) as f32 * st.row_height + st.spacing.y * 2.0 + st.scrollbar_width.max(2.0) + 2.0;
+            let h = (rows + 1) as f32 * st.table_row_height + st.spacing.y + st.scrollbar_width.max(2.0) + 2.0;
             let area = ui.allocate(vec2(ui.available_width(), h));
             let (results, sel, reveal) = (&mut self.results, &mut self.sel, std::mem::take(&mut self.reveal));
-            ui.scope_at(area, "find_results", |ui| {
-                let t = Table::new("find_results", &cols).reveal(reveal.then_some(*sel)).show(ui, results.len(), |i| i == *sel, |i| {
+            ui.scope_at(area, "find_results", |ui| look::card_fill(ui, 0.0, 0.0, |ui| {
+                let t = Table::new("find_results", &cols).inset(look::INSET).reveal(reveal.then_some(*sel)).show(ui, results.len(), |i| i == *sel, |i| {
                     let r = &results[i];
                     let mut v: Vec<guirust::ui::Cell> = vec![r.name.as_str().into(), RichText::new(r.folder.as_str()).color(c.text_dim).into(), r.size.as_str().into(), r.date.as_str().into()];
                     if dups {
@@ -1008,16 +989,16 @@ impl Find {
                         });
                     }
                 }
-            });
-            ui.horizontal(|ui| {
-                let any = !self.results.is_empty();
+            }));
+            let any = !self.results.is_empty();
+            look::footer(ui, |ui| {
+                if ui.button(tr("close")).clicked {
+                    out = Out::Close;
+                }
                 ui.set_enabled(any);
                 goto |= ui.button(tr("find_goto")).clicked;
                 feed |= ui.button(tr("find_feed")).clicked;
                 ui.set_enabled(true);
-                if ui.button(tr("close")).clicked {
-                    out = Out::Close;
-                }
             });
         });
         if start && !self.f.dir.trim().is_empty() {

@@ -1,0 +1,8 @@
+model_viewer = 3D modell néző
+model_viewer_desc = 3D modellek a gyorsnézetben (F3, Ctrl+Q)
+model_bad = Sérült, vagy nem 3D modell
+model_empty = A modellben nincs megjeleníthető alakzat
+model_too_large = A modell túl nagy a gyorsnézethez
+model_variant = A formátumnak ez a változata nem támogatott
+model_triangles = {} háromszög
+model_skipped = {} rész nem olvasható

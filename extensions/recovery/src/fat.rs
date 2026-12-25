@@ -495,7 +495,7 @@ pub fn fat_head(s: &[u8]) -> Option<bool> {
 }
 
 /// A boot sector for a FAT volume whose own and backup are gone, from its two
-/// FAT copies at `first` and `second` (TestDisk-like): the copies' distance is
+/// FAT copies at `first` and `second`: the copies' distance is
 /// the FAT's length, the root follows them, and folders in the root whose "."
 /// entry is where a cluster size puts it tell that size. (volume start, sector).
 pub fn rebuild_boot(src: &mut dyn ReadAt, first: u64, second: u64, fat32: bool, from: u64, to: u64) -> io::Result<Option<(u64, Vec<u8>)>> {

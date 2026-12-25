@@ -12,6 +12,8 @@ mod discover;
 mod extensions;
 mod find;
 mod drives;
+#[cfg(test)]
+mod gallery;
 mod gfx;
 mod i18n;
 mod iconcache;
@@ -23,6 +25,7 @@ mod multirename;
 mod ops;
 mod panel;
 mod plugin;
+mod presets;
 mod plugins;
 mod remote;
 mod rules_ui;
@@ -44,6 +47,7 @@ use guirust::keyboard::{Key, NamedKey};
 use guirust::Frame;
 use i18n::{tr, trf};
 use ops::JobKind;
+use sc_api::look;
 use panel::{Filter, Panel, PanelAction, SortKey, View};
 use settings::Settings;
 use std::path::{Path, PathBuf};
@@ -145,6 +149,9 @@ fn shots(dir: &std::path::Path) {
     h.named(NamedKey::F9);
     h.step();
     h.save_viewport_png("prefs", (760.0, 600.0), &dir.join("s4_prefs.png"));
+    // The drives of the IO page arrive from a thread.
+    speedtest::rows();
+    std::thread::sleep(std::time::Duration::from_secs(1));
     for tab in 1..7 {
         h.app.prefs_tab = tab;
         h.save_viewport_png("prefs", (760.0, 600.0), &dir.join(format!("s4_prefs_{tab}.png")));
@@ -237,7 +244,7 @@ fn shots(dir: &std::path::Path) {
     // Do not leave the dragged widths in the ini.
     h.app.settings.split3 = [1.0 / 3.0, 2.0 / 3.0];
     h.app.settings.save();
-    // TC Shift selection: Home, then Shift+Down x4 marks four rows (not [..]).
+    // Shift selection: Home, then Shift+Down x4 marks four rows (not [..]).
     h.named(NamedKey::Home);
     let sh = Mods { shift: true, ..Default::default() };
     for _ in 0..4 {
@@ -354,16 +361,16 @@ fn shots(dir: &std::path::Path) {
         h.step();
     }
     let _ = std::fs::remove_dir_all(&hex_dir);
-    // TC keys and tools on a folder of sample files.
-    let tc = std::env::temp_dir().join("sc_shots_tc");
-    let _ = std::fs::remove_dir_all(&tc);
-    let _ = std::fs::create_dir_all(tc.join("sub").join("deeper"));
+    // Keys and tools on a folder of sample files.
+    let keys_dir = std::env::temp_dir().join("sc_shots_keys");
+    let _ = std::fs::remove_dir_all(&keys_dir);
+    let _ = std::fs::create_dir_all(keys_dir.join("sub").join("deeper"));
     for i in 0..60 {
         let ext = ["txt", "jpg", "rs", "exe"][i % 4];
-        let _ = std::fs::write(tc.join(format!("file_{i:02}.{ext}")), vec![b'x'; i * 100]);
+        let _ = std::fs::write(keys_dir.join(format!("file_{i:02}.{ext}")), vec![b'x'; i * 100]);
     }
     let act = h.app.active;
-    let _ = h.app.panels[act].load(&tc, None);
+    let _ = h.app.panels[act].load(&keys_dir, None);
     h.app.run_cmd(Cmd::Brief);
     h.step();
     save_shot(&mut h, &dir.join("s15_brief.png"));
@@ -408,7 +415,7 @@ fn shots(dir: &std::path::Path) {
     h.app.close_windows();
     h.step();
     h.app.panels[act].mark_all(false);
-    let _ = std::fs::remove_dir_all(&tc);
+    let _ = std::fs::remove_dir_all(&keys_dir);
     pack_shots(&mut h, dir);
     // Button bar: right click opens its menu at the pointer.
     if let Some(&(_, r)) = h.app.tbar_hits.first() {
@@ -623,8 +630,7 @@ enum Cmd {
     LoadSel,
 }
 
-/// Rebindable actions: (settings id, label key, command, Total Commander default).
-/// Defaults follow TC's KEYBOARD.TXT.
+/// Rebindable actions: (settings id, label key, command, default keys).
 const ACTIONS: [(&str, &str, Cmd, &str); 83] = [
     ("refresh", "refresh", Cmd::Refresh, "Ctrl+R; F2"),
     ("quick_view", "quick_view", Cmd::QuickView, "Ctrl+Q"),
@@ -728,7 +734,7 @@ const KEY_CATEGORIES: [(&str, &[&str]); 9] = [
     ("kc_app", &["context_menu", "prefs", "about", "check_updates", "quit"]),
 ];
 
-/// Effective bindings per ACTIONS index: the user's override or the TC default.
+/// Effective bindings per ACTIONS index: the user's override or the default.
 fn build_keymap(s: &Settings) -> Vec<Vec<keys::Combo>> {
     ACTIONS.iter().map(|(id, _, _, def)| keys::parse_list(s.key(id).unwrap_or(def))).collect()
 }
@@ -815,46 +821,47 @@ fn column_rows(query: &str, list: Option<&columns::Catalogue>, chosen: &[String]
 /// Preferences: how the extensions' secrets are encrypted (DPAPI or a master password).
 fn vault_section(ui: &mut Ui, lw: f32, pw: &mut [String; 2], msg: &mut String) {
     let (locked, master) = vault::state();
-    ui.form_section(tr("sec_vault"));
-    ui.form_row(tr("vault_mode"), lw, |ui| {
-        ui.label(if locked { tr("vault_locked") } else if master { tr("vault_mode_master") } else { tr("vault_mode_dpapi") });
-    });
-    if locked {
-        ui.form_row("", lw, |ui| {
-            if ui.button(tr("vault_unlock")).clicked {
-                vault::ask();
-            }
+    look::section(ui, tr("sec_vault"), |ui| {
+        ui.form_row(tr("vault_mode"), lw, |ui| {
+            look::value(ui, if locked { tr("vault_locked") } else if master { tr("vault_mode_master") } else { tr("vault_mode_dpapi") });
         });
-    } else {
-        for (i, key) in ["vault_new_master", "vault_new_master2"].into_iter().enumerate() {
-            ui.form_row(tr(key), lw, |ui| {
-                let w = ui.available_width();
-                TextEdit::new(&mut pw[i]).id(ui.make_id(("vault_new", i))).password(true).width(w).show(ui);
-            });
-        }
-        ui.form_row("", lw, |ui| {
-            ui.horizontal(|ui| {
-                let r = if ui.button(tr("vault_set_master")).clicked {
-                    if pw[0].is_empty() || pw[0] != pw[1] {
-                        Some(Err(tr("vault_mismatch").to_string()))
-                    } else {
-                        Some(vault::set_master(Some(std::mem::take(&mut pw[0]))))
-                    }
-                } else if master && ui.button(tr("vault_use_dpapi")).clicked {
-                    Some(vault::set_master(None))
-                } else {
-                    None
-                };
-                if let Some(r) = r {
-                    pw[1].clear();
-                    *msg = r.err().unwrap_or_else(|| tr("vault_saved").into());
+        if locked {
+            ui.form_row("", lw, |ui| {
+                if ui.button(tr("vault_unlock")).clicked {
+                    vault::ask();
                 }
             });
-        });
-    }
-    if !msg.is_empty() {
-        ui.form_row("", lw, |ui| ui.label_wrapped(msg));
-    }
+        } else {
+            for (i, key) in ["vault_new_master", "vault_new_master2"].into_iter().enumerate() {
+                ui.form_row(tr(key), lw, |ui| {
+                    let w = ui.available_width();
+                    TextEdit::new(&mut pw[i]).id(ui.make_id(("vault_new", i))).password(true).width(w).show(ui);
+                });
+            }
+            ui.form_row("", lw, |ui| {
+                ui.horizontal(|ui| {
+                    let r = if ui.button(tr("vault_set_master")).clicked {
+                        if pw[0].is_empty() || pw[0] != pw[1] {
+                            Some(Err(tr("vault_mismatch").to_string()))
+                        } else {
+                            Some(vault::set_master(Some(std::mem::take(&mut pw[0]))))
+                        }
+                    } else if master && ui.button(tr("vault_use_dpapi")).clicked {
+                        Some(vault::set_master(None))
+                    } else {
+                        None
+                    };
+                    if let Some(r) = r {
+                        pw[1].clear();
+                        *msg = r.err().unwrap_or_else(|| tr("vault_saved").into());
+                    }
+                });
+            });
+        }
+        if !msg.is_empty() {
+            ui.form_row("", lw, |ui| ui.label_wrapped(msg));
+        }
+    });
 }
 
 /// What choosing a `Modal::Pick` item does.
@@ -997,6 +1004,14 @@ struct App {
     repaint: Option<guirust::RepaintHandle>,
 }
 
+/// Where the panels of a test start: an empty folder, never the sources or the user's own
+/// files, so that a test that goes wrong has nothing to rename or delete.
+fn test_dir() -> PathBuf {
+    let d = std::env::temp_dir().join(format!("sc_start_{}", std::process::id()));
+    let _ = std::fs::create_dir_all(&d);
+    d
+}
+
 impl App {
     fn new() -> Self {
         let settings = Settings::load();
@@ -1004,8 +1019,11 @@ impl App {
         i18n::load(&settings.lang);
         theme::load(&settings.style);
         let saved = |i: usize| settings.paths.get(i).map(PathBuf::from).filter(|p| p.is_dir());
-        let left = saved(0).unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| util::home()));
-        let right = saved(1).unwrap_or_else(util::home);
+        let (left, right) = if cfg!(test) {
+            (test_dir(), test_dir())
+        } else {
+            (saved(0).unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| util::home())), saved(1).unwrap_or_else(util::home))
+        };
         let mut app = App {
             panels: [Panel::new(left, &settings), Panel::new(right, &settings)],
             active: 0,
@@ -1227,7 +1245,7 @@ impl App {
     }
 
     fn open_modal(&mut self, m: Modal) {
-        // TC: every file operation saves the selection for Num /.
+        // Every file operation saves the selection for Num /.
         if matches!(m, Modal::Transfer { .. } | Modal::Delete { .. } | Modal::Pack { .. }) {
             self.panels[self.active].save_selection();
         }
@@ -1308,11 +1326,11 @@ impl App {
                 }
                 continue;
             }
-            // Typing went to the command line: its editing keys come first (TC).
+            // Typing went to the command line: its editing keys come first.
             if !self.cmdline.is_empty() && self.cmdline_key(k) {
                 continue;
             }
-            // Numeric keypad selection keys, as in TC.
+            // Numeric keypad selection keys.
             if let guirust::keyboard::PhysicalKey::Code(code) = k.code {
                 use guirust::keyboard::KeyCode as K;
                 let p = &mut self.panels[self.active];
@@ -1389,13 +1407,13 @@ impl App {
                 _ => {}
             }
         }
-        // Typing goes to the command line (TC); with the quick filter on, to the filter.
+        // Typing goes to the command line; with the quick filter on, to the filter.
         let text: String = inp.text.chars().filter(|c| !c.is_control()).collect();
         let (ctrl, alt) = (inp.mods.ctrl, inp.mods.alt);
         if !text.is_empty() && (!ctrl || alt) {
             let p = &mut self.panels[self.active];
             if ctrl && alt && text.chars().all(char::is_alphanumeric) {
-                // AltGr+letter: quick search (TC).
+                // AltGr+letter: quick search.
                 p.quick_search(&text);
             } else if p.quick.is_some() {
                 p.quick_type(&text);
@@ -1441,7 +1459,7 @@ impl App {
         let word_l = self.cmdline[..c].trim_end().rfind([' ', '\\', '/']).map_or(0, |i| i + 1);
         let rest = &self.cmdline[c..];
         let word_r = c + rest.len() - rest.trim_start().len() + rest.trim_start().find([' ', '\\', '/']).unwrap_or(rest.trim_start().len());
-        // Left/Right edit the line, except in brief/thumbnail view (there with Shift), as in TC.
+        // Left/Right edit the line, except in brief/thumbnail view (there with Shift).
         let arrows = m.shift || self.panels[self.active].hstep().is_none();
         let set = |me: &mut Self, at: usize| me.cmd_caret = Some(at).filter(|&n| n < me.cmdline.len());
         match &k.key {
@@ -1747,7 +1765,7 @@ impl App {
                 }
             }
             Cmd::OpenIn(side) => {
-                // TC: the folder under the cursor (or the current one) into that panel;
+                // The folder under the cursor (or the current one) into that panel;
                 // from that panel itself, the other panel's folder.
                 let p = &self.panels[self.active];
                 let dir = if side == self.active {
@@ -1857,7 +1875,7 @@ impl App {
         if i < p.entries.len() {
             p.cursor = i;
         }
-        // Windows, real folder: Explorer's own menu, as in TC; archives get ours.
+        // Windows, real folder: Explorer's own menu; archives get ours.
         if p.arc.is_none() {
             let t = p.targets();
             if !t.is_empty() {
@@ -1939,8 +1957,8 @@ impl App {
         plugin::picture(ext)
     }
 
-    /// F3: viewable images go to the external viewer from Preferences, or to the
-    /// built-in quick view; anything else opens in the OS default application.
+    /// F3: images go to the external viewer from Preferences, if there is one, other
+    /// viewable files to the built-in quick view; anything else opens in the OS default application.
     fn view_current(&mut self) {
         let p = &self.panels[self.active];
         let Some(e) = p.current().filter(|e| !e.is_dir) else { return };
@@ -1954,7 +1972,7 @@ impl App {
             return;
         }
         let s = &self.settings;
-        if s.viewer_use_external && !s.viewer_path.trim().is_empty() {
+        if s.viewer_use_external && !s.viewer_path.trim().is_empty() && plugin::image(&e.ext) {
             let r = extensions::run_program(&s.viewer_path, &s.viewer_args, &file, &p.path, &self.panels[self.active ^ 1].path, &[]);
             self.report(r);
         } else if self.qv.is_none() {
@@ -1991,7 +2009,7 @@ impl App {
         (0..2).filter(|s| Some(*s) != covered).find_map(|s| self.panels[s].drop_target(at).map(|(p, r)| (s, p, r)))
     }
 
-    /// Drag between the panels (TC style: drop = copy, Shift = move, onto a folder
+    /// Drag between the panels (drop = copy, Shift = move, onto a folder
     /// row = into it); over another program the OS drag & drop takes the files.
     fn drag_ui(&mut self, f: &mut Frame) {
         let Some((from, paths)) = &self.drag else { return };
@@ -2513,7 +2531,29 @@ impl App {
         }
     }
 
-    fn modal_title(&self) -> String {
+    /// The dialog's title, and what it is about if that does not fit in the title bar.
+    fn modal_title(&self, p: &guirust::paint::Painter) -> (String, Option<String>) {
+        let about = match &self.modal {
+            Modal::Transfer { sources, .. } => transfer_title(sources, &self.panels),
+            Modal::Pack { sources, .. } => summary(sources),
+            Modal::Unpack { archives, .. } => summary(archives),
+            Modal::Rename { from, .. } | Modal::CopySame { from, .. } => summary(std::slice::from_ref(from)),
+            _ => return (self.modal_name().to_string(), None),
+        };
+        let full = format!("{}: {about}", self.modal_name());
+        // The icon at the left, the cross at the right.
+        if gfx::width(p, &full) <= self.modal_width() - 90.0 { (full, None) } else { (self.modal_name().to_string(), Some(about)) }
+    }
+
+    fn modal_width(&self) -> f32 {
+        match self.modal {
+            Modal::Pack { .. } | Modal::Unpack { .. } | Modal::BarButton { .. } => 640.0,
+            Modal::Columns { .. } => 520.0,
+            _ => 460.0,
+        }
+    }
+
+    fn modal_name(&self) -> &str {
         match &self.modal {
             Modal::None => "",
             Modal::Transfer { kind: JobKind::Copy, .. } => tr("copy"),
@@ -2540,7 +2580,6 @@ impl App {
             Modal::SaveView { .. } => tr("col_save_view"),
             Modal::Columns { .. } => tr("col_settings"),
         }
-        .to_string()
     }
 
     fn modal_ui(&mut self, ui: &mut Ui) {
@@ -2553,7 +2592,8 @@ impl App {
         if matches!(self.modal, Modal::None) {
             return;
         }
-        let title = self.modal_title();
+        let (title, about) = self.modal_title(ui.painter());
+        let width = self.modal_width();
         let focus = std::mem::take(&mut self.modal_focus);
         // The key that opened the dialog must not also confirm or cancel it.
         let enter = ui.input().key_pressed(&Key::Named(NamedKey::Enter)) && !focus;
@@ -2564,7 +2604,7 @@ impl App {
         let rules = &mut self.rules;
         let masks = &self.settings.mask_history;
         let dests = &self.settings.dest_history;
-        Window::new(title).id("modal").detached(crate::detached()).width(460.0).show(ui, |ui| {
+        look::dialog(ui, Window::new(title).id("modal").detached(crate::detached()).width(width), |ui| {
             let field_h = |ui: &mut Ui, s: &mut String, salt: &str, password: bool, hist: &[String]| {
                 let id = ui.make_id(("modal_field", salt));
                 let w = ui.available_width();
@@ -2575,168 +2615,163 @@ impl App {
                 }
             };
             let field = |ui: &mut Ui, s: &mut String, salt: &str, password: bool| field_h(ui, s, salt, password, &[]);
+            // Two halves with the usual gap of a form between them.
+            let pair = |ui: &mut Ui, f: &mut dyn FnMut(&mut Ui, usize)| ui.columns(2, |cols| cols.iter_mut().enumerate().for_each(|(i, ui)| f(ui, i)));
+            if let Some(about) = &about {
+                ui.label_wrapped(about);
+            }
             match &mut self.modal {
                 Modal::None => {}
                 Modal::Transfer { sources, dest, opts, .. } => {
-                    ui.label(transfer_title(sources, panels));
-                    field_h(ui, dest, "dest", false, dests);
+                    look::field(ui, tr("job_to"), |ui| field_h(ui, dest, "dest", false, dests));
                     // Filters, links and rule sets only pay off for folders or several items.
                     let dirs = sources.iter().any(|p| p.is_dir());
                     let many = dirs || sources.len() > 1;
-                    ui.add_space(4.0);
-                    ui.grid("transfer_grid", |ui| {
-                        if dirs {
-                            ui.label_dim(tr("only_these"));
-                            TextEdit::new(&mut opts.only).id(ui.make_id("modal_only")).width(260.0).show(ui);
-                            ui.end_row();
-                        }
-                        if many {
-                            ui.label_dim(tr("rule_set"));
-                            if rules_ui::set_combo(ui, rules) {
-                                rules.save();
-                            }
-                            ui.end_row();
-                        }
-                        ui.label_dim(tr("verify"));
-                        let name = |v: Option<copy::Verify>| match v {
-                            None => tr("default"),
-                            Some(copy::Verify::Off) => tr("verify_off"),
-                            Some(copy::Verify::Normal) => tr("verify_normal"),
-                            Some(copy::Verify::Strict) => tr("verify_strict"),
-                        };
-                        ui.combo_box("modal_verify", name(opts.verify), 160.0, |ui| {
-                            for v in [None, Some(copy::Verify::Off), Some(copy::Verify::Normal), Some(copy::Verify::Strict)] {
-                                if ui.selectable(opts.verify == v, name(v)).clicked {
-                                    opts.verify = v;
+                    if dirs {
+                        look::field(ui, tr("only_these"), |ui| {
+                            let w = ui.available_width();
+                            TextEdit::new(&mut opts.only).id(ui.make_id("modal_only")).width(w).show(ui);
+                        });
+                    }
+                    let mut verify = |ui: &mut Ui| {
+                        look::field(ui, tr("verify"), |ui| {
+                            let name = |v: Option<copy::Verify>| match v {
+                                None => tr("default"),
+                                Some(copy::Verify::Off) => tr("verify_off"),
+                                Some(copy::Verify::Normal) => tr("verify_normal"),
+                                Some(copy::Verify::Strict) => tr("verify_strict"),
+                            };
+                            let w = ui.available_width();
+                            ui.combo_box("modal_verify", name(opts.verify), w, |ui| {
+                                for v in [None, Some(copy::Verify::Off), Some(copy::Verify::Normal), Some(copy::Verify::Strict)] {
+                                    ui.selectable_value(&mut opts.verify, v, name(v));
                                 }
+                            });
+                        })
+                    };
+                    if many {
+                        pair(ui, &mut |ui, i| {
+                            if i == 1 {
+                                return verify(ui);
                             }
+                            look::field(ui, tr("rule_set"), |ui| {
+                                let w = ui.available_width();
+                                if rules_ui::set_combo(ui, rules, w) {
+                                    rules.save();
+                                }
+                            });
                         });
-                        ui.end_row();
-                        ui.label("");
-                        ui.vertical(|ui| {
-                            if dirs {
-                                ui.checkbox(&mut opts.follow_links, tr("follow_links"));
-                            }
-                            ui.checkbox(&mut opts.permissions, tr("copy_permissions"));
-                        });
-                        ui.end_row();
-                    });
+                    } else {
+                        verify(ui);
+                    }
+                    if dirs {
+                        ui.checkbox(&mut opts.follow_links, tr("follow_links"));
+                    }
+                    ui.checkbox(&mut opts.permissions, tr("copy_permissions"));
                 }
                 Modal::Delete { sources, trash } => {
                     let key = if *trash { "trash_confirm" } else { "delete_confirm" };
                     ui.label(trf(key, &[&summary(sources)]));
                 }
                 Modal::Mkdir { name, side } => {
-                    ui.label_dim(panels[*side].path.to_string_lossy().as_ref());
-                    field(ui, name, "name", false);
+                    let dir = panels[*side].path.to_string_lossy().into_owned();
+                    look::field(ui, &dir, |ui| field(ui, name, "name", false));
                 }
-                Modal::CopySame { from, name } => {
-                    ui.label(from.to_string_lossy().as_ref());
-                    ui.label_dim(tr("new_name"));
-                    field(ui, name, "name", false);
-                }
-                Modal::NewFile { name } => field(ui, name, "name", false),
-                Modal::Filter { mask } => {
-                    field_h(ui, mask, "mask", false, masks);
-                }
-                Modal::SelFile { path, .. } => field(ui, path, "path", false),
+                Modal::CopySame { name, .. } | Modal::Rename { name, .. } => look::field(ui, tr("new_name"), |ui| field(ui, name, "name", false)),
+                Modal::NewFile { name } => look::field(ui, tr("file_name"), |ui| field(ui, name, "name", false)),
+                Modal::Filter { mask } | Modal::SelectGroup { mask, .. } => look::field(ui, tr("mask"), |ui| field_h(ui, mask, "mask", false, masks)),
+                Modal::SelFile { path, .. } => look::field(ui, tr("file_name"), |ui| field(ui, path, "path", false)),
                 Modal::Pick { .. } | Modal::Columns { .. } => {}
-                Modal::Rename { name, .. } => field(ui, name, "name", false),
-                Modal::GoTo { path } => field(ui, path, "path", false),
-                Modal::SelectGroup { mask, .. } => {
-                    field_h(ui, mask, "mask", false, masks);
-                }
+                Modal::GoTo { path } => look::field(ui, tr("folder"), |ui| field(ui, path, "path", false)),
                 Modal::Pack { sources, dir, name, format, level, password, move_files, vol } => {
-                    ui.label_wrapped(&summary(sources));
-                    ui.add_space(4.0);
                     let formats = archive::pack_formats();
                     let cur = formats.iter().find(|f| f.ext == format.as_str()).copied();
-                    ui.form_row(tr("folder"), FORM_LABEL, |ui| {
+                    pair(ui, &mut |ui, i| {
                         let w = ui.available_width();
-                        TextEdit::new(dir).id(ui.make_id("pack_dir")).width(w).history(dests).show(ui);
-                    });
-                    ui.form_row(tr("file_name"), FORM_LABEL, |ui| field(ui, name, "name", false));
-                    ui.form_row(tr("archive_format"), FORM_LABEL, |ui| {
-                        let before = format.clone();
-                        ui.combo_box("pack_fmt", &before, 140.0, |ui| {
-                            for f in &formats {
-                                ui.selectable_value(format, f.ext.to_string(), f.ext);
+                        if i == 0 {
+                            look::field(ui, tr("file_name"), |ui| field(ui, name, "name", false));
+                            look::field(ui, tr("folder"), |ui| TextEdit::new(dir).id(ui.make_id("pack_dir")).width(w).history(dests).show(ui));
+                            if cur.is_some_and(|f| f.password) {
+                                look::field(ui, tr("password"), |ui| TextEdit::new(password).id(ui.make_id("pack_pw")).password(true).width(w).show(ui));
                             }
-                        });
-                        // Keep the file name, swap the suffix.
-                        if *format != before {
-                            *name = format!("{}.{format}", archive::stem(Path::new(name.as_str())));
-                            if vol.mode == 2 && !formats.iter().any(|f| f.ext == format.as_str() && f.separate) {
-                                vol.mode = 1;
-                            }
+                            return;
                         }
-                    });
-                    ui.form_row(tr("level"), FORM_LABEL, |ui| {
-                        let mut lv = *level as f32;
-                        let w = ui.available_width();
-                        if ui.slider_sized("", &mut lv, 0.0..=9.0, 1.0, w).changed {
-                            *level = lv as u32;
-                        }
-                    });
-                    if cur.is_some_and(|f| f.password) {
-                        ui.form_row(tr("password"), FORM_LABEL, |ui| {
-                            let w = ui.available_width();
-                            TextEdit::new(password).id(ui.make_id("pack_pw")).password(true).width(w).show(ui);
-                        });
-                    }
-                    ui.form_row(tr("volumes"), FORM_LABEL, |ui| {
-                        let modes = [tr("vol_one"), tr("vol_split"), tr("vol_separate")];
-                        let n = if cur.is_some_and(|f| f.separate) { 3 } else { 2 };
-                        ui.horizontal(|ui| {
-                            ui.combo_box("pack_vol", modes[vol.mode], 150.0, |ui| {
-                                for (i, m) in modes.iter().enumerate().take(n) {
-                                    ui.selectable_value(&mut vol.mode, i, *m);
+                        look::field(ui, tr("archive_format"), |ui| {
+                            let before = format.clone();
+                            ui.combo_box("pack_fmt", &before, w, |ui| {
+                                for f in &formats {
+                                    ui.selectable_value(format, f.ext.to_string(), f.ext);
                                 }
                             });
-                            if vol.mode > 0 {
-                                let bad = vol.bytes().is_none();
-                                TextEdit::new(&mut vol.size).id(ui.make_id("pack_vol_size")).width(70.0).show(ui);
-                                ui.combo_box("pack_vol_unit", VOL_UNITS[vol.unit], 64.0, |ui| {
-                                    for (i, u) in VOL_UNITS.iter().enumerate() {
-                                        ui.selectable_value(&mut vol.unit, i, *u);
-                                    }
-                                });
-                                if bad {
-                                    ui.label(tr("err_vol_size"));
+                            // Keep the file name, swap the suffix.
+                            if *format != before {
+                                *name = format!("{}.{format}", archive::stem(Path::new(name.as_str())));
+                                if vol.mode == 2 && !formats.iter().any(|f| f.ext == format.as_str() && f.separate) {
+                                    vol.mode = 1;
                                 }
                             }
                         });
-                        // A file over the limit fits a standalone archive only if it compresses below it.
-                        if vol.mode == 2 {
-                            if let Some(limit) = vol.bytes() {
-                                if let Some(big) = sources.iter().find(|p| std::fs::metadata(p).is_ok_and(|m| m.is_file() && m.len() > limit)) {
-                                    let n = big.file_name().unwrap_or_default().to_string_lossy();
-                                    ui.label_wrapped(&trf("vol_too_big", &[&n]));
+                        look::field(ui, tr("level"), |ui| {
+                            let mut lv = *level as f32;
+                            if ui.slider_sized("", &mut lv, 0.0..=9.0, 1.0, w).changed {
+                                *level = lv as u32;
+                            }
+                        });
+                        look::field(ui, tr("volumes"), |ui| {
+                            let modes = [tr("vol_one"), tr("vol_split"), tr("vol_separate")];
+                            let n = if cur.is_some_and(|f| f.separate) { 3 } else { 2 };
+                            const SIZE: (f32, f32) = (60.0, 60.0);
+                            let sized = vol.mode > 0;
+                            let gap = ui.style().spacing.x;
+                            ui.horizontal(|ui| {
+                                ui.combo_box("pack_vol", modes[vol.mode], if sized { w - SIZE.0 - SIZE.1 - gap * 2.0 } else { w }, |ui| {
+                                    for (i, m) in modes.iter().enumerate().take(n) {
+                                        ui.selectable_value(&mut vol.mode, i, *m);
+                                    }
+                                });
+                                if sized {
+                                    TextEdit::new(&mut vol.size).id(ui.make_id("pack_vol_size")).width(SIZE.0).show(ui);
+                                    ui.combo_box("pack_vol_unit", VOL_UNITS[vol.unit], SIZE.1, |ui| {
+                                        for (i, u) in VOL_UNITS.iter().enumerate() {
+                                            ui.selectable_value(&mut vol.unit, i, *u);
+                                        }
+                                    });
+                                }
+                            });
+                            if sized && vol.bytes().is_none() {
+                                ui.label(tr("err_vol_size"));
+                            }
+                            // A file over the limit fits a standalone archive only if it compresses below it.
+                            if vol.mode == 2 {
+                                if let Some(limit) = vol.bytes() {
+                                    if let Some(big) = sources.iter().find(|p| std::fs::metadata(p).is_ok_and(|m| m.is_file() && m.len() > limit)) {
+                                        let n = big.file_name().unwrap_or_default().to_string_lossy();
+                                        ui.label_wrapped(&trf("vol_too_big", &[&n]));
+                                    }
                                 }
                             }
+                        });
+                    });
+                    ui.checkbox(move_files, tr("move_files"));
+                }
+                Modal::Unpack { dest, password, subfolder, .. } => {
+                    pair(ui, &mut |ui, i| {
+                        let w = ui.available_width();
+                        if i == 0 {
+                            look::field(ui, tr("folder"), |ui| field_h(ui, dest, "dest", false, dests));
+                        } else {
+                            look::field(ui, tr("password"), |ui| TextEdit::new(password).id(ui.make_id("unpack_pw")).password(true).width(w).show(ui));
                         }
                     });
-                    ui.form_row("", FORM_LABEL, |ui| ui.checkbox(move_files, tr("move_files")));
-                }
-                Modal::Unpack { archives, dest, password, subfolder } => {
-                    ui.label_wrapped(&summary(archives));
-                    ui.add_space(4.0);
-                    ui.form_row(tr("folder"), FORM_LABEL, |ui| field_h(ui, dest, "dest", false, dests));
-                    ui.form_row(tr("password"), FORM_LABEL, |ui| {
-                        let w = ui.available_width();
-                        TextEdit::new(password).id(ui.make_id("unpack_pw")).password(true).width(w).show(ui);
-                    });
-                    ui.form_row("", FORM_LABEL, |ui| ui.checkbox(subfolder, tr("subfolder")));
+                    ui.checkbox(subfolder, tr("subfolder"));
                 }
                 Modal::Password { pw, side } => {
                     let name = panels[*side].path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-                    ui.label(trf("password_for", &[&name]));
-                    field(ui, pw, "pw", true);
+                    look::field(ui, &trf("password_for", &[&name]), |ui| field(ui, pw, "pw", true));
                 }
-                Modal::SaveView { name, .. } => field(ui, name, "view_name", false),
+                Modal::SaveView { name, .. } => look::field(ui, tr("name"), |ui| field(ui, name, "view_name", false)),
                 Modal::Vault { pw, err } => {
-                    ui.label_wrapped(tr("vault_unlock_text"));
-                    field(ui, pw, "vault_pw", true);
+                    look::field(ui, tr("vault_unlock_text"), |ui| field(ui, pw, "vault_pw", true));
                     if !err.is_empty() {
                         ui.label(err.as_str());
                     }
@@ -2748,76 +2783,71 @@ impl App {
                     }
                 }
                 Modal::BarButton { b, .. } => {
-                    let line = |ui: &mut Ui, s: &mut String, salt: &str, hint: &str| {
-                        let w = ui.available_width();
-                        TextEdit::new(s).id(ui.make_id(("bar_field", salt))).hint(hint).width(w).show(ui);
+                    let line = |ui: &mut Ui, label: &str, s: &mut String, salt: &str, hint: &str| {
+                        look::field(ui, label, |ui| {
+                            let w = ui.available_width();
+                            TextEdit::new(s).id(ui.make_id(("bar_field", salt))).hint(hint).width(w).show(ui);
+                        })
                     };
-                    ui.grid("bar_grid", |ui| {
-                        ui.label(tr("bar_command"));
-                        let cur = b.command_id().and_then(App::command).map_or_else(|| tr("bar_program").to_string(), |(l, _)| l);
-                        ui.combo_box("bar_cmd", &cur, 260.0, |ui| {
-                            if ui.selectable(b.command.is_empty(), tr("bar_program")).clicked {
-                                b.command.clear();
-                            }
-                            let all = ACTIONS.iter().map(|a| (a.0.to_string(), tr(a.1).to_string())).chain(plugin_cmds());
-                            for (id, label) in all {
-                                if ui.selectable(b.command_id() == Some(id.as_str()), &label).clicked {
-                                    b.command = format!("command.{id}");
-                                }
-                            }
-                        });
-                        ui.end_row();
-                        if b.command.is_empty() {
-                            ui.label(tr("bar_path"));
-                            line(ui, &mut b.path, "path", "C:\\Program Files\\app.exe");
-                            ui.end_row();
-                            ui.label(tr("bar_args"));
-                            line(ui, &mut b.args, "args", "%P %N %T %S");
-                            ui.end_row();
-                            ui.label(tr("bar_dir"));
-                            line(ui, &mut b.dir, "dir", "%P");
-                            ui.end_row();
-                        }
-                        ui.label(tr("bar_label"));
-                        line(ui, &mut b.label, "label", "");
-                        ui.end_row();
-                        ui.label(tr("bar_icon"));
-                        line(ui, &mut b.icon, "icon", "tb_view / C:\\x.ico");
-                        ui.end_row();
-                        if b.command.is_empty() {
-                            ui.label(tr("bar_show"));
-                            ui.combo_box("bar_show", tr(b.show.label()), 160.0, |ui| {
-                                for v in toolbar::Show::ALL {
-                                    ui.selectable_value(&mut b.show, v, tr(v.label()));
-                                }
+                    let program = b.command.is_empty();
+                    pair(ui, &mut |ui, i| {
+                        let w = ui.available_width();
+                        if i == 0 {
+                            look::field(ui, tr("bar_command"), |ui| {
+                                let cur = b.command_id().and_then(App::command).map_or_else(|| tr("bar_program").to_string(), |(l, _)| l);
+                                ui.combo_box("bar_cmd", &cur, w, |ui| {
+                                    if ui.selectable(b.command.is_empty(), tr("bar_program")).clicked {
+                                        b.command.clear();
+                                    }
+                                    let all = ACTIONS.iter().map(|a| (a.0.to_string(), tr(a.1).to_string())).chain(plugin_cmds());
+                                    for (id, label) in all {
+                                        if ui.selectable(b.command_id() == Some(id.as_str()), &label).clicked {
+                                            b.command = format!("command.{id}");
+                                        }
+                                    }
+                                });
                             });
-                            ui.end_row();
-                            ui.label("");
-                            ui.checkbox(&mut b.admin, tr("bar_admin"));
-                            ui.end_row();
+                            if program {
+                                line(ui, tr("bar_path"), &mut b.path, "path", "C:\\Program Files\\app.exe");
+                                line(ui, tr("bar_args"), &mut b.args, "args", "%P %N %T %S");
+                                line(ui, tr("bar_dir"), &mut b.dir, "dir", "%P");
+                            } else {
+                                line(ui, tr("bar_label"), &mut b.label, "label", "");
+                            }
+                            return;
+                        }
+                        if program {
+                            line(ui, tr("bar_label"), &mut b.label, "label", "");
+                        }
+                        line(ui, tr("bar_icon"), &mut b.icon, "icon", "tb_view / C:\\x.ico");
+                        if program {
+                            look::field(ui, tr("bar_show"), |ui| {
+                                ui.combo_box("bar_show", tr(b.show.label()), w, |ui| {
+                                    for v in toolbar::Show::ALL {
+                                        ui.selectable_value(&mut b.show, v, tr(v.label()));
+                                    }
+                                });
+                            });
+                            look::field(ui, "", |ui| ui.checkbox(&mut b.admin, tr("bar_admin")));
                         }
                     });
-                    if b.command.is_empty() {
-                        ui.label_dim(tr("bar_vars"));
+                    if program {
+                        ui.label_wrapped(tr("bar_vars"));
                     }
                 }
             }
-            ui.add_space(4.0);
-            // Right-aligned: laid out right to left, so Cancel comes first.
-            ui.right_to_left(|ui| {
-                if ui.button(tr("cancel")).clicked {
-                    cancel = true;
-                }
+            look::footer(ui, |ui| {
                 let ok_label = match self.modal {
                     Modal::Quit { .. } => tr("quit_anyway"),
                     Modal::Transfer { kind: JobKind::Move, .. } => tr("move"),
                     Modal::Transfer { .. } => tr("copy"),
                     Modal::Delete { .. } => tr("delete"),
+                    Modal::Pack { .. } => tr("pack"),
+                    Modal::Unpack { .. } => tr("unpack"),
                     _ => tr("ok"),
                 };
-                if ui.button(ok_label).clicked {
-                    ok = true;
-                }
+                ok |= look::main_button(ui, ok_label, true).clicked;
+                cancel |= ui.button(tr("cancel")).clicked;
             });
         });
         if cancel {
@@ -2901,7 +2931,7 @@ impl App {
             self.modal = Modal::None;
             return;
         }
-        let row = theme::l().row_height;
+        let row = ui.style().row_height;
         let (mut choose, mut cancel, mut moved) = (false, false, focus);
         for k in &ui.input().keys {
             match &k.key {
@@ -2925,15 +2955,36 @@ impl App {
             }
         }
         let mut open = true;
-        Window::new(title.as_str()).id("pick_window").detached(crate::detached()).open(&mut open).width(460.0).show(ui, |ui| {
-            let mut sa = ScrollArea::vertical().id("pick_list").max_height(380.0);
-            if moved {
-                sa = sa.keep_visible(*sel as f32 * row, (*sel + 1) as f32 * row);
+        look::dialog(ui, Window::new(title.as_str()).id("pick_window").detached(crate::detached()).open(&mut open).width(460.0), |ui| {
+            let st = ui.style().clone();
+            let th = ui.painter().line_height(st.font_size, guirust::text::Family::Proportional);
+            let w = ui.available_width() - st.scrollbar_width - st.input_padding.x * 2.0 - 2.0;
+            // A long path wraps; each row starts where the one before it ends.
+            let lines: Vec<Vec<String>> = items.iter().map(|(l, _)| ui.wrap(l, st.font_size, w)).collect();
+            let mut tops = vec![0.0];
+            for l in &lines {
+                tops.push(tops[tops.len() - 1] + row + (l.len() - 1) as f32 * th);
             }
-            sa.show_rows(ui, row, n, |ui, range| {
-                for i in range {
-                    let r = ui.selectable(i == *sel, items[i].0.as_str());
-                    if r.clicked {
+            let mut sa = ScrollArea::vertical().id("pick_list").max_height(tops[n].min(380.0));
+            if moved {
+                sa = sa.keep_visible(tops[*sel], tops[*sel + 1]);
+            }
+            sa.show(ui, |ui| {
+                let all = ui.allocate(vec2(ui.available_width(), tops[n]));
+                for (i, l) in lines.iter().enumerate() {
+                    let r = Rect::from_min_max(pos(all.left(), all.top() + tops[i]), pos(all.right(), all.top() + tops[i + 1]));
+                    let id = ui.make_id(("pick", i));
+                    let hit = ui.interact(r, id, guirust::ui::Sense::CLICK);
+                    if i == *sel {
+                        ui.painter().rect(r, st.radius.min(6.0), st.active_bg);
+                    } else if hit.hovered {
+                        ui.painter().rect(r, st.radius.min(6.0), st.hover);
+                    }
+                    let c = if i == *sel || hit.hovered { st.text_bright } else { st.text };
+                    for (k, t) in l.iter().enumerate() {
+                        ui.painter().text(pos(r.left() + st.input_padding.x, r.top() + (row - th) * 0.5 + k as f32 * th), t, st.font_size, guirust::text::Family::Proportional, c);
+                    }
+                    if hit.clicked {
                         *sel = i;
                         choose = true;
                     }
@@ -2988,7 +3039,7 @@ impl App {
         }
         let (cols, fields) = (self.settings.cols, &self.panels[side].fields);
         let mut open = true;
-        Window::new(tr("col_settings")).id("columns_window").detached(crate::detached()).open(&mut open).width(520.0).show(ui, |ui| {
+        look::dialog(ui, Window::new(tr("col_settings")).id("columns_window").detached(crate::detached()).open(&mut open).width(520.0), |ui| {
             let id = guirust::ui::Id::new("columns_search");
             if focus {
                 ui.memory().request_focus(id);
@@ -3004,24 +3055,29 @@ impl App {
             sa.show_rows(ui, row, rows.len(), |ui, range| {
                 for i in range {
                     let r = Rect::from_min_size(ui.cursor(), vec2(ui.available_width(), row));
-                    if i == *sel {
-                        ui.painter().rect(r, 0.0, theme::p().cursor_inactive);
-                    }
                     let (mut on, label, group) = match &rows[i] {
                         ColRow::Group(g) => {
                             let r = ui.allocate(vec2(r.width(), row));
-                            gfx::text_left(ui.painter(), r.left(), r.center().y, g, theme::p().text_dim);
+                            let size = (theme::l().font_size * 1.1).round();
+                            let th = ui.painter().line_height(size, guirust::text::Family::Strong);
+                            ui.painter().text(pos(r.left(), r.center().y - th * 0.5), g, size, guirust::text::Family::Strong, theme::p().text);
                             continue;
                         }
                         ColRow::Standard(k) => (cols[*k], tr(STANDARD_COLS[*k]), ""),
                         ColRow::Field(f) => (fields.contains(&f.key), f.label.as_str(), f.group.as_str()),
                     };
-                    if ui.checkbox(&mut on, label).changed {
+                    // The choices stand on a card, the groups' names on the page.
+                    let fill = if i == *sel { theme::p().cursor_inactive } else { ui.style().surface[1] };
+                    ui.painter().rect(r, 0.0, fill);
+                    ui.allocate(r.size());
+                    let pad = ui.style().padding.x;
+                    let inner = Rect::from_min_max(pos(r.left() + pad, r.top()), pos(r.right() - pad, r.bottom()));
+                    if ui.scope_at(inner, ("column", i), |ui| ui.checkbox(&mut on, label)).changed {
                         *sel = i;
                         toggle = Some(i);
                     }
                     if !salt.trim().is_empty() || i < 4 + fields.len() {
-                        gfx::text_right(ui.painter(), r.right(), r.center().y, group, theme::p().text_dim);
+                        gfx::text_right(ui.painter(), inner.right(), r.center().y, group, theme::p().text_dim);
                     }
                 }
             });
@@ -3064,7 +3120,7 @@ impl App {
                 }
             }
             if let Some(redo) = d.redo {
-                // TC: done items lose their mark, the failed ones keep it for another F5.
+                // Done items lose their mark, the failed ones keep it for another F5.
                 marks.push(d.failed.clone());
                 if !d.report.is_empty() {
                     self.summary = Some(Summary { report: d.report, holders: d.holders, closing: None, failed: d.failed, redo });
@@ -3092,7 +3148,7 @@ impl App {
                     }
                 }
             }
-            // TC: after F6 the target panel's cursor is on the moved item.
+            // After F6 the target panel's cursor is on the moved item.
             if let Some((_, name)) = focus.iter().find(|(d, _)| *d == p.path) {
                 if let Some(i) = p.entries.iter().position(|e| e.name == *name) {
                     p.cursor = i;
@@ -3114,7 +3170,7 @@ impl App {
         }
         let mut open = true;
         let (mut again, mut close) = (false, false);
-        Window::new(tr("summary_title")).id("summary_window").detached(crate::detached()).open(&mut open).width(620.0).show(ui, |ui| {
+        look::dialog(ui, Window::new(tr("summary_title")).id("summary_window").detached(crate::detached()).open(&mut open).width(620.0), |ui| {
             ui.label(trf("summary_count", &[&report.len().to_string()]));
             ScrollArea::vertical().id("summary_list").max_height(300.0).show(ui, |ui| {
                 for (path, why) in report.iter() {
@@ -3138,13 +3194,9 @@ impl App {
                     }
                 });
             }
-            ui.horizontal(|ui| {
-                if !failed.is_empty() && ui.button(tr("retry_failed")).clicked {
-                    again = true;
-                }
-                if ui.button(tr("close")).clicked {
-                    close = true;
-                }
+            look::footer(ui, |ui| {
+                again = !failed.is_empty() && look::main_button(ui, tr("retry_failed"), true).clicked;
+                close = ui.button(tr("close")).clicked;
             });
         });
         if again {
@@ -3255,14 +3307,23 @@ impl App {
             let full = ui.available_rect();
             let nav_w = 180.0;
             ui.scope_at(Rect::from_min_size(full.min, vec2(nav_w, full.height())), "prefs_nav", |ui| {
+                // The room between the rows belongs to them; only the hairline gap stays.
+                let (h, gap) = (ui.style().row_height, ui.style().spacing.y);
+                {
+                    let mut st = ui.style_mut();
+                    (st.row_height, st.spacing.y) = (h + gap - lay.gap, lay.gap);
+                }
                 ui.vtabs("prefs_tabs", tab, &titles, nav_w);
+                let mut st = ui.style_mut();
+                (st.row_height, st.spacing.y) = (h, gap);
             });
             let body = Rect::from_min_max(pos(full.left() + nav_w + 16.0, full.top()), full.max);
             ui.scope_at(body, "prefs_body", |ui| {
             let h = ui.available_height().max(100.0);
             ScrollArea::vertical().id("prefs_scroll").max_height(h).edge(1.0).show(ui, |ui| {
                 if let Some(p) = tab.checked_sub(TABS.len()).and_then(|i| ext_pages.get(i)) {
-                    p.settings_ui(ui);
+                    ui.add_space(look::GAP);
+                    look::card(ui, |ui| p.settings_ui(ui));
                     return;
                 }
                 if TABS[*tab] == "pref_rules" {
@@ -3273,100 +3334,109 @@ impl App {
                 const LW: f32 = 230.0;
                 match TABS[*tab] {
                     "pref_general" => {
-                        ui.form_section(tr("sec_interface"));
-                        ui.form_row(tr("language"), LW, |ui| {
-                            ui.combo_box("pref_lang", &i18n::display_name(&s.lang), ui.available_width(), |ui| {
-                                for code in langs {
-                                    changed |= ui.selectable_value(&mut s.lang, code.clone(), i18n::display_name(code)).changed;
-                                }
+                        look::section(ui, tr("sec_interface"), |ui| {
+                            ui.form_row(tr("language"), LW, |ui| {
+                                ui.combo_box("pref_lang", &i18n::display_name(&s.lang), ui.available_width(), |ui| {
+                                    for code in langs {
+                                        changed |= ui.selectable_value(&mut s.lang, code.clone(), i18n::display_name(code)).changed;
+                                    }
+                                });
                             });
                         });
-                        ui.form_section(tr("sec_delete"));
-                        ui.form_row(tr("confirm_delete"), LW, |ui| changed |= ui.checkbox(&mut s.confirm_delete, "").changed);
-                        ui.form_row(tr("delete_to_trash"), LW, |ui| changed |= ui.checkbox(&mut s.delete_to_trash, "").changed);
-                        ui.form_section(tr("sec_selection"));
-                        ui.form_row(tr("left_button"), LW, |ui| {
-                            changed |= ui.checkbox(&mut s.left_button, "").changed;
+                        look::section(ui, tr("sec_delete"), |ui| {
+                            ui.form_row(tr("confirm_delete"), LW, |ui| changed |= ui.checkbox(&mut s.confirm_delete, "").changed);
+                            ui.form_row(tr("delete_to_trash"), LW, |ui| changed |= ui.checkbox(&mut s.delete_to_trash, "").changed);
                         });
-                        ui.form_row(tr("space_moves"), LW, |ui| changed |= ui.checkbox(&mut s.space_moves, "").changed);
+                        look::section(ui, tr("sec_selection"), |ui| {
+                            ui.form_row(tr("left_button"), LW, |ui| {
+                                changed |= ui.checkbox(&mut s.left_button, "").changed;
+                            });
+                            ui.form_row(tr("space_moves"), LW, |ui| changed |= ui.checkbox(&mut s.space_moves, "").changed);
+                        });
                         vault_section(ui, LW, vault_pw, vault_msg);
                     }
                     "pref_display" => {
-                        ui.form_section(tr("toolbar"));
-                        ui.form_row(tr("toolbar_icon"), LW, |ui| {
-                            ui.combo_box("pref_tb_icon", &format!("{} px", s.toolbar_icon), ui.available_width(), |ui| {
-                                for n in [16, 24, 32] {
-                                    changed |= ui.selectable_value(&mut s.toolbar_icon, n, format!("{n} px")).changed;
-                                }
+                        look::section(ui, tr("toolbar"), |ui| {
+                            ui.form_row(tr("toolbar_icon"), LW, |ui| {
+                                ui.combo_box("pref_tb_icon", &format!("{} px", s.toolbar_icon), ui.available_width(), |ui| {
+                                    for n in [16, 24, 32] {
+                                        changed |= ui.selectable_value(&mut s.toolbar_icon, n, format!("{n} px")).changed;
+                                    }
+                                });
+                            });
+                            ui.form_row(tr("toolbar_rows"), LW, |ui| {
+                                let name = |n: u32| if n == 2 { tr("toolbar_two_rows") } else { tr("toolbar_scroll") };
+                                ui.combo_box("pref_tb_rows", name(s.toolbar_rows), ui.available_width(), |ui| {
+                                    for n in [1, 2] {
+                                        changed |= ui.selectable_value(&mut s.toolbar_rows, n, name(n)).changed;
+                                    }
+                                });
+                            });
+                            ui.form_row("", LW, |ui| changed |= ui.checkbox(&mut s.toolbar_labels, tr("toolbar_labels")).changed);
+                        });
+                        look::section(ui, tr("sec_appearance"), |ui| {
+                            ui.form_row(tr("style"), LW, |ui| {
+                                let pretty = |n: &str| {
+                                    let mut c = n.chars();
+                                    c.next().map_or_else(String::new, |f| f.to_uppercase().chain(c).collect())
+                                };
+                                ui.combo_box("pref_style", &pretty(&s.style), ui.available_width(), |ui| {
+                                    for name in styles {
+                                        changed |= ui.selectable_value(&mut s.style, name.clone(), pretty(name)).changed;
+                                    }
+                                });
                             });
                         });
-                        ui.form_row(tr("toolbar_rows"), LW, |ui| {
-                            let name = |n: u32| if n == 2 { tr("toolbar_two_rows") } else { tr("toolbar_scroll") };
-                            ui.combo_box("pref_tb_rows", name(s.toolbar_rows), ui.available_width(), |ui| {
-                                for n in [1, 2] {
-                                    changed |= ui.selectable_value(&mut s.toolbar_rows, n, name(n)).changed;
-                                }
-                            });
+                        look::section(ui, tr("sec_file_list"), |ui| {
+                            ui.form_row(tr("show_hidden"), LW, |ui| changed |= ui.checkbox(&mut s.show_hidden, "").changed);
+                            ui.form_row(tr("dirs_first"), LW, |ui| changed |= ui.checkbox(&mut s.dirs_first, "").changed);
                         });
-                        ui.form_row("", LW, |ui| changed |= ui.checkbox(&mut s.toolbar_labels, tr("toolbar_labels")).changed);
-                        ui.form_section(tr("sec_appearance"));
-                        ui.form_row(tr("style"), LW, |ui| {
-                            let pretty = |n: &str| {
-                                let mut c = n.chars();
-                                c.next().map_or_else(String::new, |f| f.to_uppercase().chain(c).collect())
-                            };
-                            ui.combo_box("pref_style", &pretty(&s.style), ui.available_width(), |ui| {
-                                for name in styles {
-                                    changed |= ui.selectable_value(&mut s.style, name.clone(), pretty(name)).changed;
-                                }
-                            });
-                        });
-                        ui.form_section(tr("sec_file_list"));
-                        ui.form_row(tr("show_hidden"), LW, |ui| changed |= ui.checkbox(&mut s.show_hidden, "").changed);
-                        ui.form_row(tr("dirs_first"), LW, |ui| changed |= ui.checkbox(&mut s.dirs_first, "").changed);
                     }
                     "pref_fonts" => {
                         // Scanned once, when the tab is first shown.
                         let list = fonts.get_or_insert_with(util::list_fonts);
-                        ui.form_section(tr("sec_interface"));
-                        ui.form_row(tr("ui_font"), LW, |ui| changed |= font_pick(ui, "ui_font", &mut s.ui_font, list));
-                        ui.form_section(tr("terminal"));
-                        ui.form_row(tr("term_font"), LW, |ui| changed |= font_pick(ui, "term_font", &mut s.term_font, list));
-                        ui.form_row(tr("term_font_size"), LW, |ui| {
-                            let mut size = s.term_font_size as f64;
-                            let at = Rect::from_min_size(ui.cursor(), vec2(80.0, lay.button_height));
-                            if ui.scope_at(at, "term_size", |ui| ui.number_input("", &mut size, 8.0..=32.0, 1.0)).changed {
-                                s.term_font_size = size as f32;
-                                changed = true;
-                            }
+                        look::section(ui, tr("sec_interface"), |ui| {
+                            ui.form_row(tr("ui_font"), LW, |ui| changed |= font_pick(ui, "ui_font", &mut s.ui_font, list));
+                        });
+                        look::section(ui, tr("terminal"), |ui| {
+                            ui.form_row(tr("term_font"), LW, |ui| changed |= font_pick(ui, "term_font", &mut s.term_font, list));
+                            ui.form_row(tr("term_font_size"), LW, |ui| {
+                                let mut size = s.term_font_size as f64;
+                                let at = Rect::from_min_size(ui.cursor(), vec2(80.0, lay.button_height));
+                                if ui.scope_at(at, "term_size", |ui| ui.number_input("", &mut size, 8.0..=32.0, 1.0)).changed {
+                                    s.term_font_size = size as f32;
+                                    changed = true;
+                                }
+                            });
                         });
                     }
                     "pref_io" => changed |= rules_ui::tuning_ui(ui, &mut s.copy),
                     "pref_programs" => {
                         // Looks up installed viewers and editors; they fill the preset rows below.
-                        ui.form_section(tr("installed_programs"));
-                        ui.form_row(tr("discover"), LW, |ui| {
-                            // The action sits at the row's right edge, its result left of it.
-                            ui.right_to_left(|ui| {
-                                if ui.button(tr("search")).clicked && apps_job.is_none() {
-                                    *apps_err = String::new();
-                                    let slot: AppsJob = Default::default();
-                                    let (out, rp) = (slot.clone(), repaint.clone());
-                                    std::thread::spawn(move || {
-                                        *out.lock().unwrap() = Some(discover::run());
-                                        if let Some(rp) = rp {
-                                            rp.request();
-                                        }
-                                    });
-                                    *apps_job = Some(slot);
-                                }
-                                if apps_job.is_some() {
-                                    ui.label_dim(tr("discovering"));
-                                } else if !apps_err.is_empty() {
-                                    ui.label(apps_err.as_str());
-                                } else if let Some(a) = apps.as_ref() {
-                                    ui.label_dim(trf("discovered_n", &[&a.len().to_string()]));
-                                }
+                        look::section(ui, tr("installed_programs"), |ui| {
+                            ui.form_row(tr("discover"), LW, |ui| {
+                                // The action sits at the row's right edge, its result left of it.
+                                ui.right_to_left(|ui| {
+                                    if ui.button(tr("search")).clicked && apps_job.is_none() {
+                                        *apps_err = String::new();
+                                        let slot: AppsJob = Default::default();
+                                        let (out, rp) = (slot.clone(), repaint.clone());
+                                        std::thread::spawn(move || {
+                                            *out.lock().unwrap() = Some(discover::run());
+                                            if let Some(rp) = rp {
+                                                rp.request();
+                                            }
+                                        });
+                                        *apps_job = Some(slot);
+                                    }
+                                    if apps_job.is_some() {
+                                        ui.label_dim(tr("discovering"));
+                                    } else if !apps_err.is_empty() {
+                                        ui.label(apps_err.as_str());
+                                    } else if let Some(a) = apps.as_ref() {
+                                        ui.label_dim(trf("discovered_n", &[&a.len().to_string()]));
+                                    }
+                                });
                             });
                         });
                         // Discovered programs replace the built-in preset lists.
@@ -3377,37 +3447,42 @@ impl App {
                             }
                         };
                         // Image viewer: built-in quick view or an external program.
-                        ui.form_section(tr("image_viewer"));
-                        // The choice exists only while an enabled extension shows images.
-                        if plugin::picture("png") {
-                            ui.form_row(tr("viewer_mode"), LW, |ui| {
-                                ui.horizontal(|ui| {
-                                    changed |= ui.radio_value(&mut s.viewer_use_external, false, tr("viewer_builtin")).changed;
-                                    changed |= ui.radio_value(&mut s.viewer_use_external, true, tr("viewer_external")).changed;
+                        look::section(ui, tr("image_viewer"), |ui| {
+                            // The choice exists only while an enabled extension shows images.
+                            if plugin::picture("png") {
+                                ui.form_row(tr("viewer_mode"), LW, |ui| {
+                                    ui.horizontal(|ui| {
+                                        changed |= ui.radio_value(&mut s.viewer_use_external, false, tr("viewer_builtin")).changed;
+                                        changed |= ui.radio_value(&mut s.viewer_use_external, true, tr("viewer_external")).changed;
+                                    });
                                 });
-                            });
-                        }
-                        changed |= program_rows(ui, &mut s.viewer_path, &mut s.viewer_args, &pick(discover::Kind::Image, false, extensions::viewer_presets()), "");
-                        ui.form_section(tr("video_player"));
-                        changed |= program_rows(ui, &mut s.video_path, &mut s.video_args, &pick(discover::Kind::Video, false, Vec::new()), tr("system_default"));
-                        ui.form_section(tr("text_viewer"));
-                        changed |= program_rows(ui, &mut s.text_path, &mut s.text_args, &pick(discover::Kind::Text, false, Vec::new()), tr("system_default"));
-                        ui.form_section(tr("editor"));
-                        changed |= program_rows(ui, &mut s.editor_path, &mut s.editor_args, &pick(discover::Kind::Text, true, extensions::editor_presets()), tr("system_default"));
-                        ui.form_row(tr("editor_term"), LW, |ui| changed |= ui.checkbox(&mut s.editor_term, "").changed);
-                        ui.form_row(tr("editor_embed"), LW, |ui| changed |= ui.checkbox(&mut s.editor_embed, "").changed);
-                        // Picking a discovered console editor turns the terminal on (and off for others).
-                        if let Some(a) = apps.as_ref().and_then(|a| a.iter().find(|x| x.path == s.editor_path)) {
-                            if s.editor_term != a.terminal {
-                                s.editor_term = a.terminal;
-                                changed = true;
                             }
-                        }
+                            changed |= program_rows(ui, &mut s.viewer_path, &mut s.viewer_args, &pick(discover::Kind::Image, false, extensions::viewer_presets()), "");
+                        });
+                        look::section(ui, tr("video_player"), |ui| {
+                            changed |= program_rows(ui, &mut s.video_path, &mut s.video_args, &pick(discover::Kind::Video, false, Vec::new()), tr("system_default"));
+                        });
+                        look::section(ui, tr("text_viewer"), |ui| {
+                            changed |= program_rows(ui, &mut s.text_path, &mut s.text_args, &pick(discover::Kind::Text, false, Vec::new()), tr("system_default"));
+                        });
+                        look::section(ui, tr("editor"), |ui| {
+                            changed |= program_rows(ui, &mut s.editor_path, &mut s.editor_args, &pick(discover::Kind::Text, true, extensions::editor_presets()), tr("system_default"));
+                            ui.form_row(tr("editor_term"), LW, |ui| changed |= ui.checkbox(&mut s.editor_term, "").changed);
+                            ui.form_row(tr("editor_embed"), LW, |ui| changed |= ui.checkbox(&mut s.editor_embed, "").changed);
+                            // Picking a discovered console editor turns the terminal on (and off for others).
+                            if let Some(a) = apps.as_ref().and_then(|a| a.iter().find(|x| x.path == s.editor_path)) {
+                                if s.editor_term != a.terminal {
+                                    s.editor_term = a.terminal;
+                                    changed = true;
+                                }
+                            }
+                        });
                     }
                     "pref_shortcuts" => {
+                        let field = ui.style().surface[2];
+                        ui.add_space(look::GAP);
                         let w = ui.available_width().min(LW + 200.0);
                         TextEdit::new(key_filter).id(ui.make_id("key_filter")).hint(tr("search")).width(w).show(ui);
-                        ui.add_space(4.0);
                         let q = key_filter.trim().to_lowercase();
                         for (cat, ids) in KEY_CATEGORIES {
                             let hit = |i: usize| q.is_empty() || tr(ACTIONS[i].1).to_lowercase().contains(&q) || keys::list_label(&keymap[i]).to_lowercase().contains(&q);
@@ -3415,78 +3490,81 @@ impl App {
                             if found.is_empty() {
                                 continue;
                             }
-                            ui.form_section(tr(cat));
-                            for i in found {
-                            let label = ACTIONS[i].1;
-                            ui.form_row(tr(label), LW, |ui| {
-                                ui.horizontal(|ui| {
-                                    let waiting = *capture == Some(i);
-                                    let text = if waiting { tr("press_key").to_string() } else { keys::list_label(&keymap[i]) };
-                                    let r = ui.allocate(vec2(170.0, lay.button_height - 4.0));
-                                    let chip = gfx::Chip {
-                                        text: &text,
-                                        icon: None,
-                                        fill: Some(if waiting { c.accent } else { c.button }),
-                                        hover: Some(if waiting { c.accent } else { c.cursor_inactive }),
-                                        color: if waiting { c.cursor_text } else { c.text },
-                                        center: false,
-                                    };
-                                    if gfx::chip(ui, r, ("key", i), chip).clicked {
-                                        *capture = Some(i);
-                                    }
-                                    if !keymap[i].is_empty() {
-                                        let x = ui.small_button("×");
-                                        ui.tooltip(&x, tr("clear"));
-                                        if x.clicked {
-                                            keymap[i].clear();
-                                            set_key(s, i, &keymap[i]);
-                                            keys_changed = true;
-                                        }
-                                    }
-                                });
+                            look::section(ui, tr(cat), |ui| {
+                                for i in found {
+                                    let label = ACTIONS[i].1;
+                                    ui.form_row(tr(label), LW, |ui| {
+                                        ui.horizontal(|ui| {
+                                            let waiting = *capture == Some(i);
+                                            let text = if waiting { tr("press_key").to_string() } else { keys::list_label(&keymap[i]) };
+                                            let r = ui.allocate(vec2(170.0, lay.button_height));
+                                            let chip = gfx::Chip {
+                                                text: &text,
+                                                icon: None,
+                                                fill: Some(if waiting { c.accent } else { field }),
+                                                hover: Some(if waiting { c.accent } else { c.cursor_inactive }),
+                                                color: if waiting { c.cursor_text } else { c.text },
+                                                center: false,
+                                            };
+                                            if gfx::chip(ui, r, ("key", i), chip).clicked {
+                                                *capture = Some(i);
+                                            }
+                                            if !keymap[i].is_empty() {
+                                                let x = ui.small_button("×");
+                                                ui.tooltip(&x, tr("clear"));
+                                                if x.clicked {
+                                                    keymap[i].clear();
+                                                    set_key(s, i, &keymap[i]);
+                                                    keys_changed = true;
+                                                }
+                                            }
+                                        });
+                                    });
+                                }
                             });
-                            }
                         }
                         let pcmds = plugin_cmds();
-                        let mut first = true;
-                        for (j, (id, label)) in pcmds.iter().enumerate() {
-                            let cur = plugin_keys(s, id);
-                            if !q.is_empty() && !label.to_lowercase().contains(&q) && !keys::list_label(&cur).to_lowercase().contains(&q) {
-                                continue;
-                            }
-                            if std::mem::take(&mut first) {
-                                ui.form_section(tr("pref_extensions"));
-                            }
-                            let i = ACTIONS.len() + j;
-                            ui.form_row(label, LW, |ui| {
-                                ui.horizontal(|ui| {
-                                    let waiting = *capture == Some(i);
-                                    let text = if waiting { tr("press_key").to_string() } else { keys::list_label(&cur) };
-                                    let r = ui.allocate(vec2(170.0, lay.button_height - 4.0));
-                                    let chip = gfx::Chip {
-                                        text: &text,
-                                        icon: None,
-                                        fill: Some(if waiting { c.accent } else { c.button }),
-                                        hover: Some(if waiting { c.accent } else { c.cursor_inactive }),
-                                        color: if waiting { c.cursor_text } else { c.text },
-                                        center: false,
-                                    };
-                                    if gfx::chip(ui, r, ("pkey", i), chip).clicked {
-                                        *capture = Some(i);
-                                    }
-                                    if !cur.is_empty() {
-                                        let x = ui.small_button("×");
-                                        ui.tooltip(&x, tr("clear"));
-                                        if x.clicked {
-                                            set_plugin_key(s, id, &[]);
-                                            keys_changed = true;
-                                        }
-                                    }
-                                });
+                        let found: Vec<_> = pcmds
+                            .iter()
+                            .enumerate()
+                            .map(|(j, (id, label))| (j, id, label, plugin_keys(s, id)))
+                            .filter(|(_, _, label, cur)| q.is_empty() || label.to_lowercase().contains(&q) || keys::list_label(cur).to_lowercase().contains(&q))
+                            .collect();
+                        if !found.is_empty() {
+                            look::section(ui, tr("pref_extensions"), |ui| {
+                                for (j, id, label, cur) in found {
+                                    let i = ACTIONS.len() + j;
+                                    ui.form_row(label, LW, |ui| {
+                                        ui.horizontal(|ui| {
+                                            let waiting = *capture == Some(i);
+                                            let text = if waiting { tr("press_key").to_string() } else { keys::list_label(&cur) };
+                                            let r = ui.allocate(vec2(170.0, lay.button_height));
+                                            let chip = gfx::Chip {
+                                                text: &text,
+                                                icon: None,
+                                                fill: Some(if waiting { c.accent } else { field }),
+                                                hover: Some(if waiting { c.accent } else { c.cursor_inactive }),
+                                                color: if waiting { c.cursor_text } else { c.text },
+                                                center: false,
+                                            };
+                                            if gfx::chip(ui, r, ("pkey", i), chip).clicked {
+                                                *capture = Some(i);
+                                            }
+                                            if !cur.is_empty() {
+                                                let x = ui.small_button("×");
+                                                ui.tooltip(&x, tr("clear"));
+                                                if x.clicked {
+                                                    set_plugin_key(s, id, &[]);
+                                                    keys_changed = true;
+                                                }
+                                            }
+                                        });
+                                    });
+                                }
                             });
                         }
                         ui.add_space(8.0);
-                        if ui.button(tr("reset_tc")).clicked {
+                        if look::on_page(ui, |ui| ui.button(tr("reset_keys"))).clicked {
                             s.keys.clear();
                             *keymap = build_keymap(s);
                             *capture = None;
@@ -3498,21 +3576,17 @@ impl App {
                         for e in plugin::load_errors().iter().filter(|e| !e.ends_with(": ok")) {
                             ui.label(e.as_str());
                         }
-                        ui.horizontal(|ui| {
+                        look::heading(ui, tr("pref_extensions"), |ui| {
                             if ui.button(tr("ext_check")).clicked {
                                 update::check();
                             }
-                            match update::state() {
-                                update::Check::Running => {
-                                    ui.label_dim(tr("ext_checking"));
-                                }
-                                update::Check::Failed(e) => {
-                                    ui.label_wrapped(&e);
-                                }
-                                _ => {}
+                            if let update::Check::Running = update::state() {
+                                ui.label_dim(tr("ext_checking"));
                             }
                         });
-                        ui.add_space(8.0);
+                        if let update::Check::Failed(e) = update::state() {
+                            ui.label_wrapped(&e);
+                        }
                         // Installed ones, then the ones the release offers that are not here yet.
                         let installed = plugin::all();
                         let mut rows: Vec<(String, String, String, Option<update::Package>)> =
@@ -3525,14 +3599,13 @@ impl App {
                             }
                         }
                         rows.sort_by_key(|r| r.1.to_lowercase());
-                        for (id, name, desc, remote) in rows {
-                            let busy = update::downloading(&id);
-                            ui.horizontal(|ui| {
-                                let mut on = busy || (remote.is_none() && !s.ext_disabled.contains(&id));
-                                let cb = ui.checkbox(&mut on, "");
-                                if cb.changed && !busy {
+                        look::tiles(ui, &rows, |ui, (id, name, desc, remote)| {
+                            let busy = update::downloading(id);
+                            look::tile_title(ui, name, "", |ui| {
+                                let mut on = busy || (remote.is_none() && !s.ext_disabled.contains(id));
+                                if ui.checkbox(&mut on, "").changed && !busy {
                                     if on {
-                                        s.ext_disabled.retain(|d| d != &id);
+                                        s.ext_disabled.retain(|d| d != id);
                                         if let Some(r) = remote.clone() {
                                             update::install(r);
                                         }
@@ -3541,74 +3614,66 @@ impl App {
                                     }
                                     changed = true;
                                 }
-                                ui.vertical(|ui| {
-                                    ui.label(name.as_str());
-                                    ui.label_wrapped_color(&desc, c.text_dim);
-                                    if busy {
-                                        ui.label_wrapped_color(tr("ext_downloading"), c.accent);
-                                    } else if let Some(e) = update::failure(&id) {
-                                        ui.label_wrapped(&e);
-                                    }
-                                });
                             });
-                            ui.add_space(6.0);
-                        }
-                    }
-                    "pref_about" => {
-                        ui.form_section(util::APP_NAME);
-                        // Text values, centered on the label like a control would be.
-                        let value = |ui: &mut Ui, v: &str| {
-                            let r = ui.allocate(vec2(ui.available_width(), lay.button_height));
-                            gfx::text_left(ui.painter(), r.left(), r.center().y, v, c.text);
-                        };
-                        ui.form_row(tr("about_version"), LW, |ui| value(ui, util::VERSION));
-                        ui.form_row(tr("about_author"), LW, |ui| value(ui, util::AUTHOR));
-                        ui.form_row(tr("about_donate"), LW, |ui| {
-                            if ui.button("Ko-fi").clicked {
-                                donate = true;
+                            ui.label_wrapped_color(desc, c.text_dim);
+                            if busy {
+                                ui.label_wrapped_color(tr("ext_downloading"), c.accent_text());
+                            } else if let Some(e) = update::failure(id) {
+                                ui.label_wrapped(&e);
                             }
                         });
-                        ui.form_row("", LW, |ui| {
-                            ui.horizontal(|ui| {
-                                if ui.button(tr("about_check")).clicked {
-                                    update::check();
+                    }
+                    "pref_about" => {
+                        look::section(ui, util::APP_NAME, |ui| {
+                            ui.form_row(tr("about_version"), LW, |ui| look::value(ui, util::VERSION));
+                            ui.form_row(tr("about_author"), LW, |ui| look::value(ui, util::AUTHOR));
+                            ui.form_row(tr("about_donate"), LW, |ui| {
+                                if ui.button("Ko-fi").clicked {
+                                    donate = true;
                                 }
-                                match update::state() {
-                                    update::Check::Running => {
-                                        ui.label_dim(tr("ext_checking"));
+                            });
+                            ui.form_row("", LW, |ui| {
+                                ui.horizontal(|ui| {
+                                    if ui.button(tr("about_check")).clicked {
+                                        update::check();
                                     }
-                                    update::Check::Done(m) if update::pending(&m).is_empty() => {
-                                        ui.label_dim(tr("about_latest"));
-                                    }
-                                    update::Check::Done(m) => {
-                                        if m.version != util::VERSION {
-                                            ui.label_wrapped_color(&trf("about_new", &[&m.version]), c.accent);
+                                    match update::state() {
+                                        update::Check::Running => {
+                                            ui.label_dim(tr("ext_checking"));
                                         }
-                                        match update::applying() {
-                                            update::Apply::Running => {
-                                                ui.label_dim(tr("about_updating"));
+                                        update::Check::Done(m) if update::pending(&m).is_empty() => {
+                                            ui.label_dim(tr("about_latest"));
+                                        }
+                                        update::Check::Done(m) => {
+                                            if m.version != util::VERSION {
+                                                ui.label_wrapped_color(&trf("about_new", &[&m.version]), c.accent_text());
                                             }
-                                            update::Apply::Restart => {
-                                                if ui.button(tr("about_restart")).clicked {
-                                                    s.save();
-                                                    update::restart();
+                                            match update::applying() {
+                                                update::Apply::Running => {
+                                                    ui.label_dim(tr("about_updating"));
                                                 }
-                                            }
-                                            a => {
-                                                if ui.button(tr("about_update")).clicked {
-                                                    update::update((*m).clone());
+                                                update::Apply::Restart => {
+                                                    if ui.button(tr("about_restart")).clicked {
+                                                        s.save();
+                                                        update::restart();
+                                                    }
                                                 }
-                                                if let update::Apply::Failed(e) = a {
-                                                    ui.label_wrapped(&e);
+                                                a => {
+                                                    if ui.button(tr("about_update")).clicked {
+                                                        update::update((*m).clone());
+                                                    }
+                                                    if let update::Apply::Failed(e) = a {
+                                                        ui.label_wrapped(&e);
+                                                    }
                                                 }
                                             }
                                         }
+                                        update::Check::Failed(e) => {
+                                            ui.label_wrapped(&e);
+                                        }
+                                        update::Check::None => {}
                                     }
-                                    update::Check::Failed(e) => {
-                                        ui.label_wrapped(&e);
-                                    }
-                                    update::Check::None => {}
-                                }
+                                });
                             });
                         });
                     }
@@ -3859,7 +3924,7 @@ impl App {
     }
 }
 
-/// Stores ACTIONS[i]'s binding as an override, or drops it when it equals the TC default.
+/// Stores ACTIONS[i]'s binding as an override, or drops it when it equals the default.
 fn set_key(s: &mut Settings, i: usize, v: &[keys::Combo]) {
     let (id, def) = (ACTIONS[i].0, ACTIONS[i].3);
     s.keys.retain(|(k, _)| k != id);
@@ -3950,9 +4015,6 @@ fn paint_drag(ui: &mut Ui, at: Option<Pos>, target: Option<Rect>, label: &str) {
     }
 }
 
-/// Label column of the dialogs' form rows.
-const FORM_LABEL: f32 = 120.0;
-
 /// The pack dialog's size cut: mode 0 one archive, 1 split volumes, 2 separate
 /// archives; `size` in units of KB, MB or GB (`unit` 0..2).
 struct VolInput {
@@ -3992,7 +4054,7 @@ fn job_label(paths: &[PathBuf]) -> String {
 /// (folders count once their size was calculated, e.g. with Space).
 fn transfer_title(sources: &[PathBuf], panels: &[Panel]) -> String {
     let size: u64 = panels.iter().flat_map(|p| p.entries.iter()).filter(|e| !e.is_parent && sources.contains(&e.path)).map(|e| e.size).sum();
-    if size == 0 { summary(sources) } else { format!("{}  ({})", summary(sources), util::fmt_size(size)) }
+    if size == 0 { summary(sources) } else { format!("{} ({})", summary(sources), util::fmt_size(size)) }
 }
 
 fn summary(sources: &[PathBuf]) -> String {
@@ -4029,13 +4091,15 @@ impl guirust::App for App {
             let rp = f.repaint_handle();
             // The same title bar and frame as the main window.
             let title = match id.as_str() {
-                "modal" | "pick_window" | "columns_window" => self.modal_title(),
+                "modal" | "pick_window" | "columns_window" => self.modal_title(f.painter()).0,
                 "summary_window" => tr("summary_title").into(),
                 "find_window" => tr("find_title").into(),
                 "tree_window" => tr("tree_title").into(),
                 _ => tr("mr_title").into(),
             };
-            if chrome::title_bar(f, &title) {
+            let tool = matches!(id.as_str(), "find_window" | "mr_window");
+            let close = if tool { chrome::title_bar(f, &title) } else { chrome::dialog_bar(f, &title) };
+            if close {
                 self.close_window(&id);
                 if let Some(h) = &self.repaint {
                     h.request();
@@ -4265,7 +4329,7 @@ impl guirust::App for App {
                     self.share_views();
                 }
                 PanelAction::ColWidths(w) => {
-                    // One set of widths for both panels, as in TC.
+                    // One set of widths for both panels.
                     for p in &mut self.panels {
                         p.col_w = w;
                     }
@@ -5117,6 +5181,25 @@ mod find_and_bar_tests {
     }
 
     #[test]
+    fn long_pick_wraps_and_its_last_line_chooses() {
+        INLINE.store(true, std::sync::atomic::Ordering::Relaxed);
+        let mut h = guirust::testing::Harness::new(App::new(), (1280.0, 820.0));
+        let long = format!("{}tail", "a_rather_long_folder\\".repeat(8));
+        let items = vec![(long.clone(), PickAct::SetCmd("long".into())), ("short".into(), PickAct::SetCmd("short".into()))];
+        h.app.open_modal(Modal::Pick { title: "Pick".into(), items, sel: 1, letters: false });
+        h.step();
+        h.step();
+        let parts: Vec<String> = h.texts().into_iter().filter(|t| long.contains(t.as_str()) && (t.contains("a_rather_long_folder") || t.ends_with("tail"))).collect();
+        assert!(parts.len() > 1 && parts.concat() == long, "{parts:?}");
+        let last = h.text_rects(parts.last().unwrap())[0];
+        assert!(h.text_rects("short").iter().any(|r| r.top() >= last.bottom() - 1.0), "the next row starts below");
+        h.click(last.center());
+        h.step();
+        assert!(matches!(h.app.modal, Modal::None));
+        assert_eq!(h.app.cmdline, "long");
+    }
+
+    #[test]
     fn tree_column_navigates_its_own_panel() {
         let dir = tree("treecol");
         INLINE.store(true, std::sync::atomic::Ordering::Relaxed);
@@ -5181,11 +5264,24 @@ mod find_and_bar_tests {
         let seen = (0..100).any(|_| {
             std::thread::sleep(std::time::Duration::from_millis(50));
             let t = h.viewport_texts("prefs", SIZE);
-            t.iter().any(|t| t.contains(&drive)) && t.iter().any(|t| t == tr("speed_test"))
+            t.iter().any(|t| t.contains(&drive)) && t.iter().any(|t| t == tr("speed_test")) && t.iter().any(|t| t == tr("speed_read"))
         });
         assert!(seen, "{:?}", h.viewport_texts("prefs", SIZE));
         if let Some(png) = std::env::var_os("SLOPPYDISK_TEST_PNG") {
             h.save_viewport_png("prefs", SIZE, std::path::Path::new(&png));
+        }
+    }
+
+    /// Preferences → Extensions: a tile with the name and the description of each.
+    #[test]
+    fn extensions_page_lists_every_extension() {
+        let mut h = guirust::testing::Harness::new(App::new(), (1280.0, 820.0));
+        h.app.prefs_open = true;
+        h.app.prefs_tab = 6;
+        let t = h.viewport_texts("prefs", (760.0, 4000.0));
+        assert!(t.iter().any(|t| t == tr("ext_check")), "{t:?}");
+        for x in plugin::all() {
+            assert!(t.contains(&x.name()), "{} missing: {t:?}", x.name());
         }
     }
 
@@ -5266,6 +5362,29 @@ mod find_and_bar_tests {
         h.key(Key::Character("q".into()), Mods { ctrl: true, ..Default::default() });
         h.step();
         assert!(!empty(&h) && h.app.qv.is_none(), "Ctrl+Q closes it");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// F3 with an external image viewer set: it gets the images, not the 3D models.
+    #[test]
+    fn external_viewer_gets_images_only() {
+        let dir = tree("f3_external");
+        let mut h = guirust::testing::Harness::new(App::new(), (1280.0, 820.0));
+        h.app.active = 0;
+        h.app.settings.viewer_use_external = true;
+        // Not there: the failed start is what tells that it was meant to run.
+        h.app.settings.viewer_path = dir.join("no_such_viewer.exe").to_string_lossy().into_owned();
+        for (name, external) in [("p.png", true), ("m.stl", false), ("m.GLB", false)] {
+            if !plugin::viewable(name.rsplit('.').next().unwrap()) {
+                eprintln!("no extension shows {name}");
+                continue;
+            }
+            std::fs::write(dir.join(name), b"x").unwrap();
+            (h.app.message, h.app.qv) = (None, None);
+            h.app.panels[0].load(&dir, Some(name)).unwrap();
+            h.app.view_current();
+            assert_eq!((h.app.message.is_some(), h.app.qv.is_none()), (external, external), "{name}");
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 

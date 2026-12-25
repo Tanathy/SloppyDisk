@@ -816,6 +816,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "ext_model_viewer"
+version = "0.1.0"
+dependencies = [
+ "flate2",
+ "guirust",
+ "quick-xml",
+ "sc_api",
+ "sc_net",
+ "serde_json",
+ "zip",
+]
+
+[[package]]
 name = "ext_mtp"
 version = "0.1.0"
 dependencies = [
@@ -3036,7 +3049,7 @@ checksum = "0c790de23124f9ab44544d7ac05d60440adc586479ce501c1d6d7da3cd8c9cf5"
 
 [[package]]
 name = "sloppydisk"
-version = "0.89.0"
+version = "0.90.0"
 dependencies = [
  "chrono",
  "crc32fast",
