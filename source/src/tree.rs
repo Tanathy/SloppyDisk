@@ -5,7 +5,7 @@ use crate::i18n::tr;
 use crate::theme;
 use guirust::geom::{pos, vec2, Rect};
 use guirust::ui::{ScrollArea, Sense, Ui, Window};
-use guirust::winit::keyboard::{Key, NamedKey};
+use guirust::keyboard::{Key, NamedKey};
 use std::path::{Path, PathBuf};
 
 pub enum Out {

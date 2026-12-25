@@ -116,9 +116,15 @@ fn read_into(map: &mut HashMap<&'static str, &'static str>, file: &std::path::Pa
     }
 }
 
+/// Extensions installed while the app runs: their texts survive a reload.
+static ADDED: RwLock<Vec<std::path::PathBuf>> = RwLock::new(Vec::new());
+
 pub fn load(code: &str) {
+    // The table stays locked while it is rebuilt: an extension added meanwhile is not lost.
+    let Ok(mut t) = TABLE.write() else { return };
     let mut map = HashMap::new();
-    let exts: Vec<std::path::PathBuf> = std::fs::read_dir(crate::util::ext_dir()).into_iter().flatten().flatten().map(|e| e.path().join("langs")).collect();
+    let mut exts: Vec<std::path::PathBuf> = std::fs::read_dir(crate::util::ext_dir()).into_iter().flatten().flatten().map(|e| e.path().join("langs")).collect();
+    exts.extend(ADDED.read().map(|a| a.clone()).unwrap_or_default());
     let codes: &[&str] = if code == "en" { &["en"] } else { &["en", code] };
     for c in codes {
         read_into(&mut map, &core_file(c));
@@ -126,9 +132,7 @@ pub fn load(code: &str) {
             read_into(&mut map, &d.join(format!("{c}.lang")));
         }
     }
-    if let Ok(mut t) = TABLE.write() {
-        *t = Some(map);
-    }
+    *t = Some(map);
     if let Ok(mut c) = CODE.write() {
         *c = code.to_string();
     }
@@ -136,11 +140,17 @@ pub fn load(code: &str) {
 
 /// Adds the texts of an extension installed while the app runs (`<dir>/langs`).
 pub fn load_extension(dir: &std::path::Path) {
-    let code = CODE.read().map(|c| c.clone()).unwrap_or_default();
     let Ok(mut t) = TABLE.write() else { return };
+    let code = CODE.read().map(|c| c.clone()).unwrap_or_default();
+    let langs = dir.join("langs");
     let map = t.get_or_insert_with(HashMap::new);
     for c in ["en", code.as_str()] {
-        read_into(map, &dir.join("langs").join(format!("{c}.lang")));
+        read_into(map, &langs.join(format!("{c}.lang")));
+    }
+    if let Ok(mut a) = ADDED.write() {
+        if !a.contains(&langs) {
+            a.push(langs);
+        }
     }
 }
 

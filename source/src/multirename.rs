@@ -7,7 +7,7 @@ use crate::i18n::{tr, trf};
 use crate::{theme, util};
 use guirust::geom::{pos, vec2, Rect};
 use guirust::ui::{Id, RichText, ScrollArea, TextEdit, Ui, Window};
-use guirust::winit::keyboard::{Key, NamedKey};
+use guirust::keyboard::{Key, NamedKey};
 use std::path::{Path, PathBuf};
 
 pub enum Out {
@@ -422,8 +422,9 @@ impl MultiRename {
             let cols: &[f32] = if self.several_dirs { &[0.0, 0.24, 0.48, 0.58, 0.76, 1.0] } else { &[0.0, 0.32, 0.64, 0.76, 1.0] };
             let cell = |r: Rect, i: usize| Rect::from_min_max(pos(r.left() + r.width() * cols[i] + 4.0, r.top()), pos(r.left() + r.width() * cols[i + 1] - 8.0, r.bottom()));
             {
+                // The rows end before the scroll bar's strip.
                 let w = ui.available_width();
-                let r = ui.allocate(vec2(w, row));
+                let r = Rect::from_min_size(ui.allocate(vec2(w, row)).min, vec2(w - ui.style().bar_room(), row));
                 let mut heads = vec![tr("mr_old"), tr("mr_new"), tr("size"), tr("modified")];
                 if self.several_dirs {
                     heads.push(tr("mr_location"));
@@ -450,7 +451,7 @@ impl MultiRename {
                     let (txt, col) = match &preview[i] {
                         Ok(n) if *n == old => (n.clone(), c.text_dim),
                         Ok(n) => (n.clone(), c.text),
-                        Err(e) => (e.clone(), c.error),
+                        Err(e) => (e.clone(), c.text),
                     };
                     let text = |i: usize, s: &str, col| {
                         let cr = cell(r, i);
@@ -482,8 +483,8 @@ impl MultiRename {
                     out = Out::Close;
                 }
                 let status = match (self.preview.iter().find_map(|p| p.as_ref().err()), &self.status) {
-                    (Some(e), _) => Some((e.as_str(), c.error)),
-                    (None, Some(Err(e))) => Some((e.as_str(), c.error)),
+                    (Some(e), _) => Some((e.as_str(), c.text)),
+                    (None, Some(Err(e))) => Some((e.as_str(), c.text)),
                     (None, Some(Ok(s))) => Some((s.as_str(), c.text_dim)),
                     _ => None,
                 };

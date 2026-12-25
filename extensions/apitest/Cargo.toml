@@ -17,7 +17,6 @@ sc_vault = { path = "../../source/crates/sc_vault" }
 guirust = { path = "../../../../GUI Systems/RUST GUI" }
 # HTTP(S) requests with any method; no "gzip": responses are shown as the server sent them.
 ureq = { version = "3", default-features = false, features = ["rustls-no-provider", "platform-verifier"] }
-rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12", "logging"] }
 # JSON: the stored workspace, Postman v2.1 import/export, JSON checks, pretty printing.
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }

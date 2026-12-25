@@ -213,6 +213,13 @@ pub fn tuning_ui(ui: &mut Ui, t: &mut Tuning) -> bool {
     };
     ui.form_section(tr("sec_speed"));
     changed |= ui.form_row(tr("speed_limit"), LABEL_W, |ui| pick(ui, "copy_speed", &mut t.speed_limit, &SPEEDS, speed_label));
+    ui.form_section(tr("sec_cache"));
+    let bucket = |mb: u32| if mb == 0 { tr("cache_off").to_string() } else { size(mb) };
+    changed |= ui.form_row(tr("cache_size"), LABEL_W, |ui| pick(ui, "copy_cache", &mut t.cache_mb, &[0, 1000, 2000, 4000, 8000, 16000], bucket));
+    if t.cache_mb > 0 {
+        changed |= ui.form_row(tr("cache_file"), LABEL_W, |ui| pick(ui, "copy_cache_file", &mut t.cache_file_mb, &[1, 4, 8, 16, 32, 64], size));
+        changed |= ui.form_row(tr("cache_slow"), LABEL_W, |ui| pick(ui, "copy_cache_slow", &mut t.cache_by_speed, &[false, true], |b| tr(if b { "cache_by_speed" } else { "cache_by_type" }).to_string()));
+    }
     ui.form_section(tr("sec_verify"));
     changed |= ui.form_row(tr("verify"), LABEL_W, |ui| pick(ui, "copy_verify", &mut t.verify, &[Verify::Off, Verify::Normal, Verify::Strict], verify));
     changed |= ui.form_row(tr("verify_max"), LABEL_W, |ui| pick(ui, "copy_verify_max", &mut t.verify_max_mb, &[0, 10, 100, 1000, 10000], size));

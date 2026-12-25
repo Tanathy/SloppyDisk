@@ -9,7 +9,7 @@ use guirust::geom::{pos, vec2, Rect};
 use guirust::input::KeyPress;
 use guirust::text::Family;
 use guirust::ui::{ScrollArea, Sense, TextEdit, Ui};
-use guirust::winit::keyboard::{Key, NamedKey};
+use guirust::keyboard::{Key, NamedKey};
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 

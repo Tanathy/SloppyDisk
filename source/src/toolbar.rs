@@ -237,7 +237,7 @@ impl App {
             .clone()
             .iter()
             .map(|b| {
-                let tint = if b.command_id() == Some("delete") { c.error } else { c.text };
+                let tint = c.text;
                 if b.separator {
                     (String::new(), None, true)
                 } else {

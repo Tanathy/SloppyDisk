@@ -379,7 +379,11 @@ mod tests {
         let (up, gone) = (Ipv4Addr::LOCALHOST, Ipv4Addr::new(192, 0, 2, 1));
         let w2 = w.clone();
         let t = std::thread::spawn(move || watch(vec![(up, true), (gone, true)], w2));
-        std::thread::sleep(EVERY * MISSES + Duration::from_secs(2));
+        // Each round takes the wait and up to a second of ping, more on a busy machine.
+        let end = std::time::Instant::now() + EVERY * MISSES + Duration::from_secs(20);
+        while w.down.lock().unwrap().is_empty() && std::time::Instant::now() < end {
+            std::thread::sleep(Duration::from_millis(50));
+        }
         let down = w.down.lock().unwrap().clone();
         w.stop.store(true, Ordering::Relaxed);
         t.join().unwrap();

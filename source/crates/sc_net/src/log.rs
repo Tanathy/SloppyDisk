@@ -174,7 +174,7 @@ impl LogView {
         let mut widest = 0.0f32;
         let mut view_w = 0.0f32;
         let shift_wheel = ui.input().mods.shift;
-        sa.show_rows(ui, rh, n, |ui, range| {
+        let list = sa.show_rows(ui, rh, n, |ui, range| {
             for ri in range {
                 let Some(e) = self.rows.get(ri).and_then(|&i| g.v.get(i)) else { continue };
                 let w = ui.available_width();
@@ -237,6 +237,10 @@ impl LogView {
             if shift_wheel && resp.hovered {
                 self.hoff -= ui.input().scroll.y;
             }
+            if ui.interact(list.viewport, ui.make_id((salt, "log-side")), Sense::HOVER).hovered {
+                self.hoff -= ui.input().scroll.x;
+            }
+            ui.scrolls_sideways(list.viewport);
             let tx = track.left() + self.hoff.clamp(0.0, max_off) / max_off * (track.width() - thumb_w);
             let c = if self.hgrab.is_some() { p.text_dim } else { p.hover };
             ui.painter().rect(guirust::geom::Rect::from_min_size(pos(tx, track.top()), vec2(thumb_w, bw)), bw * 0.5, c);
@@ -254,5 +258,42 @@ impl LogView {
         drop(g);
         ui.add_space(4.0);
         TextArea::new(&mut self.detail).id(ui.make_id((salt, "detail"))).read_only(true).height(110.0).show(ui);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use guirust::testing::Harness;
+
+    struct T(Log, LogView);
+
+    impl guirust::App for T {
+        fn update(&mut self, f: &mut guirust::Frame) {
+            f.ui(|ui| self.1.ui(ui, &self.0, "t", 400.0));
+        }
+    }
+
+    /// Two fingers going left over the rows scroll a long line sideways.
+    #[test]
+    fn fingers_scroll_the_rows_sideways() {
+        crate::testing::host();
+        let log = Log::default();
+        for _ in 0..30 {
+            log.push(Dir::In, "", "x".repeat(400));
+        }
+        let mut h = Harness::new(T(log, LogView::default()), (500.0, 400.0));
+        h.step();
+        h.step();
+        assert!(h.app.1.content_w > 500.0);
+        let (a, b) = (pos(200.0, 120.0), pos(260.0, 120.0));
+        h.finger_down(1, a);
+        h.finger_down(2, b);
+        for i in 1..=10 {
+            let d = vec2(6.0 * i as f32, 0.0);
+            h.finger_move(1, a - d);
+            h.finger_move(2, b - d);
+        }
+        assert!(h.app.1.hoff > 20.0, "{}", h.app.1.hoff);
     }
 }

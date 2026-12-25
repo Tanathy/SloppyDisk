@@ -10,7 +10,7 @@ use crate::util::{self, Mask};
 use crate::{archive, theme};
 use guirust::geom::vec2;
 use guirust::ui::{Column, Id, RichText, Table, TextEdit, Ui, Window};
-use guirust::winit::keyboard::{Key, NamedKey};
+use guirust::keyboard::{Key, NamedKey};
 use guirust::RepaintHandle;
 use std::collections::HashMap;
 use std::io::Read;
@@ -839,7 +839,8 @@ impl Find {
                     let mut opts = [(&mut f.case, "find_case"), (&mut f.words, "find_words"), (&mut f.regex, "find_regex"), (&mut f.hex, "find_hex"), (&mut f.utf16, "find_utf16"), (&mut f.not, "find_not")];
                     // As many columns as the longest label (box + gap + text) allows in this language.
                     let widest = opts.iter().map(|(_, k)| crate::gfx::width(ui.painter(), tr(k))).fold(0.0, f32::max) + 22.0;
-                    let n = (1..=3).rev().find(|&n| n as f32 * widest + (n - 1) as f32 * 12.0 <= ui.available_width()).unwrap_or(1);
+                    let gap = ui.style().gutter;
+                    let n = (1..=3).rev().find(|&n| n as f32 * widest + (n - 1) as f32 * gap <= ui.available_width()).unwrap_or(1);
                     let per = opts.len().div_ceil(n);
                     ui.columns(n, |cols| {
                         for (i, (on, k)) in opts.iter_mut().enumerate() {
@@ -962,7 +963,7 @@ impl Find {
                     start = true;
                 }
                 match &self.error {
-                    Some(e) => ui.label(RichText::new(e.as_str()).color(c.error)),
+                    Some(e) => ui.label(e.as_str()),
                     None => ui.label_dim(self.status(running)),
                 };
             });

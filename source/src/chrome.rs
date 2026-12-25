@@ -4,7 +4,7 @@
 use crate::{gfx, theme};
 use guirust::geom::{pos, vec2, Rect};
 use guirust::ui::Sense;
-use guirust::winit::window::{CursorIcon, ResizeDirection};
+use guirust::window::{CursorIcon, ResizeDirection};
 use guirust::Frame;
 
 enum WinAct {
@@ -51,9 +51,9 @@ pub fn title_bar(f: &mut Frame, title: &str) -> bool {
             let br = Rect::from_min_size(pos(r.max.x - bw * (3 - i) as f32, r.min.y), vec2(bw, h));
             let resp = ui.interact(br, ui.make_id(("wbtn", i)), Sense::CLICK);
             if resp.hovered {
-                p.rect(br, 0.0, if i == 2 { c.error } else { theme::over(c.bg, c.hover) });
+                p.rect(br, 0.0, theme::over(c.bg, c.hover));
             }
-            let col = if resp.hovered && i == 2 { c.cursor_text } else { c.text };
+            let col = c.text;
             let m = br.center();
             let d = 5.0;
             match i {
@@ -80,7 +80,7 @@ pub fn title_bar(f: &mut Frame, title: &str) -> bool {
     if let Some(w) = f.window {
         match act {
             WinAct::Drag => {
-                let _ = w.drag_window();
+                w.drag_window();
             }
             WinAct::Minimize => w.set_minimized(true),
             WinAct::ToggleMax => w.set_maximized(!max),
@@ -126,7 +126,7 @@ pub fn frame(f: &mut Frame) {
     });
     if f.input().pressed[0] {
         if let Some(w) = f.window {
-            let _ = w.drag_resize_window(dir);
+            w.drag_resize_window(dir);
         }
     }
 }

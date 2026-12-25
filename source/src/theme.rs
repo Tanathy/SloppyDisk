@@ -27,7 +27,7 @@ const DARK: Palette = Palette {
     text_dim: Color::rgb(128, 136, 150),
     dir: Color::rgb(240, 196, 110),
     marked: Color::rgb(255, 120, 90),
-    error: Color::rgb(255, 100, 100),
+    error: Color::rgb(218, 222, 230),
     warn: Color::rgb(230, 190, 80),
     button: Color::rgb(32, 36, 45),
 };
@@ -215,7 +215,6 @@ fn parse_into(text: &str, pal: &mut Palette, lay: &mut Layout, date: &mut String
             "text_dim" => pal.text_dim = c,
             "dir" => pal.dir = c,
             "marked" => pal.marked = c,
-            "error" => pal.error = c,
             "warn" => pal.warn = c,
             "button" => pal.button = c,
             _ => skipped.push(k.to_string()),
@@ -236,6 +235,8 @@ pub fn load(name: &str) {
             *r = lay.radius + 2.0;
         }
     }
+    // Only marked files are red: errors, in extensions too, look like other text.
+    pal.error = pal.text;
     if let Ok(mut g) = DATE_FMT.write() {
         *g = date;
     }
@@ -274,13 +275,17 @@ pub fn apply(st: &mut guirust::ui::Style) {
     st.accent_fg = c.cursor_text;
     st.focus_ring = c.accent.with_alpha(64);
     st.selection = c.accent.with_alpha(110);
-    st.danger = c.error;
+    st.danger = c.text;
     st.font_size = lay.font_size;
     st.radius = lay.radius_button;
     st.row_height = lay.button_height;
     st.padding = vec2(8.0, 3.0);
     st.spacing = vec2(6.0, 6.0);
+    // Between the columns of a form.
+    st.gutter = 12.0;
     st.scrollbar_width = lay.scrollbar_size;
+    // The layout stays in place when a bar comes or goes.
+    st.scrollbar_room = true;
 }
 #[cfg(test)]
 mod tests {

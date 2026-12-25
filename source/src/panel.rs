@@ -6,12 +6,16 @@ use crate::theme;
 use crate::util::{disk_space, fmt_attr, fmt_date, fmt_grouped, fmt_kb, fmt_size};
 use crate::gfx::{self, Chip};
 use guirust::geom::{pos, vec2, Pos, Rect};
-use guirust::ui::{ScrollArea, Sense, Ui};
+use guirust::keyboard::{Key, NamedKey};
+use guirust::ui::{ScrollArea, Sense, TextEdit, Ui};
 use std::fs;
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::SystemTime;
+
+/// How long a click on a crumb waits for the second one of a double click (GUIRUST's limit).
+const CRUMB_WAIT: Duration = Duration::from_millis(400);
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum SortKey {
@@ -82,10 +86,14 @@ pub enum PanelAction {
     Activate,
     Open,
     Navigate(PathBuf),
+    /// A path typed into the path row.
+    GoTo(String),
     /// A drive chip: its root.
     Drive(PathBuf),
     /// Column widths dragged in the header (Ext, Size, Date, Attr); 0 = default.
     ColWidths([f32; 4]),
+    /// Which of Ext, Size, Date and Attr are shown (header menu).
+    Cols([bool; 4]),
     /// A row (index) started being dragged.
     DragStart(usize),
     /// Context menu for a row: right button held (or right click in left-button mode).
@@ -102,6 +110,7 @@ pub enum PanelAction {
 }
 
 enum ColPick {
+    Show([bool; 4]),
     Set(Vec<String>),
     Discover,
     Save,
@@ -142,6 +151,13 @@ pub struct Entry {
     pub hidden: bool,
 }
 
+impl Entry {
+    /// The name as shown; `ext`: with the extension, where it has no column of its own.
+    fn label(&self, ext: bool) -> std::borrow::Cow<'_, str> {
+        if !ext || self.is_dir || self.ext.is_empty() { (&self.disp).into() } else { format!("{}.{}", self.disp, self.ext).into() }
+    }
+}
+
 /// Custom column values from a thread: (folder, lowercase name → text).
 type CustomOut = Arc<Mutex<Option<(PathBuf, std::collections::HashMap<String, String>)>>>;
 
@@ -180,6 +196,8 @@ pub struct Panel {
     pub show_hidden: bool,
     /// Ext, Size, Date, Attr widths; 0 = the style's default.
     pub col_w: [f32; 4],
+    /// Which of Ext, Size, Date and Attr are shown.
+    pub cols: [bool; 4],
     pub dirs_first: bool,
     pub error: Option<String>,
     /// Open tabs (folder paths); `tab` is the shown one and follows navigation.
@@ -189,6 +207,10 @@ pub struct Panel {
     #[cfg(test)]
     pub tab_rects: Vec<Rect>,
     crumbs: Vec<(String, PathBuf)>,
+    /// The path row as a text field: the folder it was opened in, and the text.
+    path_edit: Option<(PathBuf, String)>,
+    /// A clicked crumb waiting out a double click: the folder it was clicked in, the target, when.
+    crumb_go: Option<(PathBuf, PathBuf, Instant)>,
     /// "[C:] 178.1 GB / 958.6 GB free", computed at load.
     space: String,
     scroll_to_cursor: bool,
@@ -214,6 +236,8 @@ pub struct Panel {
     /// Last drawn geometry, for drag & drop hit tests.
     full_rect: Rect,
     list_rect: Rect,
+    /// The list without the scroll bar's strip, which stays free without a bar too.
+    rows_rect: Rect,
     /// During Shift+movement: the state every passed row gets (TC: the first row's new state).
     shift_mark: Option<bool>,
     /// During a right-button drag: the state painted onto the rows under the pointer.
@@ -264,9 +288,15 @@ pub struct Panel {
     brief_rows: usize,
     brief_vis: usize,
     brief_first: usize,
+    /// Sideways scrolling not yet worth a column, in points.
+    brief_side: f32,
+    /// The same of the wheel.
+    brief_turn: f32,
     brief_w: Option<f32>,
     /// Widest name, ext, size, date, attr (custom value) of this listing, measured once.
     meas: Option<[f32; 5]>,
+    /// Width each column header needs: its label, room for the sort arrow if it sorts, padding.
+    head: [f32; 5],
     /// Horizontal scroll of the full view when its columns are wider than the panel.
     hoff: f32,
     hgrab: Option<f32>,
@@ -362,6 +392,10 @@ fn read_listing(rd: fs::ReadDir, path: &Path, show_hidden: bool, key: (SortKey, 
 
 /// Least width of the name column in the full view.
 const NAME_MIN: f32 = 120.0;
+/// Wheel points that turn the brief view by a column; a notch of the default three lines is more.
+const BRIEF_TURN: f32 = 40.0;
+/// The sort arrow at the right end of a column header, with the gap before it.
+const ARROW_ROOM: f32 = 20.0;
 
 fn sort_slice(entries: &mut [Entry], (key, asc, dirs_first): (SortKey, bool, bool)) {
     let start = usize::from(entries.first().is_some_and(|e| e.is_parent));
@@ -472,6 +506,7 @@ impl Panel {
             asc: true,
             show_hidden: s.show_hidden,
             col_w: s.col_w,
+            cols: s.cols,
             dirs_first: s.dirs_first,
             error: None,
             tabs: vec![PathBuf::new()],
@@ -479,6 +514,8 @@ impl Panel {
             #[cfg(test)]
             tab_rects: Vec::new(),
             crumbs: Vec::new(),
+            path_edit: None,
+            crumb_go: None,
             space: String::new(),
             scroll_to_cursor: false,
             scroll_y: 0.0,
@@ -495,6 +532,7 @@ impl Panel {
             pending: None,
             full_rect: Rect::NOTHING,
             list_rect: Rect::NOTHING,
+            rows_rect: Rect::NOTHING,
             shift_mark: None,
             right_mark: None,
             saved: Vec::new(),
@@ -530,8 +568,11 @@ impl Panel {
             brief_rows: 1,
             brief_vis: 1,
             brief_first: 0,
+            brief_side: 0.0,
+            brief_turn: 0.0,
             brief_w: None,
             meas: None,
+            head: [0.0; 5],
             hoff: 0.0,
             hgrab: None,
             left_mode: s.left_button,
@@ -922,6 +963,10 @@ impl Panel {
                 return;
             }
             None => {}
+        }
+        // A folder is on its way already: rereading the old one would drop it.
+        if self.loading.is_some() {
+            return;
         }
         let focus = self.current().map(|e| e.name.clone());
         let path = self.path.clone();
@@ -1554,12 +1599,13 @@ impl Panel {
         let head = take(row);
         let status = Rect::from_min_max(pos(inner.min.x, inner.max.y - row), inner.max);
         let list = Rect::from_min_max(pos(inner.min.x, head.max.y), pos(inner.max.x, status.min.y));
-        (self.full_rect, self.list_rect) = (full, list);
+        let rows = Rect::from_min_max(list.min, pos((list.max.x - ui.style().bar_room()).max(list.min.x), list.max.y));
+        (self.full_rect, self.list_rect, self.rows_rect) = (full, list, rows);
         self.tabs_ui(ui, tabs, &tab_slots, id, active, icons);
         self.drives_ui(ui, drives, &drive_slots, id, roots, active, icons, out);
-        self.crumbs_ui(ui, crumbs, &crumb_slots, id, active);
+        self.crumbs_ui(ui, crumbs, &crumb_slots, id, active, out);
         self.measure(ui);
-        self.hoff = self.hoff.clamp(0.0, (self.content_w(list.width()) - list.width()).max(0.0));
+        self.hoff = self.hoff.clamp(0.0, (self.content_w(rows.width()) - rows.width()).max(0.0));
         self.header(ui, head, id, out);
         ui.scope_at(list, ("list-area", id), |ui| self.list(ui, id, active, icons, out));
         self.status(ui, status);
@@ -1614,7 +1660,7 @@ impl Panel {
             let text_clip = Rect::from_min_max(tr_.min, pos(if has_x { cr.left() - 2.0 } else { tr_.right() }, tr_.bottom()));
             gfx::text_left(&p.with_clip(text_clip), tx, cy, &label, txt);
             if let Some(cresp) = cresp {
-                gfx::cross(&p, cr.center(), 3.5, 1.2, if cresp.hovered { c.error } else { txt });
+                gfx::cross(&p, cr.center(), 3.5, 1.2, txt);
                 if cresp.clicked {
                     close = Some(i);
                     continue;
@@ -1670,18 +1716,17 @@ impl Panel {
         let h = lay.button_height;
         for ((label, p), &(sx, row, w)) in roots.iter().zip(slots) {
             let on = self.path.starts_with(p) && (label != "~" || self.path == *p);
-            // Slow / dead drive: a faint tint of warn / error, never a loud color.
+            // Slow drive: a faint tint of warn; a dead one is dimmed.
             let health = crate::drives::letter(p).map(|l| {
                 let rp = ui.repaint_handle();
                 crate::drives::state_or_probe(l, move || rp.request())
             });
             let base = match health {
                 Some(crate::drives::State::Slow) => theme::mix(c.button, c.warn, 0.22),
-                Some(crate::drives::State::Dead) => theme::mix(c.button, c.error, 0.22),
                 _ => c.button,
             };
             let fill = if on && active { c.accent } else if on { c.cursor_inactive } else { base };
-            let tint = if on && active { c.cursor_text } else { c.text };
+            let tint = if on && active { c.cursor_text } else if matches!(health, Some(crate::drives::State::Dead)) { c.text_dim } else { c.text };
             // A virtual root ("net:", "mtp:Phone/") may have its own icon: `root_<scheme>`.
             let scheme = p.to_str().and_then(|s| s.split_once(':')).map(|s| s.0).filter(|s| s.len() > 1);
             // A drive letter: the icon of its kind (NVMe, pen drive, DVD writer...), found
@@ -1723,9 +1768,9 @@ impl Panel {
         self.crumbs.iter().map(|(l, _)| gfx::width(ui.painter(), l) + extra).collect()
     }
 
-    fn crumbs_ui(&mut self, ui: &mut Ui, r: Rect, slots: &[(f32, usize, f32)], id: usize, active: bool) {
+    /// The path as crumbs: a click goes there, a double click anywhere in the row turns it into a text field.
+    fn crumbs_ui(&mut self, ui: &mut Ui, r: Rect, slots: &[(f32, usize, f32)], id: usize, active: bool, out: &mut Vec<PanelAction>) {
         let (c, lay) = (theme::p(), theme::l());
-        let mut go = None;
         let bar = r.height() / rows_of(slots) as f32;
         // \ and .. at the right end of the first row.
         let bw = CRUMB_BTNS * 0.5 - 1.0;
@@ -1734,9 +1779,38 @@ impl Panel {
         let flat = |t| Chip { text: t, icon: None, fill: None, hover: Some(c.cursor_inactive), color: c.text, center: true };
         let up = gfx::chip(ui, up_r, ("crumb_up", id), flat("..")).clicked;
         let root = gfx::chip(ui, root_r, ("crumb_root", id), flat(std::path::MAIN_SEPARATOR_STR)).clicked;
+        if root || up {
+            (self.path_edit, self.crumb_go) = (None, None);
+            if root {
+                self.go_root();
+            } else {
+                self.go_parent();
+            }
+            return;
+        }
         let h = lay.button_height;
+        let row = Rect::from_min_max(r.min, pos(root_r.left(), r.bottom()));
+        let field = ui.make_id(("path_edit", id));
+        // Another folder in the meantime: the text is not this one's any more.
+        self.path_edit.take_if(|(at, _)| *at != self.path);
+        self.crumb_go.take_if(|(at, ..)| *at != self.path);
+        if let Some((_, text)) = &mut self.path_edit {
+            let fr = Rect::from_min_size(pos(row.left(), row.top() + (bar - h) * 0.5), vec2(row.width() - lay.chip_gap, h));
+            let resp = ui.scope_at(fr, ("path_edit_at", id), |ui| TextEdit::new(text).id(field).width(fr.width()).show(ui));
+            if resp.lost_focus && ui.input().key_pressed(&Key::Named(NamedKey::Enter)) {
+                out.push(PanelAction::GoTo(std::mem::take(text)));
+            }
+            if !resp.has_focus {
+                self.path_edit = None;
+                ui.request_repaint();
+            }
+            return;
+        }
+        // Before the crumbs: a pressed one keeps the pointer to itself.
+        let twice = ui.interact(row, ui.make_id(("path_row", id)), Sense::HOVER).hovered && ui.input().double_clicked[0];
         let n = self.crumbs.len();
         let a = lay.crumb_arrow;
+        let mut go = None;
         for (i, ((label, p), &(sx, row, w))) in self.crumbs.iter().zip(slots).enumerate() {
             let last = i + 1 == n;
             let col = if last && active { c.text } else { c.text_dim };
@@ -1754,14 +1828,29 @@ impl Panel {
                 go = Some(p.clone());
             }
         }
-        if let Some(p) = go {
+        if twice {
+            self.crumb_go = None;
+            self.path_edit = Some((self.path.clone(), self.path.display().to_string()));
+            ui.memory().request_focus(field);
+            ui.request_repaint();
+        } else if let Some(p) = go {
+            self.crumb_go = Some((self.path.clone(), p, Instant::now()));
+        }
+        let Some((_, p, at)) = &self.crumb_go else { return };
+        if let Some(left) = CRUMB_WAIT.checked_sub(at.elapsed()).filter(|d| !d.is_zero()) {
+            ui.repaint_handle().request_after(left);
+        } else {
+            let p = p.clone();
+            self.crumb_go = None;
             let focus = self.path.strip_prefix(&p).ok().and_then(|r| r.components().next()).map(|c| c.as_os_str().to_string_lossy().into_owned());
             let _ = self.load(&p, focus.as_deref());
-        } else if root {
-            self.go_root();
-        } else if up {
-            self.go_parent();
         }
+    }
+
+    /// The text of the path row while it is a field, for tests.
+    #[cfg(test)]
+    pub fn path_text(&self) -> Option<&str> {
+        self.path_edit.as_ref().map(|e| e.1.as_str())
     }
 
     /// Column rects: Name, Ext, Size, Date, Attr.
@@ -1771,15 +1860,38 @@ impl Panel {
         std::array::from_fn(|k| if self.col_w[k] > 0.0 { self.col_w[k] } else { def[k] })
     }
 
-    /// Column widths that fit their widest value: nothing is cut.
+    /// Column widths that fit their widest value: nothing is cut. A hidden one has none.
     fn fit_widths(&self) -> [f32; 4] {
         let mut ws = self.widths();
-        if let Some(m) = self.meas {
-            for k in 0..4 {
-                ws[k] = ws[k].max(m[k + 1]);
-            }
+        for (k, w) in ws.iter_mut().enumerate() {
+            *w = if self.shown(k) { w.max(self.col_min(k)) } else { 0.0 };
         }
         ws
+    }
+
+    /// Whether the column after the name's (0 = extension) is shown. The custom view's
+    /// own column stands in the place of Size and the rest.
+    fn shown(&self, k: usize) -> bool {
+        self.cols[k] || (k > 0 && matches!(self.view, View::Custom(_)))
+    }
+
+    pub fn show_cols(&mut self, cols: [bool; 4]) {
+        self.cols = cols;
+        self.meas = None;
+    }
+
+    /// The narrowest the column after the name's may be (0 = extension): its widest
+    /// value and its header with the sort arrow both stay whole.
+    fn col_min(&self, k: usize) -> f32 {
+        self.meas.map_or(0.0, |m| m[k + 1]).max(self.head[k + 1])
+    }
+
+    /// Header labels of the standard columns, or of the custom view's.
+    fn labels(&self) -> [&'static str; 5] {
+        match self.view {
+            View::Custom(pi) => [tr("name"), tr("ext"), crate::plugin::all().get(pi).and_then(|p| p.column()).unwrap_or(""), "", ""],
+            _ => [tr("name"), tr("ext"), tr("size"), tr("modified"), tr("attr")],
+        }
     }
 
     /// Width the full view needs; wider than `vis`, it scrolls sideways.
@@ -1798,16 +1910,20 @@ impl Panel {
     }
 
     fn measure(&mut self, ui: &Ui) {
-        if self.meas.is_some() {
-            return;
-        }
         let lay = theme::l();
         let p = ui.painter();
         let pad = lay.cell_pad_x * 2.0 + 4.0;
+        // Every time: the labels follow the language and the view.
+        let labels = self.labels();
+        // The last column, the attributes, does not sort.
+        self.head = std::array::from_fn(|i| if labels[i].is_empty() { 0.0 } else { gfx::width(p, labels[i]) + if i < 4 { ARROW_ROOM } else { 0.0 } + pad });
+        if self.meas.is_some() {
+            return;
+        }
         let mut m = [0.0f32; 5];
         let custom_view = matches!(self.view, View::Custom(_));
         for e in &self.entries {
-            m[0] = m[0].max(gfx::width(p, &e.disp));
+            m[0] = m[0].max(gfx::width(p, &e.label(!self.shown(0))));
             m[1] = m[1].max(gfx::width(p, &e.ext));
             if custom_view {
                 m[2] = m[2].max(gfx::width(p, &e.custom));
@@ -1889,13 +2005,22 @@ impl Panel {
     /// header's middle y, and the list's left and right edge.
     #[cfg(test)]
     pub fn header_borders(&self) -> ([f32; 4], f32, f32, f32) {
-        let c = self.columns(self.wide(self.list_rect));
+        let c = self.columns(self.wide(self.rows_rect));
         let xs = [c[1].left() - 4.0, c[2].left() - 4.0, c[3].left() - 4.0, c[4].left() - 4.0];
-        (xs, self.list_rect.top() - theme::l().row_height * 0.5, self.list_rect.left(), self.list_rect.right())
+        (xs, self.list_rect.top() - theme::l().row_height * 0.5, self.rows_rect.left(), self.rows_rect.right())
     }
 
-    fn header(&mut self, ui: &mut Ui, vis: Rect, id: usize, out: &mut Vec<PanelAction>) {
+    /// For interaction tests: the width each header has, and what its label and arrow take.
+    #[cfg(test)]
+    pub fn header_room(&self) -> [(f32, f32); 5] {
+        let c = self.columns(self.wide(self.rows_rect));
+        let pad = theme::l().cell_pad_x * 2.0 + 4.0;
+        std::array::from_fn(|i| (c[i].width(), self.head[i] - pad))
+    }
+
+    fn header(&mut self, ui: &mut Ui, head: Rect, id: usize, out: &mut Vec<PanelAction>) {
         let c = theme::p();
+        let vis = Rect::from_min_max(head.min, pos(self.rows_rect.right(), head.bottom()));
         let r = self.wide(vis);
         let cols = self.columns(r);
         // Draggable borders before Ext, Size, Date, Attr; registered first so the
@@ -1904,21 +2029,21 @@ impl Panel {
         let mut moved = false;
         // Widest the extension column may be with every column still in view.
         let ext_room = vis.width() - NAME_MIN - self.fit_widths()[1..].iter().sum::<f32>();
-        if ws[0] > ext_room.max(theme::l().col_ext) {
+        if self.shown(0) && ws[0] > ext_room.max(theme::l().col_ext) {
             // A width saved in a wider window (or by an older version): brought back in.
             ws[0] = ext_room.max(theme::l().col_ext).round();
             self.col_w = ws;
             moved = true;
         }
-        for i in 1..5 {
-            if cols[i].width() <= 0.0 && i > 1 {
+        for (i, col) in cols.iter().enumerate().skip(1) {
+            if !self.shown(i - 1) || (col.width() <= 0.0 && i > 1) {
                 continue;
             }
-            let x = cols[i].left() - 4.0;
+            let x = col.left() - 4.0;
             let hit = Rect::from_min_max(pos(x - 4.0, r.top()), pos(x + 4.0, r.bottom())).intersect(vis);
             let resp = ui.interact(hit, ui.make_id(("hdr_edge", id, i)), Sense::CLICK_AND_DRAG);
             if resp.hovered || resp.dragged {
-                ui.set_cursor_icon(guirust::winit::window::CursorIcon::ColResize);
+                ui.set_cursor_icon(guirust::window::CursorIcon::ColResize);
             }
             if resp.double_clicked {
                 ws = [0.0; 4];
@@ -1939,18 +2064,18 @@ impl Panel {
                     // Only the two columns at the border change: what one gains the other
                     // gives, so nothing else moves. None goes below its widest value
                     // (the name column below its minimum).
-                    let min = |k: usize| self.meas.map_or(30.0, |m| m[k + 1].max(30.0));
-                    if i >= 2 {
-                        let sum = start[i - 1] + start[i - 2];
-                        ws[i - 1] = (start[i - 1] - d).clamp(min(i - 1), (sum - min(i - 2)).max(min(i - 1)));
-                        ws[i - 2] = sum - ws[i - 1];
-                    } else {
-                        ws[0] = (start[0] - d).clamp(min(0), ext_room.max(min(0)));
+                    let min = |k: usize| self.col_min(k).max(30.0);
+                    for k in (0..4).filter(|&k| self.shown(k)) {
+                        ws[k] = start[k];
                     }
-                    for k in 0..4 {
-                        if k != i - 1 && (i < 2 || k != i - 2) {
-                            ws[k] = start[k];
-                        }
+                    let k = i - 1;
+                    if let Some(left) = (0..k).rev().find(|&j| self.shown(j)) {
+                        let sum = start[k] + start[left];
+                        ws[k] = (start[k] - d).clamp(min(k), (sum - min(left)).max(min(k)));
+                        ws[left] = sum - ws[k];
+                    } else {
+                        let room = vis.width() - NAME_MIN - (start.iter().sum::<f32>() - start[k]);
+                        ws[k] = (start[k] - d).clamp(min(k), room.max(min(k)));
                     }
                     self.col_w = ws;
                 }
@@ -1965,14 +2090,9 @@ impl Panel {
             out.push(PanelAction::ColWidths(ws));
         }
         let keys = [Some(SortKey::Name), Some(SortKey::Ext), Some(SortKey::Size), Some(SortKey::Modified), None];
-        let custom_view = matches!(self.view, View::Custom(_));
-        let custom = match self.view {
-            View::Custom(pi) => crate::plugin::all().get(pi).and_then(|p| p.column()).unwrap_or(""),
-            _ => "",
-        };
-        let labels = if custom_view { [tr("name"), tr("ext"), custom, "", ""] } else { [tr("name"), tr("ext"), tr("size"), tr("modified"), tr("attr")] };
+        let labels = self.labels();
+        ui.painter().hline(head.left(), head.right(), head.bottom() - 0.5, 1.0, c.cursor_inactive);
         let p = ui.painter().with_clip(vis);
-        p.hline(vis.left(), vis.right(), vis.bottom() - 0.5, 1.0, c.cursor_inactive);
         let mut menu = false;
         if matches!(self.view, View::Full) {
             for (k, (f, mc)) in self.fields.iter().zip(self.meta_cols(r)).enumerate() {
@@ -1982,21 +2102,20 @@ impl Panel {
             }
         }
         for i in 0..5 {
+            if i > 0 && !self.shown(i - 1) {
+                continue;
+            }
             let resp = ui.interact(cols[i].intersect(vis), ui.make_id(("hdr", id, i)), Sense::CLICK);
             menu |= resp.secondary_clicked;
             let on = keys[i] == Some(self.sort);
             let col = if on || resp.hovered { c.text } else { c.text_dim };
-            let tr_ = gfx::text_left(&p, cols[i].left(), r.center().y, labels[i], col);
+            // Solid arrow at the column's right edge, as the tables have it; the label ends before it.
+            let arrow = Rect::from_min_size(pos((cols[i].right() - ARROW_ROOM + 6.0).round(), (r.center().y - 3.0).round()), vec2(8.0, 6.0));
+            let label = if on { Rect::from_min_max(cols[i].min, pos(arrow.left() - 6.0, cols[i].bottom())) } else { cols[i] };
+            gfx::text_left(&p.with_clip(label), cols[i].left(), r.center().y, labels[i], col);
             if on {
-                // Drawn triangle after the label (before it, the first column clips it):
-                // no font dependency for arrows.
-                let (x0, cy) = (tr_.right() + 4.0, r.center().y);
-                let pts = if self.asc {
-                    vec![pos(x0, cy + 2.5), pos(x0 + 6.0, cy + 2.5), pos(x0 + 3.0, cy - 2.5)]
-                } else {
-                    vec![pos(x0, cy - 2.5), pos(x0 + 6.0, cy - 2.5), pos(x0 + 3.0, cy + 2.5)]
-                };
-                p.convex(pts, col);
+                let (tip, base) = if self.asc { (arrow.top(), arrow.bottom()) } else { (arrow.bottom(), arrow.top()) };
+                p.convex(vec![pos(arrow.left(), base), pos(arrow.right(), base), pos(arrow.center().x, tip)], col);
             }
             if resp.clicked {
                 if let Some(k) = keys[i] {
@@ -2011,6 +2130,7 @@ impl Panel {
                     self.set_fields(f);
                     out.push(PanelAction::Fields(self.fields.clone()));
                 }
+                ColPick::Show(c) => out.push(PanelAction::Cols(c)),
                 ColPick::Discover => self.start_meta(),
                 ColPick::Save => out.push(PanelAction::SaveView),
                 ColPick::Delete(n) => out.push(PanelAction::DeleteView(n)),
@@ -2018,7 +2138,7 @@ impl Panel {
         }
     }
 
-    /// The header's right-click menu: the metadata columns, a discovery in this
+    /// The header's right-click menu: the standard columns, the metadata ones, a discovery in this
     /// folder, fields learned before, saved views.
     fn columns_menu(&self, ui: &mut Ui) -> Option<ColPick> {
         let mut pick = None;
@@ -2027,6 +2147,15 @@ impl Panel {
             v.push(f.to_string());
             ColPick::Set(v)
         };
+        ui.submenu(tr("col_settings"), |ui| {
+            for (k, key) in ["ext", "size", "modified", "attr"].into_iter().enumerate() {
+                let mut c = self.cols;
+                if ui.checkbox(&mut c[k], tr(key)).changed {
+                    pick = Some(ColPick::Show(c));
+                }
+            }
+        });
+        ui.separator();
         for f in &self.fields {
             if ui.menu_item(f, "✓").clicked {
                 pick = Some(ColPick::Set(self.fields.iter().filter(|x| *x != f).cloned().collect()));
@@ -2149,22 +2278,25 @@ impl Panel {
         if brief {
             // Brief view: the whole name in one cell.
             let clip = Rect::from_min_max(pos(tx - 2.0, r.top()), pos(r.right() - 4.0, r.bottom()));
-            let full = if e.is_dir || e.ext.is_empty() { e.disp.clone() } else { format!("{}.{}", e.disp, e.ext) };
-            gfx::text_elided(&p.with_clip(clip), tx, cy, clip.right() - tx, &full, col);
+            gfx::text_elided(&p.with_clip(clip), tx, cy, clip.right() - tx, &e.label(true), col);
             return;
         }
         let dim = if on_cursor { c.cursor_text } else { c.text_dim };
         let cols = self.columns(r);
         let name_clip = Rect::from_min_max(pos(tx - 2.0, r.top()), pos(cols[0].right(), r.bottom()));
-        gfx::text_elided(&p.with_clip(name_clip), tx, cy, name_clip.right() - tx, &e.disp, col);
-        gfx::text_elided(&p.with_clip(cols[1]), cols[1].left(), cy, cols[1].width(), &e.ext, col);
+        gfx::text_elided(&p.with_clip(name_clip), tx, cy, name_clip.right() - tx, &e.label(!self.shown(0)), col);
+        if self.shown(0) {
+            gfx::text_elided(&p.with_clip(cols[1]), cols[1].left(), cy, cols[1].width(), &e.ext, col);
+        }
         if matches!(self.view, View::Custom(_)) {
             // The custom column takes the size, date and attribute columns.
             let span = Rect::from_min_max(cols[2].min, pos(r.right() - 6.0, r.bottom()));
             gfx::text_left(&p.with_clip(span), span.left(), cy, &e.custom, dim);
             return;
         }
-        gfx::text_right(&p, cols[2].right(), cy, &e.size_str, col);
+        if self.shown(1) {
+            gfx::text_right(&p, cols[2].right(), cy, &e.size_str, col);
+        }
         gfx::text_left(&p.with_clip(cols[3]), cols[3].left(), cy, &e.date_str, dim);
         gfx::text_left(&p.with_clip(cols[4]), cols[4].left(), cy, &e.attr, dim);
         if matches!(self.view, View::Full) {
@@ -2199,8 +2331,9 @@ impl Panel {
             _ => {}
         }
         let area = ui.available_rect();
-        let need = self.content_w(area.width());
-        let sb = if need > area.width() + 0.5 { theme::l().scrollbar_size } else { 0.0 };
+        let vis = self.rows_rect.width();
+        let need = self.content_w(vis);
+        let sb = if need > vis + 0.5 { theme::l().scrollbar_size } else { 0.0 };
         let list_h = (area.height() - sb).max(row_h);
         let mut sa = ScrollArea::vertical().id(&format!("list{id}")).max_height(list_h);
         if let Some(t) = self.scroll_top.take() {
@@ -2215,7 +2348,7 @@ impl Panel {
             for i in range {
                 let w = ui.available_width();
                 let r = ui.allocate(vec2(w, row_h));
-                let resp = ui.interact(r, ui.make_id(("row", self.list_gen, i)), Sense::CLICK_AND_DRAG);
+                let resp = ui.interact(r, ui.make_id(("row", self.list_gen, i)), Sense::CLICK_AND_DRAG.after_hold());
                 let wr = self.wide(r);
                 self.paint_entry(ui, wr, i, (active, resp.hovered, false), icons);
                 evs.push(Ev { i, clicked: resp.clicked, double: resp.double_clicked, drag: resp.drag_started, hovered: resp.hovered });
@@ -2225,18 +2358,20 @@ impl Panel {
         self.top_idx = (res.offset / row_h).round() as usize;
         self.view_h = res.viewport.height();
         if sb > 0.0 {
-            self.hbar(ui, Rect::from_min_max(pos(area.left(), area.bottom() - sb), area.max), need);
+            self.hbar(ui, Rect::from_min_size(pos(area.left(), area.bottom() - sb), vec2(vis, sb)), need);
         }
         self.mouse(ui, &evs, out);
     }
 
-    /// The full view's horizontal scroll bar (drag, or Shift+wheel over the list).
+    /// The full view's horizontal scroll bar (drag, or a sideways or Shift+wheel over the list).
     fn hbar(&mut self, ui: &mut Ui, track: Rect, need: f32) {
         let c = theme::p();
         let max_off = (need - track.width()).max(0.0);
-        if ui.input().mods.shift && ui.interact(self.list_rect, ui.make_id("hbar_wheel"), Sense::HOVER).hovered {
-            self.hoff -= ui.input().scroll.y;
+        if ui.interact(self.list_rect, ui.make_id("hbar_wheel"), Sense::HOVER).hovered {
+            let d = ui.input().scroll;
+            self.hoff -= if ui.input().mods.shift { d.x + d.y } else { d.x };
         }
+        ui.scrolls_sideways(self.list_rect);
         let thumb_w = (track.width() / need * track.width()).max(20.0);
         let thumb_x = |off: f32| track.left() + off / max_off.max(1.0) * (track.width() - thumb_w);
         let resp = ui.interact(track, ui.make_id(("hbar", self.list_gen)), Sense::CLICK_AND_DRAG);
@@ -2277,7 +2412,22 @@ impl Panel {
         // Wheel scrolls by columns; the cursor stays where it is.
         let wheel = ui.input().scroll.y;
         if wheel != 0.0 && ui.interact(area, ui.make_id(("brief_wheel", id)), Sense::HOVER).hovered {
-            self.brief_first = if wheel < 0.0 { self.brief_first + 1 } else { self.brief_first.saturating_sub(1) };
+            // A finger or a touchpad sends many small steps, a wheel one big one.
+            self.brief_turn += wheel;
+            if self.brief_turn.abs() >= BRIEF_TURN {
+                self.brief_first = if self.brief_turn < 0.0 { self.brief_first + 1 } else { self.brief_first.saturating_sub(1) };
+                self.brief_turn = 0.0;
+            }
+        }
+        // Sideways the columns follow the finger: one step per column width.
+        if max_first > 0 {
+            ui.scrolls_sideways(area);
+            if ui.interact(area, ui.make_id(("brief_side", id)), Sense::HOVER).hovered {
+                self.brief_side -= ui.input().scroll.x;
+                let steps = (self.brief_side / colw).trunc();
+                self.brief_side -= steps * colw;
+                self.brief_first = self.brief_first.saturating_add_signed(steps as isize);
+            }
         }
         if let Some(t) = self.scroll_top.take() {
             self.brief_first = t / rows;
@@ -2302,7 +2452,7 @@ impl Panel {
                     break;
                 }
                 let cell = Rect::from_min_size(pos(x, area.top() + r as f32 * row_h), vec2(colw - 2.0, row_h));
-                let resp = ui.interact(cell, ui.make_id(("cell", id, self.list_gen, i)), Sense::CLICK_AND_DRAG);
+                let resp = ui.interact(cell, ui.make_id(("cell", id, self.list_gen, i)), Sense::CLICK_AND_DRAG.after_hold());
                 self.paint_entry(ui, cell, i, (active, resp.hovered, true), icons);
                 evs.push(Ev { i, clicked: resp.clicked, double: resp.double_clicked, drag: resp.drag_started, hovered: resp.hovered });
             }
@@ -2319,7 +2469,7 @@ impl Panel {
         }
         let box_s = THUMB as f32;
         let cell_h = box_s + lay.row_height + 12.0;
-        let width = ui.available_width();
+        let width = self.rows_rect.width();
         let cols = ((width / (box_s + 24.0)).floor() as usize).max(1);
         let colw = width / cols as f32;
         let n = self.entries.len();
@@ -2343,7 +2493,7 @@ impl Panel {
                     let i = row * cols + k;
                     let Some(e) = self.entries.get(i) else { break };
                     let cell = Rect::from_min_size(pos(rr.left() + k as f32 * colw, rr.top()), vec2(colw - 4.0, cell_h - 4.0));
-                    let resp = ui.interact(cell, ui.make_id(("thumb", id, self.list_gen, i)), Sense::CLICK_AND_DRAG);
+                    let resp = ui.interact(cell, ui.make_id(("thumb", id, self.list_gen, i)), Sense::CLICK_AND_DRAG.after_hold());
                     let p = ui.painter().clone();
                     if i == self.cursor {
                         cursor_fill(&p, cell, active, if active { c.panel_active } else { c.panel });
@@ -2489,17 +2639,17 @@ impl Panel {
         p.hline(r.left(), r.right(), r.top() + 0.5, 1.0, c.cursor_inactive);
         let (x, cy) = (r.left() + theme::l().cell_pad_x, r.center().y);
         if let Some(err) = &self.error {
-            gfx::text_left(&p, x, cy, err, c.error);
+            gfx::text_left(&p, x, cy, err, c.text);
             return;
         }
         if self.branch_job.is_some() {
             gfx::text_left(&p, x, cy, tr("branch_reading"), c.text_dim);
             return;
         }
-        // Quick filter text first, in the marked color so it is seen.
+        // Quick filter text first, in the accent so it is seen.
         let mut x = x;
         if let Some(q) = &self.quick {
-            let r = gfx::text_left(&p, x, cy, &trf("quick_filter", &[q]), c.marked);
+            let r = gfx::text_left(&p, x, cy, &trf("quick_filter", &[q]), c.accent);
             x = r.right() + 12.0;
         }
         let (mut files, mut dirs, mut bytes, mut marked, mut mbytes) = (0, 0, 0u64, 0, 0u64);
@@ -2562,6 +2712,117 @@ fn cursor_fill(p: &guirust::paint::Painter, r: Rect, active: bool, base: guirust
         p.rect(r, lay.radius_cursor, theme::over(base, c.accent.with_alpha(72)));
     } else {
         p.rect(r, lay.radius_cursor, c.accent);
+    }
+}
+
+#[cfg(test)]
+mod load_tests {
+    use super::*;
+
+    /// A refresh while a slow first listing is on its way does not drop it.
+    #[test]
+    fn a_refresh_leaves_a_slow_listing_alone() {
+        let dir = std::env::temp_dir().join(format!("sc_slowlist_{}", std::process::id()));
+        fs::create_dir_all(dir.join("sub")).unwrap();
+        let mut p = Panel::new(dir.clone(), &crate::settings::Settings::load());
+        p.path = PathBuf::new();
+        p.entries.clear();
+        let (tx, rx) = std::sync::mpsc::channel();
+        p.loading = Some(Loading { path: dir.clone(), focus: None, rx, count: Default::default(), stop: Default::default() });
+        p.refresh();
+        assert!(p.error.is_none());
+        let (count, stop) = (Default::default(), AtomicBool::new(false));
+        tx.send(Loaded::Dir(Ok(read_listing(fs::read_dir(&dir).unwrap(), &dir, true, (SortKey::Name, true, true), &count, &stop)))).unwrap();
+        p.poll_load(&guirust::RepaintHandle::headless());
+        assert_eq!(p.path, dir);
+        assert!(p.entries.iter().any(|e| e.name == "sub"));
+        fs::remove_dir_all(&dir).unwrap();
+    }
+}
+
+#[cfg(test)]
+mod touch_tests {
+    use super::*;
+    use guirust::testing::Harness;
+
+    /// One finger, landed on a row in the middle of the first panel's list, goes by `by`.
+    fn pan(h: &mut Harness<crate::App>, by: guirust::geom::Vec2) {
+        let c = h.app.panels[0].list_rect.center();
+        h.finger_down(1, c);
+        for i in 1..=10 {
+            h.finger_move(1, c + by * (i as f32 / 10.0));
+        }
+        // Rests before it is lifted: no momentum.
+        h.wait(std::time::Duration::from_millis(300));
+        h.finger_up(1, c + by);
+        h.step();
+    }
+
+    /// A finger on a row scrolls the list, sideways too; the brief view turns by whole
+    /// columns. Only a held finger drags the file.
+    #[test]
+    fn a_finger_scrolls_and_a_held_one_drags() {
+        crate::INLINE.store(true, std::sync::atomic::Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!("sc_sideways_{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        for i in 0..400 {
+            fs::write(dir.join(format!("{i:03}{}.txt", "x".repeat(if i == 0 { 150 } else { 10 }))), b"").unwrap();
+        }
+        let mut h = Harness::new(crate::App::new(), (560.0, 600.0));
+        h.step();
+        let _ = h.app.panels[0].load(&dir, None);
+        for _ in 0..200 {
+            h.step();
+            if h.app.panels[0].entries.len() > 400 {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert!(h.app.panels[0].entries.len() >= 400);
+
+        h.app.panels[0].set_view(View::Full);
+        h.step();
+        h.step();
+        let p = &mut h.app.panels[0];
+        // Columns at their full width, wider than the panel.
+        assert!(p.content_w(p.rows_rect.width()) > p.rows_rect.width(), "the list is wide enough to scroll");
+        p.hoff = 0.0;
+        pan(&mut h, vec2(-60.0, 0.0));
+        assert!(h.app.panels[0].hoff > 20.0, "full view: {}", h.app.panels[0].hoff);
+        h.app.panels[0].scroll_top = Some(0);
+        h.step();
+        let top = h.app.panels[0].scroll_y;
+        pan(&mut h, vec2(0.0, -100.0));
+        assert!(h.app.panels[0].scroll_y > top + 50.0, "down the list");
+        assert!(h.app.drag.is_none(), "a moving finger drags no file");
+
+        let c = h.app.panels[0].list_rect.center();
+        h.finger_down(1, c);
+        h.wait(std::time::Duration::from_millis(500));
+        h.finger_move(1, c + vec2(0.0, 20.0));
+        h.finger_move(1, c + vec2(0.0, 40.0));
+        assert!(h.app.drag.is_some(), "a held finger drags the file");
+        h.finger_lost(1);
+        h.step();
+        h.app.drag = None;
+
+        h.app.panels[0].set_view(View::Brief);
+        h.step();
+        h.step();
+        h.app.panels[0].brief_first = 0;
+        pan(&mut h, vec2(-20.0, 0.0));
+        assert_eq!(h.app.panels[0].brief_first, 0, "less than a column");
+        let w = h.app.panels[0].list_rect.width();
+        pan(&mut h, vec2(-w, 0.0));
+        assert!(h.app.panels[0].brief_first > 0, "brief view");
+        h.app.panels[0].brief_first = 0;
+        pan(&mut h, vec2(0.0, -100.0));
+        assert!((1..=3).contains(&h.app.panels[0].brief_first), "{} columns", h.app.panels[0].brief_first);
+        h.app.panels[0].brief_first = 0;
+        h.move_to(c);
+        h.scroll(-60.0);
+        assert_eq!(h.app.panels[0].brief_first, 1, "a notch, a column");
+        fs::remove_dir_all(&dir).unwrap();
     }
 }
 

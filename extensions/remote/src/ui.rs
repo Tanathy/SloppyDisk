@@ -416,7 +416,7 @@ impl Pane for Login {
         ui.form_row(tr("rm_f_password"), LABEL_W, |ui| {
             let w = ui.available_width();
             let r = TextEdit::new(&mut self.password).password(true).width(w).show(ui);
-            enter = r.lost_focus && ui.input().key_pressed(&guirust::winit::keyboard::Key::Named(guirust::winit::keyboard::NamedKey::Enter));
+            enter = r.lost_focus && ui.input().key_pressed(&guirust::keyboard::Key::Named(guirust::keyboard::NamedKey::Enter));
         });
         ui.form_row("", LABEL_W, |ui| {
             ui.checkbox(&mut self.remember, tr("rm_login_remember"));

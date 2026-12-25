@@ -1,6 +1,7 @@
 #![cfg_attr(all(not(debug_assertions), windows), windows_subsystem = "windows")]
 
 mod archive;
+mod cache;
 mod chrome;
 mod clip;
 mod shellmenu;
@@ -9,13 +10,13 @@ mod discover;
 mod extensions;
 mod find;
 mod drives;
-mod errlog;
 mod gfx;
 mod i18n;
 mod iconcache;
 mod icons;
 mod jobs;
 mod keys;
+mod locks;
 mod multirename;
 mod ops;
 mod panel;
@@ -36,8 +37,8 @@ mod volume;
 
 use guirust::geom::{pos, vec2, Color, Pos, Rect};
 use guirust::input::Input;
-use guirust::ui::{Layer, Order, RichText, ScrollArea, TextEdit, Ui, Window};
-use guirust::winit::keyboard::{Key, NamedKey};
+use guirust::ui::{Layer, Order, ScrollArea, TextEdit, Ui, Window};
+use guirust::keyboard::{Key, NamedKey};
 use guirust::Frame;
 use i18n::{tr, trf};
 use ops::JobKind;
@@ -242,7 +243,7 @@ fn shots(dir: &std::path::Path) {
     }
     h.step();
     save_shot(&mut h, &dir.join("s9_shift.png"));
-    // Copy engine: a conflict question while the rest is copied, then the summary.
+    // Copy engine: files that already exist wait for a decision while the rest is copied, then the summary.
     let base = std::env::temp_dir().join("sc_shots_copy");
     let _ = std::fs::remove_dir_all(&base);
     let (src, dst) = (base.join("src"), base.join("dst"));
@@ -273,13 +274,13 @@ fn shots(dir: &std::path::Path) {
         h.step();
     }
     save_shot(&mut h, &dir.join("s10_conflict.png"));
-    // The details window while the copy waits on the question, a second copy in the queue table.
+    // The jobs window while the copy waits for the decision, a second copy in the queue table.
     let _ = std::fs::create_dir_all(base.join("dst2"));
     h.app.jobs.add_transfer(ops::JobKind::Copy, job_label(&[src.join("file0.txt")]), vec![src.join("file0.txt")], base.join("dst2"), h.app.rules.current().clone());
     h.step();
     std::thread::sleep(std::time::Duration::from_millis(100));
     h.step();
-    h.save_viewport_png(jobs::VIEWPORT, (720.0, 460.0), &dir.join("s10b_jobs.png"));
+    h.save_viewport_png(jobs::VIEWPORT, (980.0, 640.0), &dir.join("s10b_jobs.png"));
     // Quit while a job runs: the warning, then Esc keeps the app running.
     h.app.request_quit();
     h.step();
@@ -518,8 +519,17 @@ fn pack_shots(h: &mut guirust::testing::Harness<App>, dir: &Path) {
     let _ = std::fs::remove_dir_all(&base);
 }
 
-/// Items not done (path, reason), the sources they belong to, and the retry recipe.
-type Summary = (Vec<(PathBuf, String)>, Vec<PathBuf>, Option<jobs::Retry>);
+/// What a job could not do.
+struct Summary {
+    /// Items not done, with the reason.
+    report: Vec<(PathBuf, String)>,
+    /// The programs that hold them, and the one being closed.
+    holders: Vec<locks::Program>,
+    closing: Option<(String, std::sync::mpsc::Receiver<std::io::Result<()>>)>,
+    /// The sources they belong to, and how to run those again.
+    failed: Vec<PathBuf>,
+    redo: jobs::Redo,
+}
 
 #[derive(Clone, Copy, PartialEq)]
 enum Cmd {
@@ -833,6 +843,17 @@ enum BarHit {
     Menu(usize),
 }
 
+/// The window files are dragged out of, as the `drag` crate wants it.
+struct DragOwner(std::num::NonZeroIsize);
+
+impl raw_window_handle::HasWindowHandle for DragOwner {
+    fn window_handle(&self) -> Result<raw_window_handle::WindowHandle<'_>, raw_window_handle::HandleError> {
+        let h = raw_window_handle::Win32WindowHandle::new(self.0);
+        // SAFETY: the HWND of a live window; the drag blocks the thread that owns it.
+        Ok(unsafe { raw_window_handle::WindowHandle::borrow_raw(h.into()) })
+    }
+}
+
 /// Clipboard work waiting for a `Ui`.
 enum ClipReq {
     Set(Vec<PathBuf>, bool),
@@ -855,9 +876,6 @@ struct App {
     prefs_open: bool,
     prefs_tab: usize,
     /// Preferences → vault: new master password twice, the last result.
-    /// Error console: the panels' errors already logged, the log's generation seen.
-    err_seen: [Option<String>; 2],
-    err_gen: u64,
     vault_pw: [String; 2],
     vault_msg: String,
     key_filter: String,
@@ -869,8 +887,6 @@ struct App {
     move_focus: Vec<(PathBuf, String)>,
     /// Installed fonts for Preferences → Fonts (scanned on first view).
     fonts: Option<Vec<String>>,
-    /// F5/F6 confirmed with [Background]: only the toolbar tile, no details window.
-    background: bool,
     /// Automatic preview tab: its text slot (the pane holds the other end), the file
     /// it shows, and a counter so only the newest job's result lands.
     preview: Option<Arc<Mutex<Option<String>>>>,
@@ -899,7 +915,6 @@ struct App {
     /// Preferences shortcut capture: ACTIONS index waiting for a key press.
     capture: Option<usize>,
     jobs: jobs::Jobs,
-    /// Copy/move summary: items not done (with reason), and what "Retry failed" runs.
     summary: Option<Summary>,
     /// Saved copy rule sets (copyrules.ini).
     rules: copy::RuleBook,
@@ -966,8 +981,6 @@ impl App {
             settings,
             prefs_open: false,
             prefs_tab: 0,
-            err_seen: Default::default(),
-            err_gen: errlog::generation(),
             vault_pw: Default::default(),
             vault_msg: String::new(),
             key_filter: String::new(),
@@ -976,7 +989,6 @@ impl App {
             apps_err: String::new(),
             move_focus: Vec::new(),
             fonts: None,
-            background: false,
             preview: None,
             preview_for: None,
             preview_seq: Default::default(),
@@ -1122,9 +1134,7 @@ impl App {
             "summary_window" => self.summary = None,
             "find_window" => self.find = None,
             "tree_window" => self.tree = None,
-            "mr_window" => self.mrename = None,
-            // A copy waits for this answer: closing skips the file, as "Skip".
-            _ => self.jobs.answer_first(copy::Act::Skip, false),
+            _ => self.mrename = None,
         }
     }
 
@@ -1134,9 +1144,6 @@ impl App {
             Modal::None => {}
             Modal::Pick { .. } => ids.push("pick_window"),
             _ => ids.push("modal"),
-        }
-        if self.jobs.has_conflict() {
-            ids.push("conflict_window");
         }
         if self.summary.is_some() {
             ids.push("summary_window");
@@ -1164,36 +1171,6 @@ impl App {
         }
     }
 
-    /// Panel errors go to the error console; a new error (from anywhere) opens its
-    /// tab in the third column again.
-    fn poll_errors(&mut self) {
-        for i in 0..2 {
-            let e = self.panels[i].error.clone();
-            if e != self.err_seen[i] {
-                if let Some(e) = &e {
-                    errlog::push(e);
-                }
-                self.err_seen[i] = e;
-            }
-        }
-        #[cfg(test)]
-        if !errlog::OPENS.with(|o| o.get()) {
-            return;
-        }
-        let g = errlog::generation();
-        if g != self.err_gen {
-            self.err_gen = g;
-            let title = tr("errors");
-            match self.side.iter().position(|t| matches!(t, plugin::Tab::Pane(p) if p.title() == title)) {
-                Some(i) => self.side_tab = i,
-                None => {
-                    self.side.push(plugin::Tab::Pane(Box::new(errlog::Console)));
-                    self.side_tab = self.side.len() - 1;
-                }
-            }
-        }
-    }
-
     /// Saved views and learned fields, for both panels' header menus.
     fn share_views(&mut self) {
         for p in &mut self.panels {
@@ -1211,11 +1188,17 @@ impl App {
         self.modal_focus = true;
     }
 
+    /// The font the settings name; the default one if there is none or it is refused.
+    fn set_font(&mut self, f: &mut Frame, fam: guirust::text::Family, name: &str) {
+        let file = util::find_font(name);
+        if let Err(e) = f.set_font(fam, file.as_deref()) {
+            self.report(f.set_font(fam, None).and(Err(e)).map_err(|e| std::io::Error::other(format!("{name}: {e}"))));
+        }
+    }
+
     fn report(&mut self, r: std::io::Result<()>) {
         if let Err(e) = r {
-            let m = trf("err_open", &[&e.to_string()]);
-            errlog::push(&m);
-            self.message = Some(m);
+            self.message = Some(trf("err_open", &[&e.to_string()]));
         }
     }
 
@@ -1283,8 +1266,8 @@ impl App {
                 continue;
             }
             // Numeric keypad selection keys, as in TC.
-            if let guirust::winit::keyboard::PhysicalKey::Code(code) = k.code {
-                use guirust::winit::keyboard::KeyCode as K;
+            if let guirust::keyboard::PhysicalKey::Code(code) = k.code {
+                use guirust::keyboard::KeyCode as K;
                 let p = &mut self.panels[self.active];
                 let done = match code {
                     K::NumpadAdd if m.alt => {p.mark_same_ext(true); true}
@@ -1941,6 +1924,7 @@ impl App {
         }
         if sources.first().is_some_and(|s| remote::is_remote(s)) {
             self.jobs.add(JobKind::Delete, job_label(&sources), None, remote::delete(sources));
+            self.jobs.placed();
             return;
         }
         match self.arc_of(self.active) {
@@ -1948,9 +1932,9 @@ impl App {
                 let items: Vec<String> = sources.iter().filter_map(|s| archive::inner_name(&file, s)).collect();
                 self.jobs.add(JobKind::Update, job_label(&sources), None, move |p| archive::modify(&file, &items, &[], "", pw.as_deref(), p));
             }
-            None if trash => self.jobs.add(JobKind::Delete, job_label(&sources), None, ops::trash(sources)),
-            None => self.jobs.add(JobKind::Delete, job_label(&sources), None, ops::transfer(JobKind::Delete, sources, PathBuf::new())),
+            None => self.jobs.add_delete(job_label(&sources), sources, trash),
         }
+        self.jobs.placed();
     }
 
     /// Drop target under `at` in a visible panel (not one covered by quick view).
@@ -1961,25 +1945,28 @@ impl App {
     }
 
     /// Drag between the panels (TC style: drop = copy, Shift = move, onto a folder
-    /// row = into it); leaving the window hands the files to the OS drag & drop.
+    /// row = into it); over another program the OS drag & drop takes the files.
     fn drag_ui(&mut self, f: &mut Frame) {
         let Some((from, paths)) = &self.drag else { return };
         let (from, n) = (*from, paths.len());
         let inp = f.input();
         let (at, down, shift) = (inp.pointer, inp.down[0], inp.mods.shift);
-        let outside = at.is_none_or(|p| !f.screen().contains(p));
+        // Another program's window may also lie over this one.
+        let outside = at.is_none_or(|p| !f.screen().contains(p)) || (f.window.is_some() && util::pointer_on_other_app());
         if down && outside && self.panels[from].arc.is_none() {
             let paths = self.drag.take().map(|d| d.1).unwrap_or_default();
             self.drag_out(f, paths);
             return;
         }
-        let target = self.drop_at(at);
+        // Within a result list the files come from elsewhere, but it is still the same panel.
+        let target = self.drop_at(at).filter(|(side, dest, _)| (*side != from || *dest != self.panels[from].path) && !not_there(paths, dest).is_empty());
         // Real files onto the button bar: buttons (or a button's program / folder).
         let on_bar = at.filter(|p| self.tbar_rect.contains(*p) && self.panels[from].arc.is_none() && !remote::is_remote(&self.panels[from].path));
         if down {
             let what = if n == 1 { paths[0].file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default() } else { trf("n_items", &[&n.to_string()]) };
             let (label, rect) = match on_bar {
                 Some(p) => (self.bar_drop_label(p), Some(self.tbar_hits.iter().find(|(_, r)| r.contains(p)).map_or(self.tbar_rect, |(_, r)| *r))),
+                None if target.is_none() => (what, None),
                 None => (format!("{} {what}", if shift { tr("move") } else { tr("copy") }), target.as_ref().map(|t| t.2)),
             };
             f.ui(|ui| paint_drag(ui, at, rect, &label));
@@ -1990,20 +1977,17 @@ impl App {
             self.bar_drop(p, paths);
             return;
         }
-        let Some((side, dest, _)) = target else { return };
-        if (side == from && dest == self.panels[from].path) || paths.contains(&dest) {
-            return;
-        }
+        let Some((_, dest, _)) = target else { return };
         self.active = from;
         let kind = if shift { JobKind::Move } else { JobKind::Copy };
-        self.open_modal(Modal::Transfer { kind, sources: paths, dest: dest.to_string_lossy().into_owned(), opts: copy::Opts::default() });
+        self.open_modal(Modal::Transfer { kind, sources: not_there(&paths, &dest), dest: dest.to_string_lossy().into_owned(), opts: copy::Opts::default() });
     }
 
     fn drag_out(&mut self, f: &Frame, paths: Vec<PathBuf>) {
-        let Some(w) = f.window else { return };
+        let Some(owner) = f.window.and_then(|w| w.native_handle()).and_then(std::num::NonZeroIsize::new).map(DragOwner) else { return };
         let icon = util::data_dir("styles").join(".default").join("icons").join("file.png");
         // Blocks in the OS drag loop until the drop; the target does the copy/move.
-        let r = drag::start_drag(w, drag::DragItem::Files(paths), drag::Image::File(icon), |_, _| {}, drag::Options::default());
+        let r = drag::start_drag(&owner, drag::DragItem::Files(paths), drag::Image::File(icon), |_, _| {}, drag::Options::default());
         if let Err(e) = r {
             self.message = Some(e.to_string());
         }
@@ -2087,12 +2071,8 @@ impl App {
     }
 
     fn shell_menu_ui(&mut self, f: &mut Frame) {
-        use raw_window_handle::{HasWindowHandle, RawWindowHandle};
         if let Some(paths) = self.shell_menu.take() {
-            let hwnd = f.window.and_then(|w| w.window_handle().ok()).and_then(|h| match h.as_raw() {
-                RawWindowHandle::Win32(h) => Some(h.hwnd.get()),
-                _ => None,
-            });
+            let hwnd = f.window.and_then(|w| w.native_handle());
             // No window (headless shots): the shell's dialogs simply get no owner.
             let shell = match shellmenu::ShellMenu::new(hwnd.unwrap_or(0), &paths, f.input().mods.shift) {
                 Ok(m) => Some(m),
@@ -2156,7 +2136,7 @@ impl App {
         }
     }
 
-    /// Files dropped from outside (Explorer, another Sloppy Disk window).
+    /// Files dropped by the OS drag & drop: from outside, or our own that left the window and came back.
     fn file_drop(&mut self, f: &mut Frame) {
         let inp = f.input();
         let (hovering, dropped, at) = (!inp.hovered_files.is_empty(), inp.dropped_files.clone(), inp.pointer);
@@ -2164,16 +2144,23 @@ impl App {
         if hovering {
             f.ui(|ui| paint_drag(ui, None, target.as_ref().map(|t| t.2), ""));
         }
-        if dropped.is_empty() {
-            return;
+        if !dropped.is_empty() {
+            self.dropped(at, dropped);
         }
+    }
+
+    fn dropped(&mut self, at: Option<Pos>, dropped: Vec<PathBuf>) {
         if let Some(p) = at.filter(|p| self.tbar_rect.contains(*p)) {
             self.bar_drop(p, dropped);
             return;
         }
-        let (side, dest) = target.map(|t| (t.0, t.1)).unwrap_or((self.active, self.panels[self.active].path.clone()));
+        let (side, dest) = self.drop_at(at).map(|t| (t.0, t.1)).unwrap_or((self.active, self.panels[self.active].path.clone()));
+        let sources = not_there(&dropped, &dest);
+        if sources.is_empty() {
+            return;
+        }
         self.active = side;
-        self.open_modal(Modal::Transfer { kind: JobKind::Copy, sources: dropped, dest: dest.to_string_lossy().into_owned(), opts: copy::Opts::default() });
+        self.open_modal(Modal::Transfer { kind: JobKind::Copy, sources, dest: dest.to_string_lossy().into_owned(), opts: copy::Opts::default() });
     }
 
     /// Resolves a user-typed path relative to the active panel.
@@ -2182,6 +2169,25 @@ impl App {
         // "remote:srv/x" and other extension roots are absolute too (a drive letter is "C:").
         let virtual_root = s.trim().find([':', '/', '\\']).is_some_and(|i| i > 1 && s.trim()[i..].starts_with(':'));
         if p.is_absolute() || virtual_root { p } else { self.panels[self.active].path.join(p) }
+    }
+
+    /// The active panel to a typed path: a folder, an archive or a file (its folder, the cursor on it).
+    fn go_to(&mut self, s: &str) {
+        let s = s.trim().trim_matches('"');
+        if s.is_empty() {
+            return;
+        }
+        // "C:" alone would be the drive's current folder.
+        let mut p = if s.len() == 2 && s.ends_with(':') { PathBuf::from(format!("{s}\\")) } else { self.resolve(s) };
+        // ".." and "/" out of the way; an extension's path ("remote:...") stays as typed.
+        if p.is_absolute() {
+            p = std::path::absolute(&p).unwrap_or(p);
+        }
+        if self.act().load(&p, None).is_err() && p.is_file() {
+            if let (Some(dir), Some(name)) = (p.parent(), p.file_name()) {
+                let _ = self.act().load(dir, Some(&name.to_string_lossy()));
+            }
+        }
     }
 
     /// Command line: `cd <dir>` navigates the active panel, anything else runs in the shell.
@@ -2193,8 +2199,7 @@ impl App {
             return;
         }
         if let Some(dir) = line.strip_prefix("cd ").or_else(|| (line == "cd..").then_some("..")) {
-            let p = self.resolve(dir);
-            let _ = self.act().load(&p, None);
+            self.go_to(dir);
             return;
         }
         settings::remember(&mut self.settings.cmd_history, line, 50);
@@ -2226,7 +2231,7 @@ impl App {
                     }
                     let mv = kind == JobKind::Move;
                     self.jobs.add(kind, job_label(&sources), None, remote::transfer(sources, dest, mv, rename));
-                    self.jobs.set_window(!std::mem::take(&mut self.background));
+                    self.jobs.placed();
                     return;
                 }
                 // One item with its own name as the target's last part: the folder is the target.
@@ -2262,6 +2267,7 @@ impl App {
                         archive::extract(&file, &inner, &items, Some(&dest), pw.as_deref(), p)?;
                         if mv { archive::modify(&file, &items, &[], "", pw.as_deref(), p) } else { Ok(()) }
                     });
+                    self.jobs.placed();
                 } else if let Some((file, inner)) = (!dest.is_dir()).then(|| archive::split(&dest)).flatten() {
                     // Into an archive: rewrite it with the new files added.
                     let pw = self.arc_of(self.active ^ 1).filter(|a| a.0 == file).and_then(|a| a.2);
@@ -2269,6 +2275,7 @@ impl App {
                         archive::modify(&file, &[], &sources, &inner, pw.as_deref(), p)?;
                         if mv { ops::remove_all(&sources) } else { Ok(()) }
                     });
+                    self.jobs.placed();
                 } else if dest.is_dir() {
                     if kind == JobKind::Move {
                         if let Some(n) = sources.first().and_then(|s| s.file_name()) {
@@ -2278,7 +2285,7 @@ impl App {
                         }
                     }
                     self.jobs.add_transfer_opts(kind, job_label(&sources), sources, dest, self.rules.current().clone(), opts);
-                    self.jobs.set_window(!std::mem::take(&mut self.background));
+                    self.jobs.placed();
                 } else {
                     self.message = Some(trf("err_target_missing", &[&dest.to_string_lossy()]));
                 }
@@ -2491,14 +2498,11 @@ impl App {
             return;
         }
         let title = self.modal_title();
-        let is_transfer = matches!(self.modal, Modal::Transfer { .. });
-        let mut background = false;
         let focus = std::mem::take(&mut self.modal_focus);
         // The key that opened the dialog must not also confirm or cancel it.
         let enter = ui.input().key_pressed(&Key::Named(NamedKey::Enter)) && !focus;
         let esc = ui.input().key_pressed(&Key::Named(NamedKey::Escape)) && !focus;
         let (mut ok, mut cancel) = (enter, esc);
-        let c = theme::p();
         let work = if matches!(self.modal, Modal::Quit { .. }) { self.running_work() } else { Vec::new() };
         let panels = &self.panels;
         let rules = &mut self.rules;
@@ -2564,7 +2568,7 @@ impl App {
                 }
                 Modal::Delete { sources, trash } => {
                     let key = if *trash { "trash_confirm" } else { "delete_confirm" };
-                    ui.label(RichText::new(trf(key, &[&summary(sources)])).color(c.error));
+                    ui.label(trf(key, &[&summary(sources)]));
                 }
                 Modal::Mkdir { name, side } => {
                     ui.label_dim(panels[*side].path.to_string_lossy().as_ref());
@@ -2642,7 +2646,7 @@ impl App {
                                     }
                                 });
                                 if bad {
-                                    ui.label(RichText::new(tr("err_vol_size")).color(c.error));
+                                    ui.label(tr("err_vol_size"));
                                 }
                             }
                         });
@@ -2678,11 +2682,11 @@ impl App {
                     ui.label_wrapped(tr("vault_unlock_text"));
                     field(ui, pw, "vault_pw", true);
                     if !err.is_empty() {
-                        ui.label(RichText::new(err.as_str()).color(c.error));
+                        ui.label(err.as_str());
                     }
                 }
                 Modal::Quit { n } => {
-                    ui.label(RichText::new(trf("quit_running", &[&n.to_string()])).color(c.error));
+                    ui.label(trf("quit_running", &[&n.to_string()]));
                     for w in &work {
                         ui.label_wrapped(w);
                     }
@@ -2748,11 +2752,13 @@ impl App {
                 if ui.button(tr("cancel")).clicked {
                     cancel = true;
                 }
-                if is_transfer && ui.button(tr("background")).clicked {
-                    ok = true;
-                    background = true;
-                }
-                let ok_label = if matches!(self.modal, Modal::Quit { .. }) { tr("quit_anyway") } else { tr("ok") };
+                let ok_label = match self.modal {
+                    Modal::Quit { .. } => tr("quit_anyway"),
+                    Modal::Transfer { kind: JobKind::Move, .. } => tr("move"),
+                    Modal::Transfer { .. } => tr("copy"),
+                    Modal::Delete { .. } => tr("delete"),
+                    _ => tr("ok"),
+                };
                 if ui.button(ok_label).clicked {
                     ok = true;
                 }
@@ -2764,7 +2770,6 @@ impl App {
             }
             self.modal = Modal::None;
         } else if ok {
-            self.background = background;
             self.confirm_modal();
         }
     }
@@ -2896,23 +2901,22 @@ impl App {
         let mut marks: Vec<Vec<PathBuf>> = Vec::new();
         let mut focus: Vec<(PathBuf, String)> = Vec::new();
         for d in done {
-            if let (JobKind::Move, Some(r)) = (d.kind, &d.retry) {
+            if let (JobKind::Move, Some(jobs::Redo::Transfer(r))) = (d.kind, &d.redo) {
                 if let Some(i) = self.move_focus.iter().position(|m| m.0 == r.dest) {
                     focus.push(self.move_focus.remove(i));
                 }
             }
-            if d.retry.is_some() {
+            if let Some(redo) = d.redo {
                 // TC: done items lose their mark, the failed ones keep it for another F5.
                 marks.push(d.failed.clone());
                 if !d.report.is_empty() {
-                    self.summary = Some((d.report, d.failed, d.retry));
+                    self.summary = Some(Summary { report: d.report, holders: d.holders, closing: None, failed: d.failed, redo });
                 }
             }
             match d.result {
-                Err(e) => {
-                    errlog::push(&e);
-                    self.message = Some(e);
-                }
+                // The user stopped it: nothing to report.
+                Err(_) if d.cancelled => {}
+                Err(e) => self.message = Some(e),
                 Ok(()) if d.kind == JobKind::Test => self.message = Some(tr("test_ok").into()),
                 Ok(()) => {
                     if let Some(f) = d.open {
@@ -2940,25 +2944,45 @@ impl App {
         }
     }
 
-    /// After a copy/move with skipped or failed items: the list and "Retry failed".
+    /// After a copy, move or delete with skipped or failed items: the list, the programs
+    /// that hold them, and "Retry failed".
     fn summary_ui(&mut self, ui: &mut Ui) {
-        let Some((report, failed, retry)) = &self.summary else { return };
+        let Some(Summary { report, holders, closing, failed, .. }) = &mut self.summary else { return };
+        if let Some(r) = closing.as_ref().and_then(|(_, rx)| rx.try_recv().ok()) {
+            let name = closing.take().map(|c| c.0).unwrap_or_default();
+            match r {
+                Ok(()) => holders.retain(|p| p.name != name),
+                Err(e) => self.message = Some(trf("err_close_program", &[&name, &e.to_string()])),
+            }
+        }
         let mut open = true;
         let (mut again, mut close) = (false, false);
-        let c = theme::p();
         Window::new(tr("summary_title")).id("summary_window").detached(crate::detached()).open(&mut open).width(620.0).show(ui, |ui| {
             ui.label(trf("summary_count", &[&report.len().to_string()]));
             ScrollArea::vertical().id("summary_list").max_height(300.0).show(ui, |ui| {
-                ui.grid("summary_grid", |ui| {
-                    for (path, why) in report {
-                        ui.label(path.to_string_lossy().as_ref());
-                        ui.label(RichText::new(why.as_str()).color(c.error));
-                        ui.end_row();
+                for (path, why) in report.iter() {
+                    ui.label_wrapped_color(path.to_string_lossy().as_ref(), theme::p().text);
+                    ui.label_wrapped(why);
+                }
+            });
+            for p in holders.iter().filter(|p| p.closable) {
+                ui.horizontal(|ui| {
+                    ui.label(p.name.as_str());
+                    let text = if closing.as_ref().is_some_and(|c| c.0 == p.name) { "closing_program" } else { "close_program" };
+                    if guirust::ui::Button::new(tr(text)).enabled(closing.is_none()).show(ui).clicked {
+                        let (tx, rx) = std::sync::mpsc::channel();
+                        let (p, rp) = (p.clone(), ui.repaint_handle());
+                        *closing = Some((p.name.clone(), rx));
+                        // It waits until the program is gone.
+                        std::thread::spawn(move || {
+                            let _ = tx.send(locks::close(&p));
+                            rp.request();
+                        });
                     }
                 });
-            });
+            }
             ui.horizontal(|ui| {
-                if retry.is_some() && !failed.is_empty() && ui.button(tr("retry_failed")).clicked {
+                if !failed.is_empty() && ui.button(tr("retry_failed")).clicked {
                     again = true;
                 }
                 if ui.button(tr("close")).clicked {
@@ -2967,8 +2991,11 @@ impl App {
             });
         });
         if again {
-            if let Some((_, failed, Some(r))) = self.summary.take() {
-                self.jobs.add_transfer_opts(r.kind, job_label(&failed), failed, r.dest, r.rules, r.opts);
+            if let Some(Summary { failed, redo, .. }) = self.summary.take() {
+                match redo {
+                    jobs::Redo::Transfer(r) => self.jobs.add_transfer_opts(r.kind, job_label(&failed), failed, r.dest, r.rules, r.opts),
+                    jobs::Redo::Delete { trash } => self.jobs.add_delete(job_label(&failed), failed, trash),
+                }
             }
         } else if !open || close {
             self.summary = None;
@@ -3179,7 +3206,7 @@ impl App {
                                 if apps_job.is_some() {
                                     ui.label_dim(tr("discovering"));
                                 } else if !apps_err.is_empty() {
-                                    ui.label(guirust::ui::RichText::new(apps_err.as_str()).color(c.error));
+                                    ui.label(apps_err.as_str());
                                 } else if let Some(a) = apps.as_ref() {
                                     ui.label_dim(trf("discovered_n", &[&a.len().to_string()]));
                                 }
@@ -3312,7 +3339,7 @@ impl App {
                     "pref_extensions" => {
                         // Native libraries that failed to load (missing DLL, ABI mismatch).
                         for e in plugin::load_errors().iter().filter(|e| !e.ends_with(": ok")) {
-                            ui.label(RichText::new(e.as_str()).color(c.error));
+                            ui.label(e.as_str());
                         }
                         ui.horizontal(|ui| {
                             if ui.button(tr("ext_check")).clicked {
@@ -3323,7 +3350,7 @@ impl App {
                                     ui.label_dim(tr("ext_checking"));
                                 }
                                 update::Check::Failed(e) => {
-                                    ui.label_wrapped_color(&e, c.error);
+                                    ui.label_wrapped(&e);
                                 }
                                 _ => {}
                             }
@@ -3363,7 +3390,7 @@ impl App {
                                     if busy {
                                         ui.label_wrapped_color(tr("ext_downloading"), c.accent);
                                     } else if let Some(e) = update::failure(&id) {
-                                        ui.label_wrapped_color(&e, c.error);
+                                        ui.label_wrapped(&e);
                                     }
                                 });
                             });
@@ -3415,13 +3442,13 @@ impl App {
                                                     update::update((*m).clone());
                                                 }
                                                 if let update::Apply::Failed(e) = a {
-                                                    ui.label_wrapped_color(&e, c.error);
+                                                    ui.label_wrapped(&e);
                                                 }
                                             }
                                         }
                                     }
                                     update::Check::Failed(e) => {
-                                        ui.label_wrapped_color(&e, c.error);
+                                        ui.label_wrapped(&e);
                                     }
                                     update::Check::None => {}
                                 }
@@ -3623,8 +3650,9 @@ impl App {
             .collect();
         let (c, lay) = (theme::p(), theme::l());
         let mut cmd = None;
-        let sp = ui.style().spacing;
+        let (sp, gutter) = (ui.style().spacing, ui.style().gutter);
         ui.style_mut().spacing = vec2(lay.gap, lay.gap);
+        ui.style_mut().gutter = lay.gap;
         // As many buttons per row as fit with the widest text whole; the rest wrap.
         let texts: Vec<String> = keys.iter().map(|(k, l, _)| format!("{k} {l}")).collect();
         let need = texts.iter().map(|t| gfx::width(ui.painter(), t) + 16.0).fold(0.0, f32::max);
@@ -3647,6 +3675,7 @@ impl App {
             });
         }
         ui.style_mut().spacing = sp;
+        ui.style_mut().gutter = gutter;
         cmd
     }
 
@@ -3708,13 +3737,13 @@ fn program_rows(ui: &mut Ui, path: &mut String, args: &mut String, presets: &[(S
     changed
 }
 
-/// Font combo: the bundled font first, then the installed ones (scrolls).
+/// Font combo: the default font first, then the program's own and the installed ones (scrolls).
 fn font_pick(ui: &mut Ui, salt: &str, value: &mut String, list: &[String]) -> bool {
     let mut changed = false;
-    let shown = if value.is_empty() { tr("font_builtin").to_string() } else { value.clone() };
+    let shown = if value.is_empty() { tr("default").to_string() } else { value.clone() };
     ui.combo_box(salt, &shown, ui.available_width(), |ui| {
         ScrollArea::vertical().id(salt).max_height(320.0).show(ui, |ui| {
-            if ui.selectable(value.is_empty(), tr("font_builtin")).clicked {
+            if ui.selectable(value.is_empty(), tr("default")).clicked {
                 value.clear();
                 changed = true;
             }
@@ -3734,6 +3763,16 @@ type AppsJob = std::sync::Arc<std::sync::Mutex<Option<Result<Vec<discover::App>,
 
 /// F3 sends these to the video player from Preferences.
 const VIDEOS: &[&str] = &["mp4", "mkv", "avi", "mov", "wmv", "webm", "flv", "m4v", "mpg", "mpeg", "ts", "m2ts", "3gp", "ogv", "vob"];
+
+/// Of the dragged `paths` those not in `dest` yet; none if `dest` is one of them.
+fn not_there(paths: &[PathBuf], dest: &Path) -> Vec<PathBuf> {
+    let low = |p: &Path| PathBuf::from(p.to_string_lossy().to_lowercase());
+    let dest = low(dest);
+    if paths.iter().any(|p| low(p) == dest) {
+        return Vec::new();
+    }
+    paths.iter().filter(|p| p.parent().is_none_or(|d| low(d) != dest)).cloned().collect()
+}
 
 /// Drag feedback on top of everything: target outline and a label at the pointer.
 fn paint_drag(ui: &mut Ui, at: Option<Pos>, target: Option<Rect>, label: &str) {
@@ -3832,7 +3871,6 @@ impl guirust::App for App {
             // The same title bar and frame as the main window.
             let title = match id.as_str() {
                 "modal" | "pick_window" => self.modal_title(),
-                "conflict_window" => tr("exists_title").into(),
                 "summary_window" => tr("summary_title").into(),
                 "find_window" => tr("find_title").into(),
                 "tree_window" => tr("tree_title").into(),
@@ -3846,7 +3884,6 @@ impl guirust::App for App {
             }
             f.central_panel_m(guirust::Margins { left: 0.0, top: 0.0, right: 0.0, bottom: 0.0 }, |ui| match id.as_str() {
                 "modal" | "pick_window" => self.modal_ui(ui),
-                "conflict_window" => self.jobs.conflict_ui(ui),
                 "summary_window" => self.summary_ui(ui),
                 _ => self.tool_window(ui, &id, &rp),
             });
@@ -3914,15 +3951,14 @@ impl guirust::App for App {
             }
         }
         if self.ui_font.as_deref() != Some(self.settings.ui_font.as_str()) {
-            let bytes = util::find_font(&self.settings.ui_font);
-            f.set_font(guirust::text::Family::Proportional, bytes.as_deref());
-            self.ui_font = Some(self.settings.ui_font.clone());
-            f.request_repaint();
+            let name = self.settings.ui_font.clone();
+            self.set_font(f, guirust::text::Family::Proportional, &name);
+            self.ui_font = Some(name);
         }
         if self.term_font.as_deref() != Some(self.settings.term_font.as_str()) {
-            let bytes = util::find_font(&self.settings.term_font);
-            f.set_font(guirust::text::Family::Monospace, bytes.as_deref());
-            self.term_font = Some(self.settings.term_font.clone());
+            let name = self.settings.term_font.clone();
+            self.set_font(f, guirust::text::Family::Monospace, &name);
+            self.term_font = Some(name);
         }
         let size = self.settings.term_font_size;
         for t in &mut self.side {
@@ -3935,7 +3971,6 @@ impl guirust::App for App {
         }
         self.poll_job(f);
         self.poll_panes();
-        self.poll_errors();
         self.preview_update();
         let mut cmd = None;
         // Panel keys only when no dialog is open and no text field (command line) has focus.
@@ -3953,7 +3988,7 @@ impl guirust::App for App {
             self.request_quit();
         }
 
-        let (c, lay) = (theme::p(), theme::l());
+        let lay = theme::l();
         let pad = lay.padding;
         let side = |top: f32, bottom: f32| guirust::Margins { left: pad, right: pad, top, bottom };
         f.top_panel_m("menu", side(0.0, 0.0), |ui| {
@@ -3971,7 +4006,7 @@ impl guirust::App for App {
             let sp = ui.style().spacing;
             ui.style_mut().spacing.y = 0.0;
             if let Some(msg) = &self.message {
-                ui.label(RichText::new(msg).color(c.error));
+                ui.label(msg);
                 ui.add_space(lay.fkey_gap);
             }
             self.cmdline_ui(ui);
@@ -4079,6 +4114,11 @@ impl guirust::App for App {
                     self.settings.save();
                     self.share_views();
                 }
+                PanelAction::Cols(c) => {
+                    self.panels.iter_mut().for_each(|p| p.show_cols(c));
+                    self.settings.cols = c;
+                    self.settings.save();
+                }
                 PanelAction::ColWidths(w) => {
                     // One set of widths for both panels, as in TC.
                     for p in &mut self.panels {
@@ -4101,6 +4141,10 @@ impl guirust::App for App {
                 PanelAction::Navigate(p) => {
                     self.active = i;
                     let _ = self.panels[i].load(&p, None);
+                }
+                PanelAction::GoTo(s) => {
+                    self.active = i;
+                    self.go_to(&s);
                 }
                 PanelAction::Drive(root) => self.drive_click(i, root),
             }
@@ -4131,7 +4175,6 @@ impl guirust::App for App {
                     self.tool_window(ui, id, &rp);
                 }
                 self.modal_ui(ui);
-                self.jobs.conflict_ui(ui);
                 self.summary_ui(ui);
             });
         }
@@ -4173,7 +4216,7 @@ fn split_columns(ui: &mut guirust::ui::Ui, fracs: &mut [f32], gap: f32) -> (Vec<
         let hit = Rect::from_min_max(pos(x - gap.max(6.0) / 2.0, a.top()), pos(x + gap.max(6.0) / 2.0, a.bottom()));
         let r = ui.interact(hit, ui.make_id(("split", k)), guirust::ui::Sense::CLICK_AND_DRAG);
         if r.hovered || r.dragged {
-            ui.set_cursor_icon(guirust::winit::window::CursorIcon::ColResize);
+            ui.set_cursor_icon(guirust::window::CursorIcon::ColResize);
         }
         if r.double_clicked {
             for (j, f) in fracs.iter_mut().enumerate() {
@@ -4378,28 +4421,59 @@ fn shell_items(ui: &mut Ui, items: &[shellmenu::Item], pick: &mut Option<CtxPick
 mod interaction_tests {
     use super::*;
 
-    /// An error opens the console in the third column; closed, the next error opens it again.
+    /// A font file from a foreign folder is refused with an error; the default font stays.
     #[test]
-    fn errors_open_the_console_again() {
+    fn a_font_from_a_foreign_folder_is_refused() {
         INLINE.store(true, std::sync::atomic::Ordering::Relaxed);
-        errlog::OPENS.with(|o| o.set(true));
+        let file = std::env::temp_dir().join(format!("sd_foreign_{}.ttf", std::process::id()));
+        std::fs::copy(util::find_font("consola").unwrap(), &file).unwrap();
         let mut h = guirust::testing::Harness::new(App::new(), (1280.0, 820.0));
-        h.app.side.clear();
+        h.app.settings.term_font = file.to_string_lossy().into_owned();
         h.step();
-        let console = |a: &App| a.side.iter().position(|t| t.title() == tr("errors"));
-        assert_eq!(console(&h.app), None);
-        h.app.report(Err(std::io::Error::other("boom one")));
+        std::fs::remove_file(&file).unwrap();
+        let said = h.app.message.clone().expect("an error");
+        assert!(said.contains("sd_foreign_"), "{said}");
+        assert_eq!(h.app.term_font.as_deref(), Some(h.app.settings.term_font.as_str()), "tried once");
+    }
+
+    /// The F-key buttons stand the style's `gap` apart, over the whole width.
+    #[test]
+    fn the_fkey_bar_has_no_holes() {
+        INLINE.store(true, std::sync::atomic::Ordering::Relaxed);
+        let mut h = guirust::testing::Harness::new(App::new(), (1280.0, 820.0));
         h.step();
-        let i = console(&h.app).expect("the error opens the console");
-        assert_eq!(h.app.side_tab, i);
-        assert!(errlog::last().is_some());
-        h.app.close_side(i);
         h.step();
-        assert_eq!(console(&h.app), None, "it stays closed without a new error");
-        let _ = h.app.panels[0].load(Path::new("Q:/no/such/folder/here"), None);
-        h.step();
-        h.step();
-        assert!(console(&h.app).is_some(), "a panel error opens it again");
+        let label = h.texts().into_iter().find(|t| *t == format!("F3 {}", tr("view"))).expect("the F3 button");
+        let r = h.text_rects(&label)[0];
+        // A line through the buttons, above their text.
+        let (x, y) = (r.left() as usize - 3, r.center().y as usize);
+        let button = h.pixel(x, y);
+        let top = (0..y).rev().find(|&y| h.pixel(x, y) != button).unwrap() + 2;
+        let holes = (0..1280).filter(|&x| h.pixel(x, top) != button).count();
+        assert!(holes <= 6 * theme::l().gap as usize + 4, "{holes} px between the buttons");
+    }
+
+    /// A job the user aborted ends without a message, a failed one shows its error.
+    #[test]
+    fn an_aborted_job_is_not_an_error() {
+        INLINE.store(true, std::sync::atomic::Ordering::Relaxed);
+        for abort in [true, false] {
+            let mut h = guirust::testing::Harness::new(App::new(), (1280.0, 820.0));
+            h.app.jobs.add(JobKind::Copy, "x".into(), None, move |p| {
+                p.cancel.store(abort, std::sync::atomic::Ordering::Relaxed);
+                Err(std::io::Error::other("stopped"))
+            });
+            for _ in 0..200 {
+                h.step();
+                if h.app.jobs.is_empty() {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            assert!(h.app.jobs.is_empty());
+            assert_eq!(h.app.message.as_deref(), (!abort).then_some("stopped"));
+            assert!(h.app.summary.is_none());
+        }
     }
 
     /// A metadata column: the metadata extension's value appears, the field is learned.
@@ -4514,6 +4588,239 @@ mod interaction_tests {
         h.click(x.center());
         h.step();
         assert!(h.app.side.is_empty(), "the last view closes too");
+    }
+
+    /// The build script's resources, found by Windows in this test exe.
+    #[cfg(windows)]
+    #[test]
+    fn exe_has_icon_and_version() {
+        use std::ffi::c_void;
+        #[link(name = "kernel32")]
+        extern "system" {
+            fn FindResourceW(module: *const c_void, name: usize, kind: usize) -> *const c_void;
+            fn LoadResource(module: *const c_void, res: *const c_void) -> *const c_void;
+            fn SizeofResource(module: *const c_void, res: *const c_void) -> u32;
+        }
+        // Numbers in place of names: resource 1 of RT_GROUP_ICON and of RT_VERSION.
+        let find = |kind: usize| unsafe { FindResourceW(std::ptr::null(), 1, kind) };
+        assert!(!find(14).is_null());
+        let version = find(16);
+        assert!(!version.is_null());
+        let data = unsafe {
+            let at = LoadResource(std::ptr::null(), version) as *const u8;
+            std::slice::from_raw_parts(at, SizeofResource(std::ptr::null(), version) as usize)
+        };
+        for text in ["Sloppy Disk", util::VERSION] {
+            let text: Vec<u8> = text.encode_utf16().chain([0]).flat_map(u16::to_le_bytes).collect();
+            assert!(data.windows(text.len()).any(|w| w == text));
+        }
+    }
+
+    /// A delete leaves the file in use and shows it with the program's name; once free,
+    /// "Retry failed" deletes the rest.
+    #[test]
+    fn a_file_in_use_is_shown_and_retried() {
+        let dir = std::env::temp_dir().join(format!("sc_usedel_{}", std::process::id()));
+        let top = dir.join("p");
+        std::fs::create_dir_all(&top).unwrap();
+        for f in ["free.txt", "locked.txt"] {
+            std::fs::write(top.join(f), b"x").unwrap();
+        }
+        INLINE.store(true, std::sync::atomic::Ordering::Relaxed);
+        let mut h = guirust::testing::Harness::new(App::new(), (1280.0, 820.0));
+        h.step();
+        let mut holder = locks::tests::hold(&top.join("locked.txt"));
+        h.app.open_modal(Modal::Delete { sources: vec![top.clone()], trash: false });
+        h.step();
+        h.step();
+        h.named(NamedKey::Enter);
+        let wait = |h: &mut guirust::testing::Harness<App>| {
+            for _ in 0..200 {
+                h.step();
+                if h.app.jobs.is_empty() {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            h.step();
+        };
+        wait(&mut h);
+        let name = h.app.summary.as_ref().and_then(|s| s.holders.first()).map(|p| p.name.clone());
+        let texts = h.texts();
+        holder.kill().unwrap();
+        holder.wait().unwrap();
+        let name = name.expect("the program is named");
+        assert!(!top.join("free.txt").exists() && top.join("locked.txt").exists());
+        assert!(texts.contains(&trf("in_use_by", &[&name])), "{texts:?}");
+        assert!(texts.iter().any(|t| t == tr("close_program")), "{texts:?}");
+        let at = h.text_rects(tr("retry_failed"))[0].center();
+        h.click(at);
+        wait(&mut h);
+        assert!(h.app.jobs.is_empty() && h.app.summary.is_none() && !top.exists());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// However the borders are dragged, a header keeps room for its label and the arrow.
+    #[test]
+    fn column_headers_stay_whole() {
+        let dir = std::env::temp_dir().join(format!("sc_head_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("a.c"), b"x").unwrap();
+        INLINE.store(true, std::sync::atomic::Ordering::Relaxed);
+        let mut h = guirust::testing::Harness::new(App::new(), (1280.0, 820.0));
+        h.step();
+        h.app.panels[0].load(&dir, None).unwrap();
+        h.step();
+        h.step();
+        for b in [3, 2, 1, 0] {
+            for dx in [300.0, -300.0] {
+                let (xs, y, _, _) = h.app.panels[0].header_borders();
+                h.drag(pos(xs[b], y), pos(xs[b] + dx, y));
+                h.step();
+                for (i, (room, need)) in h.app.panels[0].header_room().into_iter().enumerate() {
+                    assert!(room >= need, "border {b} dragged {dx}: header {i} has {room} of {need}");
+                }
+            }
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// "Column settings" in the header's menu shows and hides the columns in both panels
+    /// and stays open; without its column the extension is part of the name.
+    #[test]
+    fn columns_are_hidden_from_the_header_menu() {
+        let dir = std::env::temp_dir().join(format!("sc_cols_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("colname.xyz"), b"x").unwrap();
+        INLINE.store(true, std::sync::atomic::Ordering::Relaxed);
+        let mut h = guirust::testing::Harness::new(App::new(), (1280.0, 820.0));
+        h.app.panels.iter_mut().for_each(|p| p.show_cols([true; 4]));
+        h.app.panels[0].load(&dir, None).unwrap();
+        for _ in 0..3 {
+            h.step();
+        }
+        let heads = |h: &guirust::testing::Harness<App>, key| h.text_rects(tr(key)).len();
+        assert_eq!((heads(&h, "attr"), heads(&h, "ext")), (2, 2));
+        let (_, y, left, _) = h.app.panels[0].header_borders();
+        h.right_click(pos(left + 60.0, y));
+        h.step();
+        let at = h.text_rects(tr("col_settings"))[0].center();
+        h.move_to(at);
+        h.step();
+        h.step();
+        // The menu's own rows are the lowest ones with the text.
+        for key in ["attr", "ext"] {
+            let at = h.text_rects(tr(key)).into_iter().max_by(|a, b| a.top().total_cmp(&b.top())).unwrap().center();
+            h.click(at);
+            h.step();
+            h.step();
+        }
+        assert_eq!(h.app.settings.cols, [false, true, true, false]);
+        h.named(NamedKey::Escape);
+        h.step();
+        h.step();
+        assert_eq!((heads(&h, "attr"), heads(&h, "ext"), heads(&h, "size")), (0, 0, 2));
+        assert_eq!(h.text_rects("colname.xyz").len(), 1);
+        // The border of the first column left works on the name's.
+        let (xs, y, _, _) = h.app.panels[0].header_borders();
+        h.drag(pos(xs[1], y), pos(xs[1] - 80.0, y));
+        h.step();
+        let moved = h.app.panels[0].header_borders().0[1];
+        assert!((moved - (xs[1] - 80.0)).abs() < 1.5, "{} -> {moved}", xs[1]);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A double click on the path row makes it a text field: Enter goes to the typed
+    /// place, a click elsewhere or Esc brings the crumbs back. A single click on a crumb goes there.
+    #[test]
+    fn the_path_row_is_a_field_on_double_click() {
+        let dir = std::env::temp_dir().join(format!("sc_pathrow_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("inner")).unwrap();
+        std::fs::write(dir.join("note.txt"), b"x").unwrap();
+        let dir = util::to_drive_path(&dir);
+        INLINE.store(true, std::sync::atomic::Ordering::Relaxed);
+        let mut h = guirust::testing::Harness::new(App::new(), (1280.0, 820.0));
+        h.step();
+        h.app.panels[0].load(&dir.join("inner"), None).unwrap();
+        h.step();
+        h.step();
+        let name = dir.file_name().unwrap().to_string_lossy().into_owned();
+        // The lowest one in the upper half: the tab and the command line may have the name too.
+        let crumb = |h: &guirust::testing::Harness<App>| h.text_rects(&name).into_iter().filter(|r| r.top() < 400.0).max_by(|a, b| a.top().total_cmp(&b.top())).unwrap().center();
+        let open = |h: &mut guirust::testing::Harness<App>| {
+            let at = crumb(h);
+            h.double_click(at);
+            h.step();
+        };
+        let whole = dir.join("inner").display().to_string();
+        open(&mut h);
+        assert_eq!(h.app.panels[0].path_text(), Some(whole.as_str()));
+        std::thread::sleep(std::time::Duration::from_millis(450));
+        h.step();
+        assert_eq!(h.app.panels[0].path, dir.join("inner"), "the first click must not go");
+        // Typed over (all of it is selected), then a click elsewhere: dropped.
+        h.type_text("xyz");
+        assert_eq!(h.app.panels[0].path_text(), Some("xyz"));
+        let away = h.app.panels[0].row_pos(3);
+        h.click(away);
+        h.step();
+        assert_eq!((h.app.panels[0].path_text(), h.app.panels[0].path.as_path()), (None, dir.join("inner").as_path()));
+        open(&mut h);
+        h.type_text("xyz");
+        h.named(NamedKey::Escape);
+        h.step();
+        assert_eq!((h.app.panels[0].path_text(), h.app.panels[0].path.as_path()), (None, dir.join("inner").as_path()));
+        // A file: its folder, the cursor on it. Quotes as Explorer copies them.
+        open(&mut h);
+        h.type_text(&format!("\"{}\"", dir.join("note.txt").display()));
+        h.named(NamedKey::Enter);
+        h.step();
+        assert_eq!((h.app.panels[0].path_text(), h.app.panels[0].path.as_path()), (None, dir.as_path()));
+        assert_eq!(h.app.panels[0].entries[h.app.panels[0].cursor].name, "note.txt");
+        // Relative; then up from the field's folder by one click on the crumb.
+        open(&mut h);
+        h.type_text("inner");
+        h.named(NamedKey::Enter);
+        h.step();
+        assert_eq!(h.app.panels[0].path, dir.join("inner"));
+        h.app.go_to("..");
+        assert_eq!(h.app.panels[0].path, dir);
+        h.app.go_to("inner");
+        h.step();
+        let at = crumb(&h);
+        h.click(at);
+        std::thread::sleep(std::time::Duration::from_millis(450));
+        h.step();
+        assert_eq!(h.app.panels[0].path, dir);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// The columns stay in place when the list grows past the panel and gets a scroll bar.
+    #[test]
+    fn a_scroll_bar_moves_no_column() {
+        let dir = std::env::temp_dir().join(format!("sc_barroom_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("f000.txt"), b"x").unwrap();
+        INLINE.store(true, std::sync::atomic::Ordering::Relaxed);
+        let mut h = guirust::testing::Harness::new(App::new(), (1280.0, 820.0));
+        // The header's edges, then the right edge of a row's date text.
+        let mut look = |n: usize| {
+            for i in 1..n {
+                std::fs::write(dir.join(format!("f{i:03}.txt")), b"x").unwrap();
+            }
+            h.step();
+            h.app.panels[0].load(&dir, None).unwrap();
+            h.step();
+            h.step();
+            let (xs, y, left, right) = h.app.panels[0].header_borders();
+            let row = h.text_rects("txt").into_iter().filter(|r| r.left() > left && r.right() < right && r.top() > y).map(|r| r.left()).next().expect("no row drawn");
+            (xs, right, row)
+        };
+        let few = look(1);
+        assert_eq!(few, look(200));
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
@@ -4818,6 +5125,59 @@ mod find_and_bar_tests {
         h.app.tbar = keep;
         toolbar::save(&h.app.tbar);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Files let go where they already are stay alone, also when the drag left the
+    /// window and came back; onto a folder or the other panel they are copied.
+    #[test]
+    fn a_drop_at_home_copies_nothing() {
+        let dir = tree("drophome");
+        let other = tree("dropother");
+        INLINE.store(true, std::sync::atomic::Ordering::Relaxed);
+        let mut h = guirust::testing::Harness::new(App::new(), (1280.0, 820.0));
+        h.step();
+        h.app.active = 0;
+        let row = |h: &guirust::testing::Harness<App>, side: usize, name: &str| {
+            let p = &h.app.panels[side];
+            p.row_pos(p.entries.iter().position(|e| e.name == name).unwrap())
+        };
+        let asked = |h: &mut guirust::testing::Harness<App>| {
+            let r = match &h.app.modal {
+                Modal::Transfer { sources, dest, .. } => Some((sources.clone(), PathBuf::from(dest))),
+                _ => None,
+            };
+            h.app.modal = Modal::None;
+            h.app.close_windows();
+            h.step();
+            r
+        };
+        let file = dir.join("a.txt");
+        for right in [&dir, &other] {
+            h.app.panels[0].load(&dir, Some("a.txt")).unwrap();
+            h.app.panels[1].load(right, None).unwrap();
+            h.step();
+            h.step();
+            let (from, sub, there) = (row(&h, 0, "a.txt"), row(&h, 0, "sub"), row(&h, 1, "a.txt"));
+            let empty = pos(from.x, from.y + 10.0 * theme::l().row_height);
+            h.drag(from, empty);
+            assert_eq!(asked(&mut h), None);
+            h.app.dropped(Some(empty), vec![file.clone()]);
+            assert_eq!(asked(&mut h), None, "it came back from outside");
+            // The OS may spell the path in another case.
+            h.app.dropped(Some(empty), vec![PathBuf::from(file.to_string_lossy().to_uppercase())]);
+            assert_eq!(asked(&mut h), None);
+            h.app.dropped(Some(sub), vec![dir.join("sub")]);
+            assert_eq!(asked(&mut h), None, "a folder onto itself");
+            h.drag(from, sub);
+            assert_eq!(asked(&mut h), Some((vec![file.clone()], dir.join("sub"))));
+            let copied = (right == &other).then(|| (vec![file.clone()], other.clone()));
+            h.drag(from, there);
+            assert_eq!(asked(&mut h), copied);
+            h.app.dropped(Some(there), vec![file.clone()]);
+            assert_eq!(asked(&mut h), copied);
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::remove_dir_all(&other);
     }
 
     #[test]

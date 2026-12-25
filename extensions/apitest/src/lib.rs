@@ -472,7 +472,7 @@ impl Bench {
                     send = true;
                 }
             });
-            if ui.input().key_pressed(&guirust::winit::keyboard::Key::Named(guirust::winit::keyboard::NamedKey::Enter)) && ui.input().mods.ctrl && !busy {
+            if ui.input().key_pressed(&guirust::keyboard::Key::Named(guirust::keyboard::NamedKey::Enter)) && ui.input().mods.ctrl && !busy {
                 send = true;
             }
             let v = vars_for(ws, &o.origin);

@@ -32,6 +32,8 @@ pub struct Settings {
     pub split3: [f32; 2],
     /// List column widths (Ext, Size, Date, Attr); 0 = the style's default.
     pub col_w: [f32; 4],
+    /// Which of Ext, Size, Date and Attr the panels show.
+    pub cols: [bool; 4],
     /// Metadata columns of the left and right panel.
     pub fields: [Vec<String>; 2],
     /// Saved column sets: (name, fields).
@@ -111,6 +113,7 @@ impl Settings {
             split2: [0.5],
             split3: [1.0 / 3.0, 2.0 / 3.0],
             col_w: [0.0; 4],
+            cols: [true; 4],
             fields: Default::default(),
             views: Vec::new(),
             learned: Vec::new(),
@@ -162,6 +165,7 @@ impl Settings {
                             s.col_w.copy_from_slice(&w);
                         }
                     }
+                    "cols" => s.cols = std::array::from_fn(|i| v.as_bytes().get(i) != Some(&b'0')),
                     "fields0" | "fields1" => s.fields[usize::from(k == "fields1")] = split_bar(v),
                     "learned" => s.learned = split_bar(v),
                     "view" => {
@@ -226,6 +230,7 @@ impl Settings {
         let fracs = |v: &[f32]| v.iter().map(|f| format!("{f:.4}")).collect::<Vec<_>>().join(",");
         text.push_str(&format!("split2={}\nsplit3={}\n", fracs(&self.split2), fracs(&self.split3)));
         text.push_str(&format!("col_w={}\n", self.col_w.map(|w| w.to_string()).join(",")));
+        text.push_str(&format!("cols={}\n", self.cols.map(|c| if c { "1" } else { "0" }).concat()));
         text.push_str(&format!("term_font={}\nterm_font_size={}\nui_font={}\n", self.term_font, self.term_font_size, self.ui_font));
         text.push_str(&self.copy.ini());
         text.push_str(&format!("editor_term={}\neditor_embed={}\n", self.editor_term, self.editor_embed));
@@ -243,7 +248,10 @@ impl Settings {
         for (id, v) in &self.keys {
             text.push_str(&format!("key.{id}={v}\n"));
         }
-        let _ = std::fs::write(path(), text);
+        // Tests run side by side on one file: what one sets must not reach the others.
+        if !cfg!(test) {
+            let _ = std::fs::write(path(), text);
+        }
     }
 }
 

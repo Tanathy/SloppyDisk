@@ -29,18 +29,17 @@ chrono = { version = "0.4", default-features = false, features = ["clock"] }
 flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
 # SHA-256 of downloaded extension packages (already in the build through sc_net).
 sha2 = "0.10"
+# CRC of the files the Smart Cache holds in memory (already in the build through flate2).
+crc32fast = "1.5"
 
 # Dragging files out of the window (OLE DoDragDrop).
 [target.'cfg(windows)'.dependencies]
 drag = "2.2"
 raw-window-handle = "0.6"
 
-# Exe icon resource (build time only); image scales src/icon.png.
+# Exe icon (build time only): image scales src/icon.png.
 [build-dependencies]
 image = { version = "0.25", default-features = false, features = ["png"] }
-
-[target.'cfg(windows)'.build-dependencies]
-winresource = "0.1"
 
 # Tests and clippy only: no debug info and no incremental cache (it grew to GBs).
 [profile.dev]

@@ -190,6 +190,14 @@ pub struct Speed {
     /// Samples so far (per kind: the first one is taken as is).
     pub n_large: u32,
     pub n_small: u32,
+    /// Bytes per second at which parallel readers began to slow each other; 0: not seen.
+    pub read: f64,
+    /// The fastest it was seen, over a finished copy or some seconds of running ones. A
+    /// copy runs at the pace of its slower end, so this is the best sign of what the
+    /// device itself can do.
+    pub peak: f64,
+    /// Bytes per second at which another writer brought no more; 0: not seen.
+    pub write: f64,
 }
 
 /// Measurements: `config/speeds.ini` (kept across releases). Deleting it only
@@ -203,13 +211,13 @@ static SPEEDS: std::sync::Mutex<Option<Vec<(String, Speed)>>> = std::sync::Mutex
 fn with_speeds<R>(f: impl FnOnce(&mut Vec<(String, Speed)>) -> R) -> R {
     let mut g = SPEEDS.lock().unwrap_or_else(|e| e.into_inner());
     let v = g.get_or_insert_with(|| {
-        let text = std::fs::read_to_string(speeds_path()).unwrap_or_default();
+        let text = if cfg!(test) { String::new() } else { std::fs::read_to_string(speeds_path()).unwrap_or_default() };
         text.lines()
             .filter_map(|l| {
                 let mut f = l.split('|');
                 let key = f.next()?.to_string();
                 let mut n = || f.next().and_then(|x| x.parse::<f64>().ok());
-                Some((key, Speed { large: n()?, small: n()?, n_large: n()? as u32, n_small: n()? as u32 }))
+                Some((key, Speed { large: n()?, small: n()?, n_large: n()? as u32, n_small: n()? as u32, read: n().unwrap_or(0.0), peak: n().unwrap_or(0.0), write: n().unwrap_or(0.0) }))
             })
             .collect()
     });
@@ -235,8 +243,8 @@ fn fold(old: f64, n: u32, sample: f64) -> f64 {
 /// Records a finished copy on device `key`: `bytes` and `files` in `secs` of work.
 /// Jobs of mostly large files teach the byte rate, of small files the file rate.
 pub fn learn(key: &str, kind: Kind, bytes: u64, files: u64, secs: f64) {
-    // Too short to tell anything; network speed depends on the moment, not the device.
-    if kind == Kind::Network || secs < 2.0 || files == 0 {
+    // Too short to tell anything.
+    if secs < 2.0 || files == 0 {
         return;
     }
     let avg = bytes as f64 / files as f64;
@@ -246,15 +254,113 @@ pub fn learn(key: &str, kind: Kind, bytes: u64, files: u64, secs: f64) {
             v.len() - 1
         });
         let s = &mut v[i].1;
-        if avg >= 1_000_000.0 {
+        // The speed of a network depends on the moment: only the best counts.
+        if kind == Kind::Network {
+            if avg >= 1_000_000.0 {
+                s.peak = s.peak.max(bytes as f64 / secs);
+            }
+        } else if avg >= 1_000_000.0 {
             s.large = fold(s.large, s.n_large, bytes as f64 / secs);
             s.n_large += 1;
+            s.peak = s.peak.max(bytes as f64 / secs);
         } else {
             s.small = fold(s.small, s.n_small, files as f64 / secs);
             s.n_small += 1;
         }
-        let text: String = v.iter().map(|(k, s)| format!("{k}|{}|{}|{}|{}\n", s.large, s.small, s.n_large, s.n_small)).collect();
-        let _ = std::fs::write(speeds_path(), text);
+        save_speeds(v);
+    });
+}
+
+fn save_speeds(v: &[(String, Speed)]) {
+    // What a test teaches must not reach the next run.
+    if cfg!(test) {
+        return;
+    }
+    let text: String = v.iter().map(|(k, s)| format!("{k}|{}|{}|{}|{}|{}|{}|{}\n", s.large, s.small, s.n_large, s.n_small, s.read, s.peak, s.write)).collect();
+    let _ = std::fs::write(speeds_path(), text);
+}
+
+/// Records the most a device can read, seen when parallel readers slowed each other.
+/// A higher rate replaces the old one, a lower one moves it.
+pub fn learn_read(key: &str, rate: f64) {
+    with_speeds(|v| {
+        let i = v.iter().position(|x| x.0 == key).unwrap_or_else(|| {
+            v.push((key.to_string(), Speed::default()));
+            v.len() - 1
+        });
+        let s = &mut v[i].1;
+        s.read = if rate > s.read { rate } else { fold(s.read, 1, rate) };
+        save_speeds(v);
+    });
+}
+
+/// The rate of a device over some seconds of copying: kept if it is the best so far.
+pub fn learn_peak(key: &str, rate: f64) {
+    with_speeds(|v| {
+        let i = v.iter().position(|x| x.0 == key).unwrap_or_else(|| {
+            v.push((key.to_string(), Speed::default()));
+            v.len() - 1
+        });
+        let s = &mut v[i].1;
+        // Not written out for every little step up.
+        if rate > s.peak * 1.05 {
+            s.peak = rate;
+            save_speeds(v);
+        }
+    });
+}
+
+/// Records the most a device can write; None: it wrote more than that, so the limit
+/// is not known.
+pub fn learn_write(key: &str, rate: Option<f64>) {
+    with_speeds(|v| {
+        let i = v.iter().position(|x| x.0 == key).unwrap_or_else(|| {
+            v.push((key.to_string(), Speed::default()));
+            v.len() - 1
+        });
+        let s = &mut v[i].1;
+        s.write = rate.map_or(0.0, |r| r.max(s.write));
+        save_speeds(v);
+    });
+}
+
+/// One job at a time, never more: one head (HDD) or one slow bridge (pen drive).
+pub fn fixed(kind: Kind) -> bool {
+    matches!(kind, Kind::Hdd | Kind::ExtHdd | Kind::Usb)
+}
+
+/// Flash on a fast bus: parallel reads do not slow each other until its line is full.
+pub fn flash(kind: Kind) -> bool {
+    matches!(kind, Kind::Nvme | Kind::Ssd | Kind::ExtNvme | Kind::ExtSsd | Kind::Ram)
+}
+
+/// Job counts set by hand, per device key: `config/queue.ini` (`key|count`). A
+/// device not listed is on Auto.
+static MANUAL: std::sync::Mutex<Option<Vec<(String, usize)>>> = std::sync::Mutex::new(None);
+
+fn parse_manual(text: &str) -> Vec<(String, usize)> {
+    text.lines().filter_map(|l| l.split_once('|')).filter_map(|(k, n)| Some((k.to_string(), n.trim().parse::<usize>().ok().filter(|n| *n > 0)?))).collect()
+}
+
+fn with_manual<R>(f: impl FnOnce(&mut Vec<(String, usize)>) -> R) -> R {
+    let mut g = MANUAL.lock().unwrap_or_else(|e| e.into_inner());
+    f(g.get_or_insert_with(|| parse_manual(&std::fs::read_to_string(crate::util::config_file("queue.ini")).unwrap_or_default())))
+}
+
+/// The job count set by hand for a device key; None: Auto.
+pub fn manual(key: &str) -> Option<usize> {
+    with_manual(|v| v.iter().find(|x| x.0 == key).map(|x| x.1))
+}
+
+/// Sets (or with None clears) the hand-set job count of a device key.
+pub fn set_manual(key: &str, n: Option<usize>) {
+    with_manual(|v| {
+        v.retain(|x| x.0 != key);
+        if let Some(n) = n {
+            v.push((key.to_string(), n.max(1)));
+        }
+        let text: String = v.iter().map(|(k, n)| format!("{k}|{n}\n")).collect();
+        let _ = std::fs::write(crate::util::config_file("queue.ini"), text);
     });
 }
 
@@ -459,6 +565,13 @@ mod tests {
                 eprintln!("{root:?} -> {:?}", of(&root));
             }
         }
+    }
+
+    #[test]
+    fn manual_job_counts() {
+        assert_eq!(parse_manual("disk1|3\nbad\ndisk2|0\ndisk3|x\n"), vec![("disk1".to_string(), 3)]);
+        assert!(fixed(Kind::Hdd) && fixed(Kind::ExtHdd) && fixed(Kind::Usb));
+        assert!(!fixed(Kind::Ssd) && !fixed(Kind::Nvme) && !fixed(Kind::Network));
     }
 
     #[test]

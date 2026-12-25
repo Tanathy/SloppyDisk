@@ -63,7 +63,7 @@ pub fn exe_dir() -> PathBuf {
 
 pub const APP_NAME: &str = "Sloppy Disk";
 /// Shown version; Cargo needs semver, this one is the release name.
-pub const VERSION: &str = "0.89d";
+pub const VERSION: &str = "0.89e";
 pub const AUTHOR: &str = "Tanathy";
 pub const DONATE_URL: &str = "https://ko-fi.com/tanathy";
 
@@ -165,22 +165,21 @@ pub fn run_shell(line: &str, dir: &Path) -> std::io::Result<()> {
     c.current_dir(dir).spawn().map(|_| ())
 }
 
-/// Font bytes for `name`: an existing file path, or a file name (extension optional,
-/// case ignored) in the system and user font folders.
-pub fn find_font(name: &str) -> Option<Vec<u8>> {
+/// Font file for `name`: a path as it is (guirust refuses one from a foreign place), or a
+/// file name (extension optional, case ignored) among the fonts `list_fonts` offers.
+pub fn find_font(name: &str) -> Option<PathBuf> {
     let name = name.trim();
     if name.is_empty() {
         return None;
     }
-    let p = std::path::Path::new(name);
-    if p.is_file() {
-        return std::fs::read(p).ok();
+    if name.contains(['/', '\\']) {
+        return Some(name.into());
     }
     let want = name.to_lowercase();
     let mut found = None;
     walk_fonts(|path, file, stem| {
         if file == want || stem == want {
-            found = std::fs::read(path).ok();
+            found = Some(path.to_path_buf());
             return true;
         }
         false
@@ -188,7 +187,7 @@ pub fn find_font(name: &str) -> Option<Vec<u8>> {
     found
 }
 
-/// Installed font names (file stems, as `find_font` takes them), sorted.
+/// Fonts below the program's folder and installed ones: file stems, as `find_font` takes them, sorted.
 pub fn list_fonts() -> Vec<String> {
     let mut v: Vec<String> = Vec::new();
     walk_fonts(|path, _, _| {
@@ -202,38 +201,38 @@ pub fn list_fonts() -> Vec<String> {
     v
 }
 
-/// Calls `f(path, lowercase file name, lowercase stem)` for every .ttf/.otf in the
-/// system and user font folders until it returns true.
+/// Calls `f(path, lowercase file name, lowercase stem)` for every .ttf below the program's
+/// folder and every .ttf/.otf in the system and user font folders until it returns true.
 fn walk_fonts(mut f: impl FnMut(&std::path::Path, &str, &str) -> bool) {
-    let mut dirs: Vec<std::path::PathBuf> = Vec::new();
-    {
-        if let Some(w) = std::env::var_os("WINDIR") {
-            dirs.push(std::path::PathBuf::from(w).join("Fonts"));
-        }
-        if let Some(l) = std::env::var_os("LOCALAPPDATA") {
-            dirs.push(std::path::PathBuf::from(l).join("Microsoft").join("Windows").join("Fonts"));
-        }
+    let mut roots = vec![(exe_dir(), false)];
+    if let Some(w) = std::env::var_os("WINDIR") {
+        roots.push((PathBuf::from(w).join("Fonts"), true));
     }
-    // Breadth-first, bounded: font trees are shallow.
-    let mut queue = dirs;
-    let mut seen = 0;
-    while let Some(d) = queue.pop() {
-        seen += 1;
-        if seen > 500 {
-            break;
-        }
-        let Ok(rd) = std::fs::read_dir(&d) else { continue };
-        for e in rd.flatten() {
-            let path = e.path();
-            if path.is_dir() {
-                queue.push(path);
-                continue;
+    if let Some(l) = std::env::var_os("LOCALAPPDATA") {
+        roots.push((PathBuf::from(l).join("Microsoft").join("Windows").join("Fonts"), true));
+    }
+    for (root, installed) in roots {
+        // Bounded: font trees are shallow.
+        let mut queue = vec![root];
+        let mut seen = 0;
+        while let Some(d) = queue.pop() {
+            seen += 1;
+            if seen > 500 {
+                break;
             }
-            let file = e.file_name().to_string_lossy().to_lowercase();
-            let stem = path.file_stem().map(|s| s.to_string_lossy().to_lowercase()).unwrap_or_default();
-            let font = file.ends_with(".ttf") || file.ends_with(".otf");
-            if font && f(&path, &file, &stem) {
-                return;
+            let Ok(rd) = std::fs::read_dir(&d) else { continue };
+            for e in rd.flatten() {
+                let path = e.path();
+                if path.is_dir() {
+                    queue.push(path);
+                    continue;
+                }
+                let file = e.file_name().to_string_lossy().to_lowercase();
+                let stem = path.file_stem().map(|s| s.to_string_lossy().to_lowercase()).unwrap_or_default();
+                let font = file.ends_with(".ttf") || (installed && file.ends_with(".otf"));
+                if font && f(&path, &file, &stem) {
+                    return;
+                }
             }
         }
     }
@@ -370,6 +369,31 @@ fn shell_execute(verb: Option<&str>, file: &std::ffi::OsStr, params: &str, dir: 
     Ok(())
 }
 
+/// The window under the mouse pointer belongs to another program.
+pub fn pointer_on_other_app() -> bool {
+    #[repr(C)]
+    #[derive(Clone, Copy, Default)]
+    struct Point {
+        x: i32,
+        y: i32,
+    }
+    #[link(name = "user32")]
+    extern "system" {
+        fn GetCursorPos(p: *mut Point) -> i32;
+        fn WindowFromPoint(p: Point) -> isize;
+        fn GetWindowThreadProcessId(w: isize, pid: *mut u32) -> u32;
+    }
+    let (mut at, mut pid) = (Point::default(), 0);
+    // SAFETY: valid out-pointers; an unknown window leaves `pid` 0.
+    unsafe {
+        if GetCursorPos(&mut at) == 0 {
+            return false;
+        }
+        GetWindowThreadProcessId(WindowFromPoint(at), &mut pid);
+    }
+    pid != 0 && pid != std::process::id()
+}
+
 /// Alt+Enter: the system's properties dialog (Windows); elsewhere a one-line summary.
 pub fn show_properties(path: &Path) -> Result<(), String> {
     const SEE_MASK_INVOKEIDLIST: u32 = 0xC;
@@ -466,6 +490,19 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn fonts_come_from_the_program_folder_and_the_installed_ones() {
+        let name = format!("own_font_{}", std::process::id());
+        let file = exe_dir().join(format!("{name}.ttf"));
+        std::fs::write(&file, "").unwrap();
+        assert!(list_fonts().contains(&name));
+        let found = find_font(&name.to_uppercase());
+        std::fs::remove_file(&file).unwrap();
+        assert_eq!(found, Some(file));
+        assert!(find_font("consola").is_some_and(|p| p.ends_with("consola.ttf")));
+        assert_eq!((find_font(" "), find_font("no such font")), (None, None));
+    }
 
     #[test]
     fn unc_under_mapped_share_gets_the_letter() {

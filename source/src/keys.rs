@@ -1,7 +1,7 @@
 //! Key combos ("Ctrl+Shift+F6") for the configurable shortcuts.
 
 use guirust::input::KeyPress;
-use guirust::winit::keyboard::Key;
+use guirust::keyboard::Key;
 
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct Combo {
