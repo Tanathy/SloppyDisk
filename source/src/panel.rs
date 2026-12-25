@@ -92,8 +92,6 @@ pub enum PanelAction {
     Drive(PathBuf),
     /// Column widths dragged in the header (Ext, Size, Date, Attr); 0 = default.
     ColWidths([f32; 4]),
-    /// Which of Ext, Size, Date and Attr are shown (header menu).
-    Cols([bool; 4]),
     /// A row (index) started being dragged.
     DragStart(usize),
     /// Context menu for a row: right button held (or right click in left-button mode).
@@ -102,28 +100,39 @@ pub enum PanelAction {
     DriveMenu(PathBuf),
     /// The metadata columns changed (header menu).
     Fields(Vec<String>),
-    /// Fields a discovery found in a folder, most common first: learned for later.
-    Learned(Vec<String>),
+    /// The window with every column to choose from.
+    Columns,
     /// "Save as view" in the header menu: the app asks for a name.
     SaveView,
     DeleteView(String),
 }
 
 enum ColPick {
-    Show([bool; 4]),
+    Settings,
     Set(Vec<String>),
     Discover,
     Save,
     Delete(String),
 }
 
-/// Values the extensions read from inside the files: lowercase name → field → value.
+/// Values the extensions read from inside the files: lowercase name → key of the field → value.
 type MetaMap = std::collections::HashMap<String, std::collections::HashMap<String, String>>;
-type MetaOut = Arc<Mutex<Option<(PathBuf, MetaMap)>>>;
+/// What a reading (`Panel::read_meta`) has so far; the last one of a discovery has the
+/// fields found and the number of files with each.
+struct MetaPart {
+    run: u64,
+    files: MetaMap,
+    done: Option<Vec<(String, usize)>>,
+}
 
 /// A discovery or the columns stop at this many files: a folder of 100 000 photos
 /// would keep a thread busy for minutes.
 const META_MAX: usize = 5000;
+/// The values show up this often while they are read.
+const META_EVERY: std::time::Duration = std::time::Duration::from_millis(200);
+
+/// The most common fields a discovery offers in the menu; the window has them all.
+const FOUND_MAX: usize = 20;
 
 /// Icon opacity of hidden entries.
 const HIDDEN_ALPHA: u8 = 110;
@@ -271,14 +280,19 @@ pub struct Panel {
     own_out: ThumbOut,
     /// Custom column values from an extension's thread: (folder, lowercase name → text).
     custom_out: CustomOut,
-    /// Metadata columns after the standard ones (full view), saved views and the
-    /// fields learned from discoveries (both kept by the app).
+    /// Keys of the metadata columns after the standard ones (full view), and the saved
+    /// views (kept by the app).
     pub fields: Vec<String>,
     pub views: Vec<(String, Vec<String>)>,
-    pub learned: Vec<String>,
     meta: MetaMap,
-    meta_out: MetaOut,
+    meta_out: Arc<Mutex<Vec<MetaPart>>>,
+    /// The reading under way; one with another number stops.
+    meta_run: Arc<std::sync::atomic::AtomicU64>,
     meta_busy: bool,
+    /// The fields read, or being read, in this folder.
+    meta_read: Vec<String>,
+    /// Which list of columns the widths were measured with.
+    meta_names: u64,
     /// The last discovery in this folder: field, number of files with it.
     found: Vec<(String, usize)>,
     /// Width of each metadata column, measured with the rest.
@@ -557,10 +571,12 @@ impl Panel {
             custom_out: Default::default(),
             fields: Vec::new(),
             views: Vec::new(),
-            learned: Vec::new(),
             meta: Default::default(),
             meta_out: Default::default(),
+            meta_run: Default::default(),
             meta_busy: false,
+            meta_read: Vec::new(),
+            meta_names: 0,
             found: Vec::new(),
             meta_w: Vec::new(),
             thumb_cols: 1,
@@ -642,6 +658,9 @@ impl Panel {
     fn not_a_dir(&mut self, path: &Path, e: String, focus: Option<&str>) -> Result<(), ()> {
         if let Some((file, inner)) = archive::split(path) {
             return self.load_archive(path, file, inner, focus);
+        }
+        if path != self.path {
+            crate::plugin::enter(path);
         }
         if let Some(r) = crate::plugin::list(path) {
             return self.load_virtual(path, r, focus);
@@ -795,55 +814,77 @@ impl Panel {
         Ok(())
     }
 
-    /// Reads the files' metadata on a thread through every extension that knows the format.
-    fn start_meta(&mut self) {
-        if self.arc.is_some() || !self.path.is_dir() {
+    /// Reads `want` of every file and folder on a thread, through every extension that
+    /// has fields; `discover`: what the files have is found out too.
+    fn read_meta(&mut self, discover: bool, want: Vec<String>) {
+        let run = self.meta_run.fetch_add(1, Ordering::Relaxed) + 1;
+        self.meta_busy = false;
+        self.meta_read = want.clone();
+        if (want.is_empty() && !discover) || self.arc.is_some() || !self.path.is_dir() {
             return;
         }
-        let files: Vec<(String, PathBuf)> = self.entries.iter().filter(|e| !e.is_dir).take(META_MAX).map(|e| (e.lname.clone(), e.path.clone())).collect();
-        let (out, dir) = (self.meta_out.clone(), self.path.clone());
+        let files: Vec<(String, PathBuf, bool)> = self.entries.iter().filter(|e| !e.is_parent).take(META_MAX).map(|e| (e.lname.clone(), e.path.clone(), e.is_dir)).collect();
+        let (out, now) = (self.meta_out.clone(), self.meta_run.clone());
         self.meta_busy = true;
         std::thread::spawn(move || {
-            let mut map = MetaMap::new();
-            for (name, path) in files {
+            let send = |files, done| {
+                out.lock().unwrap_or_else(|e| e.into_inner()).push(MetaPart { run, files, done });
+                crate::plugin::request_repaint();
+            };
+            let mut part = MetaMap::new();
+            let mut found: std::collections::HashMap<String, usize> = Default::default();
+            let mut sent = Instant::now();
+            for (name, path, dir) in files {
+                if now.load(Ordering::Relaxed) != run {
+                    return;
+                }
                 let mut vals = std::collections::HashMap::new();
                 for p in crate::plugin::enabled() {
-                    for (k, v) in p.metadata(&path) {
-                        // One line a cell; '|' separates fields in the settings.
+                    let all = if discover && !dir { p.metadata(&path, &[]) } else { Vec::new() };
+                    all.iter().for_each(|v| *found.entry(v.0.clone()).or_default() += 1);
+                    let asked = if want.is_empty() { Vec::new() } else { p.metadata(&path, &want) };
+                    for (k, v) in all.into_iter().chain(asked) {
+                        // One line a cell.
                         let v = v.split_whitespace().collect::<Vec<_>>().join(" ");
                         if !v.is_empty() {
-                            vals.entry(k.replace('|', "/")).or_insert(v);
+                            vals.entry(k).or_insert(v);
                         }
                     }
                 }
-                if !vals.is_empty() {
-                    map.insert(name, vals);
+                part.insert(name, vals);
+                if sent.elapsed() > META_EVERY {
+                    send(std::mem::take(&mut part), None);
+                    sent = Instant::now();
                 }
             }
-            *out.lock().unwrap_or_else(|e| e.into_inner()) = Some((dir, map));
-            crate::plugin::request_repaint();
+            let mut found: Vec<(String, usize)> = found.into_iter().collect();
+            found.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+            send(part, Some(found));
         });
     }
 
-    /// Metadata that arrived for this folder; the fields found are learned.
-    fn poll_meta(&mut self, out: &mut Vec<PanelAction>) {
-        let Some((dir, map)) = self.meta_out.lock().unwrap_or_else(|e| e.into_inner()).take() else { return };
-        if dir != self.path {
-            return;
+    /// Metadata that arrived for this folder.
+    fn poll_meta(&mut self) {
+        if !self.fields.is_empty() {
+            let names = crate::columns::get().0;
+            if names != self.meta_names {
+                self.meta_names = names;
+                self.meas = None;
+            }
         }
-        self.meta_busy = false;
-        let mut n: std::collections::HashMap<&str, usize> = Default::default();
-        for f in map.values().flat_map(|v| v.keys()) {
-            *n.entry(f).or_default() += 1;
+        let parts = std::mem::take(&mut *self.meta_out.lock().unwrap_or_else(|e| e.into_inner()));
+        for part in parts.into_iter().filter(|p| p.run == self.meta_run.load(Ordering::Relaxed)) {
+            for (name, vals) in part.files {
+                let old = self.meta.entry(name).or_default();
+                old.retain(|k, _| !self.meta_read.contains(k));
+                old.extend(vals);
+            }
+            if let Some(found) = part.done {
+                self.meta_busy = false;
+                self.found = found;
+            }
+            self.meas = None;
         }
-        let mut found: Vec<(String, usize)> = n.into_iter().map(|(k, v)| (k.to_string(), v)).collect();
-        found.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
-        if !found.is_empty() {
-            out.push(PanelAction::Learned(found.iter().map(|f| f.0.clone()).collect()));
-        }
-        self.found = found;
-        self.meta = map;
-        self.meas = None;
     }
 
     pub fn set_fields(&mut self, f: Vec<String>) {
@@ -851,8 +892,8 @@ impl Panel {
         self.meas = None;
         if !self.fields.is_empty() {
             self.set_view(View::Full);
-            if self.meta.is_empty() && !self.meta_busy {
-                self.start_meta();
+            if self.fields.iter().any(|f| !self.meta_read.contains(f)) {
+                self.read_meta(false, self.fields.clone());
             }
         }
     }
@@ -907,11 +948,11 @@ impl Panel {
             self.hist = self.history.len() - 1;
         }
         self.entries = v;
-        self.meta.clear();
-        self.found.clear();
-        if !self.fields.is_empty() {
-            self.start_meta();
+        if moved {
+            self.meta.clear();
         }
+        self.found.clear();
+        self.read_meta(false, self.fields.clone());
         if !self.keep_marks.is_empty() {
             let keep = std::mem::take(&mut self.keep_marks);
             for e in self.entries.iter_mut() {
@@ -1941,7 +1982,7 @@ impl Panel {
         self.meta_w = self
             .fields
             .iter()
-            .map(|f| self.entries.iter().map(|e| gfx::width(p, self.meta_val(e, f))).fold(gfx::width(p, f), f32::max) + pad + 8.0)
+            .map(|f| self.entries.iter().map(|e| gfx::width(p, self.meta_val(e, f))).fold(gfx::width(p, &crate::columns::label(f)), f32::max) + pad + 8.0)
             .collect();
     }
 
@@ -1983,6 +2024,11 @@ impl Panel {
     }
 
     /// A metadata cell and the fields the last discovery found, for tests.
+    #[cfg(test)]
+    pub fn discover(&mut self) {
+        self.read_meta(true, self.fields.clone());
+    }
+
     #[cfg(test)]
     pub fn meta_cell(&self, name: &str, field: &str) -> (String, Vec<String>) {
         let v = self.entries.iter().find(|e| e.name == name).map(|e| self.meta_val(e, field).to_string()).unwrap_or_default();
@@ -2098,7 +2144,7 @@ impl Panel {
             for (k, (f, mc)) in self.fields.iter().zip(self.meta_cols(r)).enumerate() {
                 let resp = ui.interact(mc.intersect(vis), ui.make_id(("hdr_meta", id, k)), Sense::CLICK);
                 menu |= resp.secondary_clicked;
-                gfx::text_left(&p.with_clip(mc), mc.left(), r.center().y, f, if resp.hovered { c.text } else { c.text_dim });
+                gfx::text_left(&p.with_clip(mc), mc.left(), r.center().y, &crate::columns::label(f), if resp.hovered { c.text } else { c.text_dim });
             }
         }
         for i in 0..5 {
@@ -2130,16 +2176,16 @@ impl Panel {
                     self.set_fields(f);
                     out.push(PanelAction::Fields(self.fields.clone()));
                 }
-                ColPick::Show(c) => out.push(PanelAction::Cols(c)),
-                ColPick::Discover => self.start_meta(),
+                ColPick::Settings => out.push(PanelAction::Columns),
+                ColPick::Discover => self.read_meta(true, self.fields.clone()),
                 ColPick::Save => out.push(PanelAction::SaveView),
                 ColPick::Delete(n) => out.push(PanelAction::DeleteView(n)),
             }
         }
     }
 
-    /// The header's right-click menu: the standard columns, the metadata ones, a discovery in this
-    /// folder, fields learned before, saved views.
+    /// The header's right-click menu: every column to choose from, the metadata ones shown,
+    /// a discovery in this folder, saved views.
     fn columns_menu(&self, ui: &mut Ui) -> Option<ColPick> {
         let mut pick = None;
         let with = |f: &str| {
@@ -2147,17 +2193,12 @@ impl Panel {
             v.push(f.to_string());
             ColPick::Set(v)
         };
-        ui.submenu(tr("col_settings"), |ui| {
-            for (k, key) in ["ext", "size", "modified", "attr"].into_iter().enumerate() {
-                let mut c = self.cols;
-                if ui.checkbox(&mut c[k], tr(key)).changed {
-                    pick = Some(ColPick::Show(c));
-                }
-            }
-        });
+        if ui.menu_item(tr("col_settings"), "").clicked {
+            pick = Some(ColPick::Settings);
+        }
         ui.separator();
         for f in &self.fields {
-            if ui.menu_item(f, "✓").clicked {
+            if ui.menu_item(&crate::columns::label(f), "✓").clicked {
                 pick = Some(ColPick::Set(self.fields.iter().filter(|x| *x != f).cloned().collect()));
             }
         }
@@ -2168,20 +2209,10 @@ impl Panel {
         if ui.menu_item(tr("col_discover"), busy).clicked {
             pick = Some(ColPick::Discover);
         }
-        for (f, n) in self.found.iter().filter(|(f, _)| !self.fields.contains(f)) {
-            if ui.menu_item(f, &n.to_string()).clicked {
+        for (f, n) in self.found.iter().filter(|(f, _)| !self.fields.contains(f)).take(FOUND_MAX) {
+            if ui.menu_item(&crate::columns::label(f), &n.to_string()).clicked {
                 pick = Some(with(f));
             }
-        }
-        let learned: Vec<&String> = self.learned.iter().filter(|f| !self.fields.contains(f) && !self.found.iter().any(|x| &x.0 == *f)).collect();
-        if !learned.is_empty() {
-            ui.submenu(tr("col_learned"), |ui| {
-                for f in learned {
-                    if ui.menu_item(f, "").clicked {
-                        pick = Some(with(f));
-                    }
-                }
-            });
         }
         ui.separator();
         if !self.views.is_empty() {
@@ -2216,7 +2247,7 @@ impl Panel {
     /// cache or a thread, None meanwhile.
     fn own_icon(&self, ui: &Ui, i: usize) -> Option<Arc<guirust::image::Image>> {
         let e = &self.entries[i];
-        let pic = crate::plugin::viewable(&e.lext);
+        let pic = crate::plugin::picture(&e.lext);
         if e.is_dir || !(pic || OWN_ICON.contains(&e.lext.as_str())) || self.arc.is_some() {
             return None;
         }
@@ -2317,7 +2348,7 @@ impl Panel {
                 self.meas = None;
             }
         }
-        self.poll_meta(out);
+        self.poll_meta();
         let rp = ui.repaint_handle();
         self.poll_counts(rp.clone());
         self.poll_branch(&rp);
@@ -2501,7 +2532,7 @@ impl Panel {
                         p.rect(cell, lay.radius, c.cursor_inactive);
                     }
                     let frame = Rect::from_center_size(pos(cell.center().x, cell.top() + 6.0 + box_s / 2.0), vec2(box_s, box_s));
-                    let pic = !e.is_dir && crate::plugin::viewable(&e.lext);
+                    let pic = !e.is_dir && crate::plugin::picture(&e.lext);
                     match self.thumbs.get(&e.path) {
                         Some(Some(img)) => {
                             // Fit inside the square, keep the aspect ratio.

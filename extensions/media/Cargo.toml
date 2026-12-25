@@ -1,0 +1,32 @@
+[package]
+workspace = "../../source"
+name = "ext_media"
+version = "0.1.0"
+edition = "2021"
+description = "Sloppy Disk extension: video and audio in the quick view"
+
+[lib]
+name = "media"
+crate-type = ["cdylib"]
+
+[dependencies]
+sc_api = { path = "../../source/crates/sc_api" }
+guirust = { path = "../../../../GUI Systems/RUST GUI" }
+# Media Foundation (decoding, sound) and Direct3D 11 (its frames).
+windows-core = "0.58"
+windows = { version = "0.58", features = [
+    "implement",
+    "Win32_Foundation",
+    "Win32_Graphics_Direct3D",
+    "Win32_Graphics_Direct3D10",
+    "Win32_Graphics_Direct3D11",
+    "Win32_Graphics_Dxgi",
+    "Win32_Graphics_Dxgi_Common",
+    "Win32_Media_MediaFoundation",
+    "Win32_System_Com",
+    "Win32_System_Com_StructuredStorage",
+    "Win32_System_Variant",
+] }
+
+[dev-dependencies]
+sc_net = { path = "../../source/crates/sc_net" }

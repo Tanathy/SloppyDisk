@@ -140,6 +140,16 @@ pub trait RemoteFs: Send + Sync {
 pub type PreviewJob = Box<dyn FnOnce() -> String + Send>;
 pub type ColumnJob = Box<dyn FnOnce() -> std::collections::HashMap<String, String> + Send>;
 
+/// A column of the file list an extension can fill.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Field {
+    /// Stays the same in every language; kept in the settings.
+    pub key: String,
+    pub label: String,
+    /// What it belongs to ("Photo", "Audio"), as shown.
+    pub group: String,
+}
+
 pub trait Plugin: Send + Sync {
     fn id(&self) -> &'static str;
     fn name(&self) -> String;
@@ -163,10 +173,14 @@ pub trait Plugin: Send + Sync {
     fn column_job(&self, _dir: &Path) -> Option<ColumnJob> {
         None
     }
-    /// What this extension reads from inside one file (GPS, Author, Artist...):
-    /// (field, value) pairs for the list's own columns. Run on a thread, for every
-    /// file of a folder: return at once for a file it does not know.
-    fn metadata(&self, _file: &Path) -> Vec<(String, String)> {
+    /// What `metadata` can tell, for the list's own columns. Run on a thread.
+    fn fields(&self) -> Vec<Field> {
+        Vec::new()
+    }
+    /// What this extension knows of one file (GPS, author, signature...): (key of a
+    /// field, value) pairs. `want`: the keys asked for; empty: what is worth a column
+    /// in the file. Run on a thread, for every file of a folder.
+    fn metadata(&self, _file: &Path, _want: &[String]) -> Vec<(String, String)> {
         Vec::new()
     }
     /// Something the extension asks the app to do on its own (a login window when a
@@ -175,6 +189,8 @@ pub trait Plugin: Send + Sync {
     fn take_outcome(&self) -> Option<Outcome> {
         None
     }
+    /// The user goes to `path` (one it lists); a re-listing of the folder shown does not call it.
+    fn enter(&self, _path: &Path) {}
     /// Delete (F8/Del, after the app's question) of items in its virtual folders that
     /// are no files (saved connections...); None: not ours.
     fn delete(&self, _items: &[PathBuf]) -> Option<io::Result<()>> {
@@ -204,6 +220,11 @@ pub trait Plugin: Send + Sync {
     /// height. Run on a thread.
     fn thumbnail(&self, _file: &Path, _side: u32) -> Option<(Vec<u8>, u32, u32)> {
         None
+    }
+    /// Its viewer plays the files (Ctrl+Q only): they have no thumbnail, and F3 goes on
+    /// opening them in a player.
+    fn plays(&self) -> bool {
+        false
     }
     /// A quick view for the other panel's area (None: no viewer).
     fn viewer(&self) -> Option<Box<dyn Viewer>> {
@@ -412,6 +433,9 @@ pub struct Layout {
     pub popup_center: bool,
 }
 
+/// A program and its arguments, "%F" standing for the file.
+pub type Player = (String, Vec<String>);
+
 /// The app's services. Function pointers, so the library calls back into the app's
 /// own state (its language table, current style) instead of a copy of its own.
 pub struct Host {
@@ -426,6 +450,9 @@ pub struct Host {
     pub mapped_drives: fn() -> Vec<(char, String)>,
     /// A file the app keeps under `data/config/` (next to the exe): `config_file("remote.ini")`.
     pub config_file: fn(&str) -> PathBuf,
+    /// The installed players that can start a file in the quick view the way asked for
+    /// ("first": paused on its first frame, "play", "muted"). Searches the disk: call it on a thread.
+    pub players: fn(&str) -> Vec<Player>,
 }
 
 static HOST: OnceLock<&'static Host> = OnceLock::new();

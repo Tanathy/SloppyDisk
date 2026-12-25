@@ -1,6 +1,6 @@
 [package]
 name = "sc_api"
-version = "0.11.0"
+version = "0.12.0"
 edition = "2021"
 description = "Interface between Sloppy Disk and its native extensions (DLL)"
 

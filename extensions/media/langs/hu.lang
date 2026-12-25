@@ -1,0 +1,8 @@
+media = Médialejátszó
+media_desc = Videó és hang a gyorsnézetben (Ctrl+Q)
+media_start = Megnyitott fájl
+media_first = Első képkocka, megáll
+media_play = Elindul
+media_muted = Némítva indul
+media_no_codec = Ehhez a fájlhoz nincs kodek
+media_no_video = A képhez nincs kodek

@@ -27,7 +27,8 @@ Developed and vibed by Tanathy, with Roxxy and Claude.
 | Network scan | Devices of the local network with names, makers and services |
 | Image viewer | F3 preview for images |
 | HEX editor | Binary editor in the third column |
-| File metadata | GPS, camera, author, artist and more as list columns |
+| Media player | Video and audio in the quick view (Ctrl+Q) |
+| File metadata | EXIF, audio, video, document, program signature and rights fields as list columns, with search |
 | Duplicate images | Duplicate and near-duplicate pictures |
 | Recovery | Deleted files and lost partitions |
 | API tester, Sockets, WebSocket | HTTP and network testing |

@@ -1,0 +1,8 @@
+media = Odtwarzacz multimediów
+media_desc = Wideo i dźwięk w szybkim podglądzie (Ctrl+Q)
+media_start = Otwarty plik
+media_first = Pierwsza klatka, pauza
+media_play = Odtwarzanie
+media_muted = Odtwarzanie bez dźwięku
+media_no_codec = Brak kodeka dla tego pliku
+media_no_video = Brak kodeka obrazu

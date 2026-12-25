@@ -36,6 +36,28 @@ pub fn run() -> Result<Vec<App>, String> {
     run_file(&util::data_dir("config/discover.json"))
 }
 
+/// `sc_api::Host::players`.
+pub fn players(start: &str) -> Vec<sc_api::Player> {
+    let text = std::fs::read_to_string(util::data_dir("config/discover.json")).unwrap_or_default();
+    let Ok(json) = Json::parse(&text) else { return Vec::new() };
+    json.items()
+        .iter()
+        .filter_map(|a| {
+            let args: Vec<String> = a.get("preview").get(start).items().iter().map(|s| s.str().to_string()).collect();
+            let path = (!args.is_empty()).then(|| installed(a)).flatten()?;
+            Some((path.to_string_lossy().into_owned(), args))
+        })
+        .collect()
+}
+
+/// Where the program of a catalogue entry is.
+fn installed(a: &Json) -> Option<PathBuf> {
+    let sys = a.get("windows");
+    let exes: Vec<&str> = sys.get("exe").items().iter().map(Json::str).filter(|s| !s.is_empty()).collect();
+    let dirs: Vec<PathBuf> = sys.get("dirs").items().iter().map(|d| expand(d.str())).collect();
+    find(&exes, &dirs, sys.get("app_paths").str())
+}
+
 fn run_file(file: &std::path::Path) -> Result<Vec<App>, String> {
     let text = std::fs::read_to_string(file).map_err(|e| format!("{}: {e}", file.display()))?;
     let json = Json::parse(&text).map_err(|e| format!("discover.json: {e}"))?;
@@ -53,14 +75,10 @@ fn run_file(file: &std::path::Path) -> Result<Vec<App>, String> {
                 _ => None,
             })
             .collect();
-        let sys = a.get("windows");
-        if name.is_empty() || kinds.is_empty() || sys.is_null() {
+        if name.is_empty() || kinds.is_empty() || a.get("windows").is_null() {
             continue;
         }
-        let exes: Vec<&str> = sys.get("exe").items().iter().map(Json::str).filter(|s| !s.is_empty()).collect();
-        let dirs: Vec<PathBuf> = sys.get("dirs").items().iter().map(|d| expand(d.str())).collect();
-        let found = find(&exes, &dirs, sys.get("app_paths").str());
-        if let Some(path) = found {
+        if let Some(path) = installed(a) {
             let args = match a.get("args").str() {
                 "" => "\"%F\"".to_string(),
                 s => s.to_string(),

@@ -496,6 +496,7 @@ mod tests {
             request_repaint: || {},
             mapped_drives: Vec::new,
             config_file: |n| std::path::PathBuf::from(n),
+            players: |_| Vec::new(),
         };
         sc_api::set_host(&H);
     }
@@ -566,7 +567,7 @@ fn picture() {
     fn lay() -> sc_api::Layout {
         sc_api::Layout { font_size: 12.0, row_height: 20.0, icon_size: 16.0, padding: 1.0, gap: 1.0, radius: 2.0, col_ext: 1.0, col_size: 1.0, col_date: 1.0, col_attr: 1.0, button_height: 24.0, toolbar_height: 44.0, dir_brackets: true, size_bytes: true, crumb_arrow: 0.0, radius_button: 4.0, radius_tab: 4.0, radius_cursor: 4.0, cursor_border: 0.0, bar_pad: 4.0, chip_pad_x: 8.0, chip_gap: 3.0, icon_gap: 6.0, cell_pad_x: 6.0, toolbar_pad_x: 7.0, toolbar_pad_y: 5.0, toolbar_gap: 2.0, toolbar_min_w: 52.0, cmdline_gap: 1.0, fkey_gap: 1.0, bottom_margin: 1.0, scrollbar_size: 10.0, popup_center: true }
     }
-    static H: sc_api::Host = sc_api::Host { tr: |k| k, palette: pal, layout: lay, fmt_size: |n| n.to_string(), notify: || {}, request_repaint: || {}, mapped_drives: Vec::new, config_file: |n| std::path::PathBuf::from(n) };
+    static H: sc_api::Host = sc_api::Host { tr: |k| k, palette: pal, layout: lay, fmt_size: |n| n.to_string(), notify: || {}, request_repaint: || {}, mapped_drives: Vec::new, config_file: |n| std::path::PathBuf::from(n), players: |_| Vec::new() };
     sc_api::set_host(&H);
     let Some(out) = std::env::var_os("HEX_PNG") else { return };
     let f = std::env::temp_dir().join("sc_hex_pic.bin");

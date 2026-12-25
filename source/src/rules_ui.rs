@@ -2,7 +2,7 @@
 //! grids, ignore list). Returns true when something changed (the caller saves).
 
 use crate::copy::{DateKind, Do, ExtRule, Grid, Ignore, RuleBook, RuleSet, Tuning, Verify};
-use crate::i18n::tr;
+use crate::i18n::{tr, trf};
 use guirust::ui::{TextEdit, Ui};
 
 fn do_label(d: Do) -> &'static str {
@@ -199,7 +199,45 @@ fn pick<T: Copy + PartialEq>(ui: &mut Ui, id: &str, value: &mut T, choices: &[T]
     changed
 }
 
-/// Preferences → "Copy". Returns true when something changed (the caller saves).
+/// The measured speed of every drive, and the test that fills it in.
+fn drives_ui(ui: &mut Ui) {
+    use crate::speedtest::{self, State};
+    let (rows, running) = speedtest::rows();
+    ui.form_section(tr("sec_drives"));
+    let rate = |v: f64| if v > 0.0 { format!("{}/s", crate::util::fmt_size(v as u64)) } else { "–".to_string() };
+    for r in &rows {
+        ui.form_row(&format!("{} {}", r.letters, r.kind.label()), LABEL_W, |ui| {
+            ui.right_to_left(|ui| {
+                if !running && ui.button(tr("speed_test")).clicked {
+                    speedtest::start(Some(&r.letters));
+                }
+                match &r.state {
+                    State::Running => _ = ui.label(tr("speed_testing")),
+                    State::Waiting => _ = ui.label_dim(tr("waiting")),
+                    State::Failed(e) => _ = ui.label(e.as_str()),
+                    State::Idle => {
+                        if let Some(s) = r.keys.first().and_then(|k| crate::volume::speed(k)).filter(|s| s.read > 0.0 || s.write > 0.0) {
+                            ui.label_dim(trf("speed_rw", &[&rate(s.read), &rate(s.write)]));
+                        }
+                    }
+                }
+            });
+        });
+    }
+    ui.form_row("", LABEL_W, |ui| {
+        ui.right_to_left(|ui| {
+            if running {
+                if ui.button(tr("cancel")).clicked {
+                    speedtest::cancel();
+                }
+            } else if rows.len() > 1 && ui.button(tr("speed_test_all")).clicked {
+                speedtest::start(None);
+            }
+        });
+    });
+}
+
+/// Preferences → "IO operations". Returns true when something changed (the caller saves).
 pub fn tuning_ui(ui: &mut Ui, t: &mut Tuning) -> bool {
     let mut changed = false;
     let size = |mb: u32| if mb == 0 { tr("all_files").to_string() } else if mb >= 1000 { format!("{} GB", mb / 1000) } else { format!("{mb} MB") };
@@ -213,6 +251,7 @@ pub fn tuning_ui(ui: &mut Ui, t: &mut Tuning) -> bool {
     };
     ui.form_section(tr("sec_speed"));
     changed |= ui.form_row(tr("speed_limit"), LABEL_W, |ui| pick(ui, "copy_speed", &mut t.speed_limit, &SPEEDS, speed_label));
+    drives_ui(ui);
     ui.form_section(tr("sec_cache"));
     let bucket = |mb: u32| if mb == 0 { tr("cache_off").to_string() } else { size(mb) };
     changed |= ui.form_row(tr("cache_size"), LABEL_W, |ui| pick(ui, "copy_cache", &mut t.cache_mb, &[0, 1000, 2000, 4000, 8000, 16000], bucket));

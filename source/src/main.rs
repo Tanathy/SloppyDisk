@@ -4,7 +4,9 @@ mod archive;
 mod cache;
 mod chrome;
 mod clip;
+mod columns;
 mod shellmenu;
+mod speedtest;
 mod copy;
 mod discover;
 mod extensions;
@@ -761,8 +763,53 @@ enum Modal {
     Quit { n: usize },
     /// Name for the metadata columns of panel `side`.
     SaveView { side: usize, name: String },
+    /// Every column to choose from for panel `side`; `made`: the search and the list of
+    /// columns `rows` were made of.
+    Columns { side: usize, query: String, sel: usize, rows: Vec<ColRow>, made: Option<(String, u64)> },
     /// The vault's master password, asked when an extension needs its secrets.
     Vault { pw: String, err: String },
+}
+
+#[derive(Clone, Debug, PartialEq)]
+enum ColRow {
+    Group(String),
+    /// Ext, Size, Modified, Attr.
+    Standard(usize),
+    /// An extension's: key, label, group.
+    Field(sc_api::Field),
+}
+
+const STANDARD_COLS: [&str; 4] = ["ext", "size", "modified", "attr"];
+
+/// The rows of the columns window: what the search finds, best first; without one the
+/// standard columns, the `chosen` ones and the rest by group.
+fn column_rows(query: &str, list: Option<&columns::Catalogue>, chosen: &[String]) -> Vec<ColRow> {
+    let fields = list.map_or(&[][..], |c| &c.fields);
+    if !query.trim().is_empty() {
+        let mut std: Vec<_> = (0..4).filter_map(|k| Some((columns::matches(query, tr(STANDARD_COLS[k]))?, k))).collect();
+        std.sort_unstable();
+        let found = list.map(|c| c.search(query)).unwrap_or_default();
+        return std.into_iter().map(|s| ColRow::Standard(s.1)).chain(found.into_iter().map(|i| ColRow::Field(fields[i].clone()))).collect();
+    }
+    let mut rows: Vec<ColRow> = (0..4).map(ColRow::Standard).collect();
+    // A chosen one nobody knows now (its extension is off) can still be taken off.
+    let of = |k: &String| fields.iter().find(|f| f.key == *k).cloned().unwrap_or_else(|| sc_api::Field { key: k.clone(), label: columns::label(k), group: String::new() });
+    rows.extend(chosen.iter().map(|k| ColRow::Field(of(k))));
+    let mut groups: Vec<&str> = Vec::new();
+    for f in fields {
+        if !groups.contains(&f.group.as_str()) {
+            groups.push(&f.group);
+        }
+    }
+    for g in groups {
+        let mut of: Vec<_> = fields.iter().filter(|f| f.group == g && !chosen.contains(&f.key)).collect();
+        of.sort_by_key(|f| f.label.to_lowercase());
+        if !of.is_empty() {
+            rows.push(ColRow::Group(g.to_string()));
+            rows.extend(of.into_iter().map(|f| ColRow::Field(f.clone())));
+        }
+    }
+    rows
 }
 
 /// Preferences: how the extensions' secrets are encrypted (DPAPI or a master password).
@@ -909,8 +956,8 @@ struct App {
     cmdline: String,
     /// Caret of the command line while typing is redirected to it (None: end).
     cmd_caret: Option<usize>,
-    /// Ctrl+Q: (panel side the preview covers, view).
-    qv: Option<(usize, Option<Box<dyn plugin::Viewer>>)>,
+    /// Ctrl+Q: (panel side the preview covers, the extension that shows it and its view).
+    qv: Option<(usize, Option<ViewOf>)>,
     keymap: Vec<Vec<keys::Combo>>,
     /// Preferences shortcut capture: ACTIONS index waiting for a key press.
     capture: Option<usize>,
@@ -1130,7 +1177,7 @@ impl App {
     /// The title bar's close button of a dialog's own window.
     fn close_window(&mut self, id: &str) {
         match id {
-            "modal" | "pick_window" => self.modal = Modal::None,
+            "modal" | "pick_window" | "columns_window" => self.modal = Modal::None,
             "summary_window" => self.summary = None,
             "find_window" => self.find = None,
             "tree_window" => self.tree = None,
@@ -1143,6 +1190,7 @@ impl App {
         match self.modal {
             Modal::None => {}
             Modal::Pick { .. } => ids.push("pick_window"),
+            Modal::Columns { .. } => ids.push("columns_window"),
             _ => ids.push("modal"),
         }
         if self.summary.is_some() {
@@ -1171,11 +1219,10 @@ impl App {
         }
     }
 
-    /// Saved views and learned fields, for both panels' header menus.
+    /// Saved views, for both panels' header menus.
     fn share_views(&mut self) {
         for p in &mut self.panels {
             p.views = self.settings.views.clone();
-            p.learned = self.settings.learned.clone();
         }
     }
 
@@ -1889,7 +1936,7 @@ impl App {
 
     /// An enabled viewer extension lists this extension (lower case).
     fn viewable(&self, ext: &str) -> bool {
-        plugin::viewable(&ext.to_lowercase())
+        plugin::picture(ext)
     }
 
     /// F3: viewable images go to the external viewer from Preferences, or to the
@@ -2074,11 +2121,16 @@ impl App {
         if let Some(paths) = self.shell_menu.take() {
             let hwnd = f.window.and_then(|w| w.native_handle());
             // No window (headless shots): the shell's dialogs simply get no owner.
-            let shell = match shellmenu::ShellMenu::new(hwnd.unwrap_or(0), &paths, f.input().mods.shift) {
-                Ok(m) => Some(m),
-                Err(e) => {
-                    self.message = Some(trf("err_shell_menu", &[&e]));
-                    None
+            // The shell takes `remote:name` for a link and offers what cannot work on it.
+            let shell = if paths.iter().any(|p| remote::is_remote(p)) {
+                None
+            } else {
+                match shellmenu::ShellMenu::new(hwnd.unwrap_or(0), &paths, f.input().mods.shift) {
+                    Ok(m) => Some(m),
+                    Err(e) => {
+                        self.message = Some(trf("err_shell_menu", &[&e]));
+                        None
+                    }
                 }
             };
             let ext: Vec<(String, usize, usize)> = plugin::all()
@@ -2291,7 +2343,7 @@ impl App {
                 }
             }
             Modal::Delete { sources, trash } => self.start_delete(sources, trash),
-            Modal::Pick { .. } => {}
+            Modal::Pick { .. } | Modal::Columns { .. } => {}
             Modal::CopySame { from, name } => {
                 let name = name.trim();
                 let Some(parent) = from.parent() else { return };
@@ -2486,6 +2538,7 @@ impl App {
             Modal::Quit { .. } => tr("quit"),
             Modal::Vault { .. } => tr("vault_unlock_title"),
             Modal::SaveView { .. } => tr("col_save_view"),
+            Modal::Columns { .. } => tr("col_settings"),
         }
         .to_string()
     }
@@ -2493,6 +2546,9 @@ impl App {
     fn modal_ui(&mut self, ui: &mut Ui) {
         if matches!(self.modal, Modal::Pick { .. }) {
             return self.pick_ui(ui);
+        }
+        if matches!(self.modal, Modal::Columns { .. }) {
+            return self.columns_ui(ui);
         }
         if matches!(self.modal, Modal::None) {
             return;
@@ -2584,7 +2640,7 @@ impl App {
                     field_h(ui, mask, "mask", false, masks);
                 }
                 Modal::SelFile { path, .. } => field(ui, path, "path", false),
-                Modal::Pick { .. } => {}
+                Modal::Pick { .. } | Modal::Columns { .. } => {}
                 Modal::Rename { name, .. } => field(ui, name, "name", false),
                 Modal::GoTo { path } => field(ui, path, "path", false),
                 Modal::SelectGroup { mask, .. } => {
@@ -2893,6 +2949,107 @@ impl App {
         }
     }
 
+    /// `Modal::Columns`: a search and a check list; each check applies at once.
+    fn columns_ui(&mut self, ui: &mut Ui) {
+        let focus = std::mem::take(&mut self.modal_focus);
+        let Modal::Columns { side, query, sel, rows, made } = &mut self.modal else { return };
+        let side = *side;
+        let (version, list) = columns::get();
+        if made.as_ref().is_none_or(|m| m.0 != *query || m.1 != version) {
+            *rows = column_rows(query, list.as_deref(), &self.panels[side].fields);
+            *made = Some((query.clone(), version));
+            *sel = 0;
+        }
+        let last = rows.len().saturating_sub(1);
+        let (mut toggle, mut cancel, mut moved) = (None, false, false);
+        for k in &ui.input().keys {
+            let to = match &k.key {
+                Key::Named(NamedKey::ArrowDown) => *sel + 1,
+                Key::Named(NamedKey::ArrowUp) => sel.saturating_sub(1),
+                Key::Named(NamedKey::PageDown) => *sel + 10,
+                Key::Named(NamedKey::PageUp) => sel.saturating_sub(10),
+                Key::Named(NamedKey::Enter) if !focus => {
+                    toggle = Some(*sel);
+                    continue;
+                }
+                Key::Named(NamedKey::Escape) if !focus => {
+                    cancel = true;
+                    continue;
+                }
+                _ => continue,
+            };
+            let up = to < *sel;
+            *sel = to.min(last);
+            // A group's name is no choice; the first row never is one.
+            if matches!(rows.get(*sel), Some(ColRow::Group(_))) {
+                *sel = if up { *sel - 1 } else { *sel + 1 };
+            }
+            moved = true;
+        }
+        let (cols, fields) = (self.settings.cols, &self.panels[side].fields);
+        let mut open = true;
+        Window::new(tr("col_settings")).id("columns_window").detached(crate::detached()).open(&mut open).width(520.0).show(ui, |ui| {
+            let id = guirust::ui::Id::new("columns_search");
+            if focus {
+                ui.memory().request_focus(id);
+            }
+            TextEdit::new(query).id(id).hint(tr("search")).show(ui);
+            let row = ui.style().row_height;
+            // Another search starts at its best match.
+            let salt = made.as_ref().map(|m| m.0.as_str()).unwrap_or_default();
+            let mut sa = ScrollArea::vertical().id(&format!("columns{salt}")).max_height(480.0);
+            if moved {
+                sa = sa.keep_visible(*sel as f32 * row, (*sel + 1) as f32 * row);
+            }
+            sa.show_rows(ui, row, rows.len(), |ui, range| {
+                for i in range {
+                    let r = Rect::from_min_size(ui.cursor(), vec2(ui.available_width(), row));
+                    if i == *sel {
+                        ui.painter().rect(r, 0.0, theme::p().cursor_inactive);
+                    }
+                    let (mut on, label, group) = match &rows[i] {
+                        ColRow::Group(g) => {
+                            let r = ui.allocate(vec2(r.width(), row));
+                            gfx::text_left(ui.painter(), r.left(), r.center().y, g, theme::p().text_dim);
+                            continue;
+                        }
+                        ColRow::Standard(k) => (cols[*k], tr(STANDARD_COLS[*k]), ""),
+                        ColRow::Field(f) => (fields.contains(&f.key), f.label.as_str(), f.group.as_str()),
+                    };
+                    if ui.checkbox(&mut on, label).changed {
+                        *sel = i;
+                        toggle = Some(i);
+                    }
+                    if !salt.trim().is_empty() || i < 4 + fields.len() {
+                        gfx::text_right(ui.painter(), r.right(), r.center().y, group, theme::p().text_dim);
+                    }
+                }
+            });
+        });
+        match toggle.and_then(|i| rows.get(i)) {
+            Some(ColRow::Standard(k)) => {
+                self.settings.cols[*k] ^= true;
+                let cols = self.settings.cols;
+                self.panels.iter_mut().for_each(|p| p.show_cols(cols));
+                self.settings.save();
+            }
+            Some(ColRow::Field(f)) => {
+                let mut keys = self.panels[side].fields.clone();
+                match keys.iter().position(|k| *k == f.key) {
+                    Some(at) => drop(keys.remove(at)),
+                    None => keys.push(f.key.clone()),
+                }
+                self.panels[side].set_fields(keys.clone());
+                self.settings.fields[side] = keys;
+                self.settings.save();
+            }
+            _ => {}
+        }
+        if cancel || !open {
+            self.modal = Modal::None;
+        }
+    }
+
     fn poll_job(&mut self, f: &Frame) {
         let done = self.jobs.poll(&f.repaint_handle());
         if done.is_empty() {
@@ -3030,7 +3187,7 @@ impl App {
             self.capture = None;
             return;
         }
-        const TABS: [&str; 9] = ["pref_general", "pref_display", "pref_fonts", "pref_programs", "pref_copy", "pref_shortcuts", "pref_extensions", "pref_rules", "pref_about"];
+        const TABS: [&str; 9] = ["pref_general", "pref_display", "pref_fonts", "pref_programs", "pref_io", "pref_shortcuts", "pref_extensions", "pref_rules", "pref_about"];
         let (c, lay) = (theme::p(), theme::l());
         let mut open = true;
         let mut changed = false;
@@ -3184,7 +3341,7 @@ impl App {
                             }
                         });
                     }
-                    "pref_copy" => changed |= rules_ui::tuning_ui(ui, &mut s.copy),
+                    "pref_io" => changed |= rules_ui::tuning_ui(ui, &mut s.copy),
                     "pref_programs" => {
                         // Looks up installed viewers and editors; they fill the preset rows below.
                         ui.form_section(tr("installed_programs"));
@@ -3222,7 +3379,7 @@ impl App {
                         // Image viewer: built-in quick view or an external program.
                         ui.form_section(tr("image_viewer"));
                         // The choice exists only while an enabled extension shows images.
-                        if plugin::viewable("png") {
+                        if plugin::picture("png") {
                             ui.form_row(tr("viewer_mode"), LW, |ui| {
                                 ui.horizontal(|ui| {
                                     changed |= ui.radio_value(&mut s.viewer_use_external, false, tr("viewer_builtin")).changed;
@@ -3759,6 +3916,8 @@ fn font_pick(ui: &mut Ui, salt: &str, value: &mut String, list: &[String]) -> bo
 }
 
 /// Result slot of a discovery thread.
+/// An extension's id and its quick view.
+type ViewOf = (&'static str, Box<dyn plugin::Viewer>);
 type AppsJob = std::sync::Arc<std::sync::Mutex<Option<Result<Vec<discover::App>, String>>>>;
 
 /// F3 sends these to the video player from Preferences.
@@ -3870,7 +4029,7 @@ impl guirust::App for App {
             let rp = f.repaint_handle();
             // The same title bar and frame as the main window.
             let title = match id.as_str() {
-                "modal" | "pick_window" => self.modal_title(),
+                "modal" | "pick_window" | "columns_window" => self.modal_title(),
                 "summary_window" => tr("summary_title").into(),
                 "find_window" => tr("find_title").into(),
                 "tree_window" => tr("tree_title").into(),
@@ -3883,7 +4042,7 @@ impl guirust::App for App {
                 }
             }
             f.central_panel_m(guirust::Margins { left: 0.0, top: 0.0, right: 0.0, bottom: 0.0 }, |ui| match id.as_str() {
-                "modal" | "pick_window" => self.modal_ui(ui),
+                "modal" | "pick_window" | "columns_window" => self.modal_ui(ui),
                 "summary_window" => self.summary_ui(ui),
                 _ => self.tool_window(ui, &id, &rp),
             });
@@ -4022,10 +4181,10 @@ impl guirust::App for App {
         if let Some((side, viewer)) = &mut self.qv {
             *side = self.active ^ 1;
             let file = self.panels[self.active].current().filter(|e| !e.is_dir && plugin::viewable(&e.ext));
-            if file.is_some() && viewer.is_none() {
-                *viewer = plugin::new_viewer();
+            if let Some((id, Some(v))) = file.and_then(|e| plugin::viewer_for(&e.ext, viewer.as_ref().map(|v| v.0))) {
+                *viewer = Some((id, v));
             }
-            if let Some(v) = viewer {
+            if let Some((_, v)) = viewer {
                 v.set(file.map(|e| e.path.as_path()), &f.repaint_handle());
                 qv_shows = file.is_some();
             }
@@ -4063,7 +4222,7 @@ impl guirust::App for App {
                     }
                     if let Some((_, v)) = qv.as_mut().filter(|(s, _)| *s == i) {
                         match v.as_mut().filter(|_| qv_shows) {
-                            Some(v) => v.ui(ui),
+                            Some((_, v)) => v.ui(ui),
                             None => nothing_to_show(ui),
                         }
                         return;
@@ -4098,26 +4257,12 @@ impl guirust::App for App {
                     self.settings.fields[i] = f;
                     self.settings.save();
                 }
-                PanelAction::Learned(found) => {
-                    let mut l = found;
-                    l.append(&mut self.settings.learned);
-                    let mut seen = std::collections::HashSet::new();
-                    l.retain(|f| seen.insert(f.clone()));
-                    l.truncate(60);
-                    self.settings.learned = l;
-                    self.settings.save();
-                    self.share_views();
-                }
+                PanelAction::Columns => self.open_modal(Modal::Columns { side: i, query: String::new(), sel: 0, rows: Vec::new(), made: None }),
                 PanelAction::SaveView => self.open_modal(Modal::SaveView { side: i, name: String::new() }),
                 PanelAction::DeleteView(n) => {
                     self.settings.views.retain(|v| v.0 != n);
                     self.settings.save();
                     self.share_views();
-                }
-                PanelAction::Cols(c) => {
-                    self.panels.iter_mut().for_each(|p| p.show_cols(c));
-                    self.settings.cols = c;
-                    self.settings.save();
                 }
                 PanelAction::ColWidths(w) => {
                     // One set of widths for both panels, as in TC.
@@ -4476,7 +4621,8 @@ mod interaction_tests {
         }
     }
 
-    /// A metadata column: the metadata extension's value appears, the field is learned.
+    /// A metadata column: the metadata extension's value appears under the field's name, and a
+    /// discovery finds the field.
     #[test]
     fn metadata_column_shows_the_files_field() {
         INLINE.store(true, std::sync::atomic::Ordering::Relaxed);
@@ -4491,7 +4637,7 @@ mod interaction_tests {
         let mut h = guirust::testing::Harness::new(App::new(), (1280.0, 820.0));
         h.step();
         let _ = h.app.panels[0].load(&dir, None);
-        let author = tr("md_author").to_string();
+        let author = "md_author".to_string();
         h.app.panels[0].set_fields(vec![author.clone()]);
         let mut cell = Default::default();
         for _ in 0..40 {
@@ -4503,7 +4649,24 @@ mod interaction_tests {
             std::thread::sleep(std::time::Duration::from_millis(25));
         }
         assert_eq!(cell.0, "Me");
-        assert!(cell.1.contains(&author) && h.app.settings.learned.contains(&author), "found and learned");
+        for _ in 0..80 {
+            if !h.text_rects(tr("md_author")).is_empty() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(25));
+            h.step();
+        }
+        assert_eq!(h.text_rects(tr("md_author")).len(), 1, "the header has its name");
+        h.app.panels[0].discover();
+        for _ in 0..80 {
+            h.step();
+            cell = h.app.panels[0].meta_cell("b.png", &author);
+            if !cell.1.is_empty() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(25));
+        }
+        assert!(cell.0 == "Me" && cell.1.contains(&author), "{cell:?}");
         h.app.panels[0].set_fields(Vec::new());
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -4685,8 +4848,8 @@ mod interaction_tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
-    /// "Column settings" in the header's menu shows and hides the columns in both panels
-    /// and stays open; without its column the extension is part of the name.
+    /// "Column settings" in the header's menu opens the list of columns, which shows and
+    /// hides them in both panels; without its column the extension is part of the name.
     #[test]
     fn columns_are_hidden_from_the_header_menu() {
         let dir = std::env::temp_dir().join(format!("sc_cols_{}", std::process::id()));
@@ -4705,12 +4868,13 @@ mod interaction_tests {
         h.right_click(pos(left + 60.0, y));
         h.step();
         let at = h.text_rects(tr("col_settings"))[0].center();
-        h.move_to(at);
-        h.step();
-        h.step();
-        // The menu's own rows are the lowest ones with the text.
+        h.click(at);
+        for _ in 0..3 {
+            h.step();
+        }
+        // The window's rows are painted last.
         for key in ["attr", "ext"] {
-            let at = h.text_rects(tr(key)).into_iter().max_by(|a, b| a.top().total_cmp(&b.top())).unwrap().center();
+            let at = h.text_rects(tr(key)).last().unwrap().center();
             h.click(at);
             h.step();
             h.step();
@@ -4728,6 +4892,52 @@ mod interaction_tests {
         let moved = h.app.panels[0].header_borders().0[1];
         assert!((moved - (xs[1] - 80.0)).abs() < 1.5, "{} -> {moved}", xs[1]);
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// The columns window: a mistyped search has the field first, Enter turns it on and off.
+    #[test]
+    fn a_column_is_found_by_a_mistyped_name() {
+        INLINE.store(true, std::sync::atomic::Ordering::Relaxed);
+        if !plugin::all().iter().any(|p| p.id() == "metadata") {
+            return;
+        }
+        let mut h = guirust::testing::Harness::new(App::new(), (1280.0, 820.0));
+        h.app.panels[0].set_fields(Vec::new());
+        for _ in 0..200 {
+            if columns::get().1.is_some_and(|c| c.fields.len() > 100) {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(25));
+        }
+        h.app.actions.push((0, PanelAction::Columns));
+        for _ in 0..3 {
+            h.step();
+        }
+        let shot = |h: &guirust::testing::Harness<App>, name: &str| {
+            if let Some(d) = std::env::var_os("SC_SHOTS") {
+                h.save_png(&PathBuf::from(d).join(name));
+            }
+        };
+        shot(&h, "columns_all.png");
+        let label = tr("md_signer");
+        let mut typed: Vec<char> = label.chars().collect();
+        typed.remove(2);
+        h.type_text(&typed.into_iter().collect::<String>());
+        h.step();
+        h.step();
+        let Modal::Columns { rows, .. } = &h.app.modal else { panic!("closed") };
+        assert!(matches!(&rows[0], ColRow::Field(f) if f.key == "md_signer"), "{:?}", &rows[..rows.len().min(3)]);
+        h.named(NamedKey::Enter);
+        h.step();
+        assert_eq!(h.app.panels[0].fields, ["md_signer"]);
+        h.step();
+        shot(&h, "columns_found.png");
+        h.named(NamedKey::Enter);
+        h.step();
+        assert!(h.app.panels[0].fields.is_empty() && h.app.settings.fields[0].is_empty());
+        h.named(NamedKey::Escape);
+        h.step();
+        assert!(matches!(h.app.modal, Modal::None));
     }
 
     /// A double click on the path row makes it a text field: Enter goes to the typed
@@ -4958,6 +5168,25 @@ mod find_and_bar_tests {
         assert!(e.iter().any(|e| e.name == "a.txt" && !e.hidden));
         h.key(Key::Character("h".into()), Mods { ctrl: true, ..Default::default() });
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Preferences → IO operations lists the system drive with its test button.
+    #[test]
+    fn io_page_lists_the_drives() {
+        const SIZE: (f32, f32) = (760.0, 600.0);
+        let mut h = guirust::testing::Harness::new(App::new(), (1280.0, 820.0));
+        h.app.prefs_open = true;
+        h.app.prefs_tab = 4;
+        let drive = std::env::var("SystemDrive").unwrap_or("C:".into());
+        let seen = (0..100).any(|_| {
+            std::thread::sleep(std::time::Duration::from_millis(50));
+            let t = h.viewport_texts("prefs", SIZE);
+            t.iter().any(|t| t.contains(&drive)) && t.iter().any(|t| t == tr("speed_test"))
+        });
+        assert!(seen, "{:?}", h.viewport_texts("prefs", SIZE));
+        if let Some(png) = std::env::var_os("SLOPPYDISK_TEST_PNG") {
+            h.save_viewport_png("prefs", SIZE, std::path::Path::new(&png));
+        }
     }
 
     #[test]

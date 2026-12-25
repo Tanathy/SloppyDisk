@@ -1,0 +1,8 @@
+media = Player media
+media_desc = Video și audio în vizualizarea rapidă (Ctrl+Q)
+media_start = Fișier deschis
+media_first = Primul cadru, în pauză
+media_play = Redare
+media_muted = Redare fără sunet
+media_no_codec = Niciun codec pentru acest fișier
+media_no_video = Niciun codec pentru imagine

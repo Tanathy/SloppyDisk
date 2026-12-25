@@ -206,6 +206,7 @@ mod tests {
             request_repaint: || {},
             mapped_drives: Vec::new,
             config_file: |n| std::env::temp_dir().join(n),
+            players: |_| Vec::new(),
         };
         sc_api::set_host(&HOST);
     }

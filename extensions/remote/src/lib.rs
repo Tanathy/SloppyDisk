@@ -7,6 +7,7 @@
 
 mod dav;
 mod ftp;
+mod links;
 mod pool;
 mod props;
 mod s3;
@@ -61,11 +62,15 @@ pub fn parse(path: &Path) -> Option<(String, String)> {
     Some((name.to_string(), clean))
 }
 
-/// A parsed folder made absolute: "" is the server's start folder (asked once per run).
+/// A parsed folder made absolute: "" is the connection's start folder, else the server's
+/// (asked once per run).
 pub fn resolve(name: &str, dir: &str) -> std::io::Result<String> {
     static HOME: Mutex<Option<HashMap<String, String>>> = Mutex::new(None);
     if !dir.is_empty() {
         return Ok(dir.to_string());
+    }
+    if let Some(start) = store::find(name).map(|c| c.start()).filter(|s| !s.is_empty()) {
+        return Ok(start);
     }
     if let Some(h) = HOME.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_with(HashMap::new).get(name) {
         return Ok(h.clone());
@@ -81,6 +86,13 @@ fn ssh_targets(targets: &[PathBuf]) -> Option<(String, Vec<String>)> {
     let name = parsed.first()?.0.clone();
     let ssh = store::find(&name).is_some_and(|c| c.proto.is_ssh());
     (ssh && parsed.iter().all(|p| p.0 == name)).then(|| (name, parsed.into_iter().map(|p| p.1).collect()))
+}
+
+/// The saved connections among `targets`, when nothing else is there (the list's own
+/// "New connection" row does not count).
+fn servers(targets: &[PathBuf]) -> Vec<String> {
+    let own = targets.iter().filter(|t| !t.to_string_lossy().starts_with("command:"));
+    own.map(|t| parse(t).filter(|(_, d)| d.is_empty()).map(|(n, _)| n)).collect::<Option<_>>().unwrap_or_default()
 }
 
 fn is_root(path: &Path) -> bool {
@@ -116,8 +128,12 @@ const FRESH: Duration = Duration::from_secs(3);
 /// A folder changed (our own job wrote there): the next look fetches it again.
 pub fn invalidate(name: &str, dir: &str) {
     let mut g = CACHE.lock().unwrap_or_else(|e| e.into_inner());
-    if let Some(l) = g.get_or_insert_with(HashMap::new).get_mut(&(name.to_string(), dir.to_string())) {
-        l.at = Instant::now() - FRESH * 2;
+    let m = g.get_or_insert_with(HashMap::new);
+    // The start folder is also listed under no name.
+    for d in [dir, ""] {
+        if let Some(l) = m.get_mut(&(name.to_string(), d.to_string())) {
+            l.at = Instant::now() - FRESH * 2;
+        }
     }
 }
 
@@ -127,8 +143,8 @@ fn forget(name: &str) {
     }
 }
 
-/// The connection waiting for the login prompt, and why (the server's refusal).
-static ASK: Mutex<Option<(String, String)>> = Mutex::new(None);
+/// The connections waiting for the login prompt, and why (the server's refusal).
+static ASK: Mutex<Vec<(String, String)>> = Mutex::new(Vec::new());
 /// Connections whose prompt is open: one prompt each.
 static ASKING: Mutex<Vec<String>> = Mutex::new(Vec::new());
 
@@ -142,7 +158,7 @@ fn ask_login(name: &str, why: &str) -> bool {
     let mut asking = ASKING.lock().unwrap_or_else(|e| e.into_inner());
     if !asking.iter().any(|n| n == name) {
         asking.push(name.to_string());
-        *ASK.lock().unwrap_or_else(|e| e.into_inner()) = Some((name.to_string(), why.to_string()));
+        ASK.lock().unwrap_or_else(|e| e.into_inner()).push((name.to_string(), why.to_string()));
         (sc_api::host().notify)();
     }
     true
@@ -199,13 +215,20 @@ fn root_entries() -> std::io::Result<Vec<VEntry>> {
     if store::with(|s| s.locked) {
         return Err(std::io::Error::new(std::io::ErrorKind::PermissionDenied, tr("rm_locked")));
     }
-    let on = pool::connected();
+    let (on, dialing) = (pool::connected(), links::connecting());
     let mut v: Vec<VEntry> = store::with(|s| {
         s.conns
             .iter()
             .map(|c| {
-                let note = if on.contains(&c.name) { format!("<{}>", tr("rm_online")) } else { format!("<{}>", c.proto.key().to_uppercase()) };
-                VEntry::folder(c.name.clone(), pool::path_of(&c.name, &c.start()), &note)
+                let note = if on.contains(&c.name) {
+                    tr("rm_online").to_string()
+                } else if dialing.contains(&c.name) {
+                    tr("rm_connecting").to_string()
+                } else {
+                    c.proto.key().to_uppercase()
+                };
+                // Without the start folder: a path into the server would be deleted there, not the entry here.
+                VEntry::folder(c.name.clone(), pool::path_of(&c.name, ""), &format!("<{note}>"))
             })
             .collect()
     });
@@ -231,23 +254,40 @@ impl Plugin for Remote {
             Command { id: "disconnect", label: "rm_cmd_disconnect", keys: "Ctrl+Shift+F" },
             Command { id: "download", label: "rm_cmd_download", keys: "" },
             Command { id: "props", label: "rm_props", keys: "" },
+            Command { id: "link", label: "rm_connect", keys: "" },
         ]
     }
-    /// Properties: for items on one SSH connection (owner, permissions, checksum).
+    /// Saved connections: connect, disconnect. Properties: for items on one SSH
+    /// connection (owner, permissions, checksum).
     fn context_items(&self, targets: &[PathBuf]) -> Vec<usize> {
+        let names = servers(targets);
+        if !names.is_empty() {
+            let (on, dialing) = (pool::connected(), links::connecting());
+            let up = |n: &String| on.contains(n) || dialing.contains(n);
+            return [(5, names.iter().any(|n| !up(n))), (2, names.iter().any(up))].into_iter().filter(|x| x.1).map(|x| x.0).collect();
+        }
         if ssh_targets(targets).is_some() { vec![4] } else { Vec::new() }
     }
     fn run(&self, cmd: &str, ctx: &Ctx) -> Outcome {
         match cmd {
             "connect" => Outcome::Pane(Box::new(ui::Manager::new(false))),
             "new" => Outcome::Pane(Box::new(ui::Manager::new(true))),
-            "disconnect" => match parse(ctx.dir) {
-                Some((name, _)) => {
-                    pool::disconnect(&name);
-                    forget(&name);
+            "link" => {
+                links::connect(servers(ctx.selected));
+                Outcome::None
+            }
+            // The marked connections in the list, or the one the panel is on.
+            "disconnect" => match (servers(ctx.selected), parse(ctx.dir)) {
+                (names, None) if !names.is_empty() => {
+                    names.iter().for_each(|n| links::disconnect(n));
+                    (sc_api::host().notify)();
+                    Outcome::None
+                }
+                (_, Some((name, _))) => {
+                    links::disconnect(&name);
                     Outcome::Navigate(PathBuf::from(ROOT))
                 }
-                None => Outcome::Message(tr("rm_not_remote").into()),
+                _ => Outcome::Message(tr("rm_not_remote").into()),
             },
             "props" => match ssh_targets(ctx.selected) {
                 Some((name, paths)) => Outcome::Window(Box::new(props::Props::new(name, paths))),
@@ -272,12 +312,21 @@ impl Plugin for Remote {
         if store::with(|s| s.locked) {
             return Some(Err(std::io::Error::new(std::io::ErrorKind::PermissionDenied, tr("rm_locked"))));
         }
+        // Disconnected by hand while a panel shows it: a re-listing does not connect again.
+        if links::is_off(&name) {
+            return Some(Ok(Vec::new()));
+        }
         // SSH has no anonymous login: without a user the prompt comes before connecting.
         if store::find(&name).is_some_and(|c| c.proto.is_ssh() && c.user.trim().is_empty()) {
             ask_login(&name, "");
             return Some(Ok(Vec::new()));
         }
         Some(cached_list(&name, &dir))
+    }
+    fn enter(&self, path: &Path) {
+        if let Some((name, _)) = parse(path) {
+            links::set_on(&name);
+        }
     }
     fn parent(&self, path: &Path) -> Option<PathBuf> {
         if is_root(path) {
@@ -290,7 +339,7 @@ impl Plugin for Remote {
     fn delete(&self, items: &[PathBuf]) -> Option<std::io::Result<()>> {
         let names: Vec<String> = items.iter().map(|p| parse(p).filter(|(_, d)| d.is_empty()).map(|(n, _)| n)).collect::<Option<_>>()?;
         for n in &names {
-            pool::disconnect(n);
+            links::disconnect(n);
         }
         Some(store::with(|s| {
             s.conns.retain(|c| !names.contains(&c.name));
@@ -298,7 +347,16 @@ impl Plugin for Remote {
         }))
     }
     fn take_outcome(&self) -> Option<Outcome> {
-        let (name, why) = ASK.lock().unwrap_or_else(|e| e.into_inner()).take()?;
+        if let Some(m) = links::take_message() {
+            return Some(Outcome::Message(m));
+        }
+        let (name, why) = {
+            let mut ask = ASK.lock().unwrap_or_else(|e| e.into_inner());
+            if ask.is_empty() {
+                return None;
+            }
+            ask.remove(0)
+        };
         let c = store::find(&name)?;
         Some(Outcome::Window(Box::new(ui::Login::new(c, why))))
     }
@@ -309,7 +367,7 @@ impl Plugin for Remote {
 }
 
 #[cfg(test)]
-mod tests {
+pub mod tests {
     use super::*;
 
     #[test]
@@ -324,7 +382,9 @@ mod tests {
         assert_eq!(Remote.parent(Path::new("remote:srv/")), Some(PathBuf::from(ROOT)));
     }
 
-    fn test_host() {
+    /// The extension's state is one per process: tests that use it take turns.
+    pub fn test_host() -> std::sync::MutexGuard<'static, ()> {
+        static TURN: Mutex<()> = Mutex::new(());
         static HOST: sc_api::Host = sc_api::Host {
             tr: |k| k,
             palette: || unreachable!(),
@@ -334,9 +394,11 @@ mod tests {
             request_repaint: || {},
             mapped_drives: Vec::new,
             config_file: |n| std::env::temp_dir().join(format!("sc-remote-test-{n}")),
+            players: |_| Vec::new(),
         };
         sc_api::set_host(&HOST);
         sc_api::set_vault(Box::new(MemVault(std::sync::Mutex::new(None))));
+        TURN.lock().unwrap_or_else(|e| e.into_inner())
     }
 
     /// The app's vault, in memory.
@@ -356,7 +418,7 @@ mod tests {
     /// connection without a user asks before connecting.
     #[test]
     fn login_prompt_when_nothing_is_saved() {
-        test_host();
+        let _turn = test_host();
         let mut a = store::Conn::new("nopass".into());
         a.user = "me".into();
         let mut b = store::Conn::new("saved".into());
@@ -388,7 +450,7 @@ mod tests {
     fn live_rebex() {
         use crate::pool::Session;
         use std::io::Read;
-        test_host();
+        let _turn = test_host();
         for proto in [store::Proto::Ftp, store::Proto::Ftps, store::Proto::FtpsImplicit, store::Proto::Sftp, store::Proto::Scp] {
             let mut c = store::Conn::new(format!("rebex-{}", proto.key()));
             c.proto = proto;

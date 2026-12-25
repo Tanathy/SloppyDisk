@@ -1196,6 +1196,7 @@ mod tests {
             request_repaint: || {},
             mapped_drives: Vec::new,
             config_file: |n| std::path::PathBuf::from(n),
+            players: |_| Vec::new(),
         };
         sc_api::set_host(&H);
     }

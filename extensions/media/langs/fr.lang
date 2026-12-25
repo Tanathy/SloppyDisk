@@ -1,0 +1,8 @@
+media = Lecteur multimédia
+media_desc = Vidéo et audio dans l’aperçu rapide (Ctrl+Q)
+media_start = Fichier ouvert
+media_first = Première image, en pause
+media_play = Lecture
+media_muted = Lecture sans son
+media_no_codec = Aucun codec pour ce fichier
+media_no_video = Aucun codec pour l’image

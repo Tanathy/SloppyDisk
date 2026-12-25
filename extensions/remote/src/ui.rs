@@ -16,6 +16,7 @@ pub struct Manager {
     keepalive: String,
     retries: String,
     retry_wait: String,
+    next_wait: String,
     idle_close: String,
     /// Key exchange algorithms the SSH library has, in its own order.
     kex_all: Vec<String>,
@@ -40,6 +41,7 @@ impl Manager {
             keepalive: "30".into(),
             retries: "2".into(),
             retry_wait: "5".into(),
+            next_wait: "1".into(),
             idle_close: "10".into(),
             kex_all: crate::ssh::kex_algorithms(),
             msg: String::new(),
@@ -59,6 +61,7 @@ impl Manager {
             self.keepalive = c.keepalive.to_string();
             self.retries = c.retries.to_string();
             self.retry_wait = c.retry_wait.to_string();
+            self.next_wait = c.next_wait.to_string();
             self.idle_close = c.idle_close.to_string();
             self.edit = c;
             self.sel = Some(i);
@@ -86,6 +89,7 @@ impl Manager {
         self.edit.keepalive = self.keepalive.trim().parse().unwrap_or(0);
         self.edit.retries = self.retries.trim().parse().unwrap_or(0);
         self.edit.retry_wait = self.retry_wait.trim().parse().unwrap_or(0);
+        self.edit.next_wait = self.next_wait.trim().parse().unwrap_or(0);
         self.edit.idle_close = self.idle_close.trim().parse().unwrap_or(0);
         let edit = self.edit.clone();
         let sel = self.sel;
@@ -201,6 +205,7 @@ impl Manager {
         secs(ui, tr("rm_f_timeout"), &mut self.timeout, &store::TIMEOUT.to_string());
         secs(ui, tr("rm_f_retries"), &mut self.retries, "0");
         secs(ui, tr("rm_f_retry_wait"), &mut self.retry_wait, "0");
+        secs(ui, tr("rm_f_next_wait"), &mut self.next_wait, "0");
         // FTP and SSH hold a connection; S3 and WebDAV open one per request.
         if !matches!(e.proto, Proto::S3 | Proto::WebDav | Proto::WebDavs) {
             secs(ui, tr("rm_f_idle_close"), &mut self.idle_close, "0");
@@ -278,7 +283,8 @@ impl Pane for Manager {
                         }
                         if r.double_clicked {
                             self.select(i);
-                            self.out = Some(Outcome::Navigate(crate::pool::path_of(n, &self.edit.start())));
+                            crate::links::set_on(n);
+                            self.out = Some(Outcome::Navigate(crate::pool::path_of(n, "")));
                         }
                         let (text, col) = if on { (tr("rm_connected"), c.accent) } else { (tr("rm_disconnected_state"), c.text_dim) };
                         ui.label(guirust::ui::RichText::new(text).color(col));
@@ -286,8 +292,7 @@ impl Pane for Manager {
                             let x = ui.small_button("×");
                             ui.tooltip(&x, tr("rm_disconnect"));
                             if x.clicked {
-                                crate::pool::disconnect(n);
-                                crate::forget(n);
+                                crate::links::disconnect(n);
                                 (sc_api::host().notify)();
                             }
                         }
@@ -318,14 +323,15 @@ impl Pane for Manager {
                     if ui.button(tr("rm_connect")).clicked {
                         if let Some(i) = self.save() {
                             let c = store::with(|s| s.conns[i].clone());
-                            self.out = Some(Outcome::Navigate(crate::pool::path_of(&c.name, &c.start())));
+                            crate::links::set_on(&c.name);
+                            self.out = Some(Outcome::Navigate(crate::pool::path_of(&c.name, "")));
                         }
                     }
                     if ui.button(tr("rm_save")).clicked && self.save().is_some() {
                         (sc_api::host().notify)();
                     }
                     if online.contains(&self.edit.name) && ui.button(tr("rm_disconnect")).clicked {
-                        crate::pool::disconnect(&self.edit.name);
+                        crate::links::disconnect(&self.edit.name);
                         self.msg = trf("rm_disconnected", &[&self.edit.name]);
                         (sc_api::host().notify)();
                     }
@@ -384,6 +390,7 @@ impl Login {
             }
         }
         crate::forget(&name);
+        crate::links::set_on(&name);
         self.done = true;
         (sc_api::host().notify)();
     }

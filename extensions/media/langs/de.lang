@@ -1,0 +1,8 @@
+media = Medienwiedergabe
+media_desc = Video und Audio in der Schnellansicht (Strg+Q)
+media_start = Geöffnete Datei
+media_first = Erstes Bild, angehalten
+media_play = Wird abgespielt
+media_muted = Wird stumm abgespielt
+media_no_codec = Kein Codec für diese Datei
+media_no_video = Kein Codec für das Bild

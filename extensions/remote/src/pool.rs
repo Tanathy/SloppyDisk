@@ -4,10 +4,11 @@
 //! connections per address).
 
 use crate::store::{Conn, Proto};
-use sc_api::{RCaps, RStat, RemoteFs, RemoteWriter, VEntry};
+use sc_api::{trf, RCaps, RStat, RemoteFs, RemoteWriter, VEntry};
 use std::collections::HashMap;
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant, SystemTime};
 
@@ -116,6 +117,10 @@ pub struct Pool {
     idle: Mutex<Vec<Idle>>,
     busy: Mutex<usize>,
     freed: Condvar,
+    /// Of `busy`: leases still connecting.
+    dialing: AtomicUsize,
+    /// Disconnected by hand: nothing connects through it any more.
+    closed: AtomicBool,
 }
 
 static POOLS: Mutex<Option<HashMap<String, Arc<Pool>>>> = Mutex::new(None);
@@ -132,14 +137,18 @@ pub fn pool(name: &str) -> io::Result<Arc<Pool>> {
             return Ok(p.clone());
         }
     }
-    let p = Arc::new(Pool { conn, idle: Mutex::new(Vec::new()), busy: Mutex::new(0), freed: Condvar::new() });
+    let p = Arc::new(Pool { conn, idle: Mutex::new(Vec::new()), busy: Mutex::new(0), freed: Condvar::new(), dialing: AtomicUsize::new(0), closed: AtomicBool::new(false) });
     m.insert(name.to_string(), p.clone());
     Ok(p)
 }
 
 /// Drops a connection's pool (Disconnect); running transfers keep their sessions.
 pub fn disconnect(name: &str) -> bool {
-    POOLS.lock().unwrap_or_else(|e| e.into_inner()).as_mut().and_then(|m| m.remove(name)).is_some()
+    let p = POOLS.lock().unwrap_or_else(|e| e.into_inner()).as_mut().and_then(|m| m.remove(name));
+    if let Some(p) = &p {
+        p.closed.store(true, Ordering::Relaxed);
+    }
+    p.is_some()
 }
 
 /// Connections with a live session (idle or at work).
@@ -148,22 +157,24 @@ pub fn connected() -> Vec<String> {
     g.iter().flatten().filter(|(_, p)| p.sessions() > 0).map(|(n, _)| n.clone()).collect()
 }
 
-static SWEEPING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// Connections being made that have no session yet.
+pub fn dialing() -> Vec<String> {
+    let g = POOLS.lock().unwrap_or_else(|e| e.into_inner());
+    g.iter().flatten().filter(|(_, p)| p.sessions() == 0 && p.dialing.load(Ordering::Relaxed) > 0).map(|(n, _)| n.clone()).collect()
+}
+
+static SWEEPING: AtomicBool = AtomicBool::new(false);
 const SWEEP_EVERY: Duration = Duration::from_secs(15);
 
 /// While any connection is open, a thread keeps the idle sessions alive and closes
 /// those idle past their connection's limit; it ends with the last session.
 fn sweep_while_connected() {
-    use std::sync::atomic::Ordering;
     if SWEEPING.swap(true, Ordering::SeqCst) {
         return;
     }
     std::thread::spawn(|| loop {
         std::thread::sleep(SWEEP_EVERY);
-        let pools: Vec<Arc<Pool>> = POOLS.lock().unwrap_or_else(|e| e.into_inner()).iter().flatten().map(|(_, p)| p.clone()).collect();
-        let before: usize = pools.iter().map(|p| p.sessions()).sum();
-        pools.iter().for_each(|p| p.sweep());
-        let after: usize = pools.iter().map(|p| p.sessions()).sum();
+        let (before, after) = sweep_all();
         if after != before {
             // The panels' server list shows who is connected.
             (sc_api::host().notify)();
@@ -173,6 +184,20 @@ fn sweep_while_connected() {
             return;
         }
     });
+}
+
+/// One round over every pool: (sessions before, after). A connection whose last session
+/// turned out dead is made again.
+pub fn sweep_all() -> (usize, usize) {
+    let pools: Vec<Arc<Pool>> = POOLS.lock().unwrap_or_else(|e| e.into_inner()).iter().flatten().map(|(_, p)| p.clone()).collect();
+    let count = || pools.iter().map(|p| p.sessions()).sum::<usize>();
+    let before = count();
+    for p in &pools {
+        if p.sweep() && p.sessions() == 0 {
+            crate::links::dropped(&p.conn.name);
+        }
+    }
+    (before, count())
 }
 
 /// A session taken from a pool; goes back when dropped, unless it failed.
@@ -203,12 +228,14 @@ impl Drop for Lease {
 
 impl Pool {
     /// Sessions open to the server: idle and at work.
-    fn sessions(&self) -> usize {
-        self.idle.lock().unwrap_or_else(|e| e.into_inner()).len() + *self.busy.lock().unwrap_or_else(|e| e.into_inner())
+    pub fn sessions(&self) -> usize {
+        let busy = *self.busy.lock().unwrap_or_else(|e| e.into_inner());
+        self.idle.lock().unwrap_or_else(|e| e.into_inner()).len() + busy.saturating_sub(self.dialing.load(Ordering::Relaxed))
     }
 
-    /// Closes sessions idle past the connection's limit (or dead), pings the rest.
-    fn sweep(&self) {
+    /// Closes sessions idle past the connection's limit (or dead), pings the rest. True: one was dead.
+    fn sweep(&self) -> bool {
+        let mut dead = false;
         let limit = Duration::from_secs(self.conn.idle_close as u64 * 60);
         let ping = Duration::from_secs(self.conn.keepalive as u64);
         // Taken out while pinged: a slow server must not block a lease.
@@ -220,6 +247,7 @@ impl Pool {
             }
             if self.conn.keepalive > 0 && i.alive.elapsed() >= ping {
                 if !i.s.alive() {
+                    dead = true;
                     continue;
                 }
                 i.alive = Instant::now();
@@ -227,6 +255,7 @@ impl Pool {
             kept.push(i);
         }
         self.idle.lock().unwrap_or_else(|e| e.into_inner()).extend(kept);
+        dead
     }
 
     pub fn lease(self: &Arc<Self>) -> io::Result<Lease> {
@@ -251,14 +280,24 @@ impl Pool {
             }
         }
         // `lease` gives the slot back if connecting fails.
+        self.dialing.fetch_add(1, Ordering::Relaxed);
+        let s = self.dial();
+        self.dialing.fetch_sub(1, Ordering::Relaxed);
+        lease.s = Some(s?);
+        sweep_while_connected();
+        Ok(lease)
+    }
+
+    /// Connects, with the connection's further tries.
+    fn dial(&self) -> io::Result<Box<dyn Session>> {
         let mut tries = 0;
         loop {
-            match connect(&self.conn) {
-                Ok(s) => {
-                    lease.s = Some(s);
-                    sweep_while_connected();
-                    return Ok(lease);
-                }
+            let r = connect(&self.conn);
+            if self.closed.load(Ordering::Relaxed) {
+                return Err(io::Error::new(io::ErrorKind::Interrupted, trf("rm_disconnected", &[&self.conn.name])));
+            }
+            match r {
+                Ok(s) => return Ok(s),
                 // Only what waiting can cure: not a refused login, a changed host key
                 // or a failed key exchange.
                 Err(e) if tries >= self.conn.retries || !network(&e) => return Err(e),
@@ -285,7 +324,7 @@ impl Pool {
                     let r = f(l.get());
                     l.ok = r.as_ref().err().is_none_or(|e| !broken(e));
                     match r {
-                        Err(e) if network(&e) && tries < self.conn.retries => {
+                        Err(e) if network(&e) && tries < self.conn.retries && !self.closed.load(Ordering::Relaxed) => {
                             drop(l);
                             tries += 1;
                             std::thread::sleep(Duration::from_secs(self.conn.retry_wait as u64));
@@ -331,7 +370,12 @@ impl<T> Drop for Held<T> {
     fn drop(&mut self) {
         // The stream first (it finishes the transfer), then the session goes back.
         self.inner = None;
-        self.lease = None;
+        let Some(l) = self.lease.take() else { return };
+        let (pool, ok) = (l.pool.clone(), l.ok);
+        drop(l);
+        if !ok && pool.sessions() == 0 {
+            crate::links::dropped(&pool.conn.name);
+        }
     }
 }
 

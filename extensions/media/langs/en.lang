@@ -1,0 +1,8 @@
+media = Media player
+media_desc = Video and audio in the quick view (Ctrl+Q)
+media_start = Opened file
+media_first = First frame, paused
+media_play = Plays
+media_muted = Plays muted
+media_no_codec = No codec for this file
+media_no_video = No codec for the picture

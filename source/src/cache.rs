@@ -986,6 +986,8 @@ mod tests {
         fs::write(&src, [1; 200]).unwrap();
         let time = fs::metadata(&src).unwrap().modified().unwrap();
         let put = |to: &Path, byte: u8| {
+            // The change time of a file steps with the system clock, up to 16 ms at once.
+            std::thread::sleep(std::time::Duration::from_millis(20));
             let mut f = fs::OpenOptions::new().write(true).create(true).truncate(true).open(to).unwrap();
             io::Write::write_all(&mut f, &[byte; 200]).unwrap();
             f.set_modified(time).unwrap();

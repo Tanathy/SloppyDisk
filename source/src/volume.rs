@@ -140,6 +140,11 @@ pub struct Volume {
 }
 
 impl Volume {
+    /// Its devices as the queue and `speeds.ini` name them.
+    pub fn keys(&self) -> Vec<String> {
+        if self.disks.is_empty() { vec![self.id.clone()] } else { self.disks.iter().map(|d| format!("disk{d}")).collect() }
+    }
+
     /// Largest file the file system takes, if it has a small limit.
     pub fn max_file(&self) -> Option<u64> {
         let fs = self.fs.to_ascii_lowercase();
@@ -310,6 +315,20 @@ pub fn learn_peak(key: &str, rate: f64) {
     });
 }
 
+/// Stores what a speed test measured, in place of what was learned of the device.
+pub fn set_tested(key: &str, read: f64, write: f64) {
+    with_speeds(|v| {
+        let i = v.iter().position(|x| x.0 == key).unwrap_or_else(|| {
+            v.push((key.to_string(), Speed::default()));
+            v.len() - 1
+        });
+        let s = &mut v[i].1;
+        // A copy within the device goes at the pace of its slower direction.
+        *s = Speed { large: read.min(write), n_large: 1, read, write, peak: read.max(write), ..*s };
+        save_speeds(v);
+    });
+}
+
 /// Records the most a device can write; None: it wrote more than that, so the limit
 /// is not known.
 pub fn learn_write(key: &str, rate: Option<f64>) {
@@ -319,7 +338,8 @@ pub fn learn_write(key: &str, rate: Option<f64>) {
             v.len() - 1
         });
         let s = &mut v[i].1;
-        s.write = rate.map_or(0.0, |r| r.max(s.write));
+        // A lower one moves it: a speed test sees the drive's fast cache only.
+        s.write = rate.map_or(0.0, |r| if r > s.write { r } else { fold(s.write, 1, r) });
         save_speeds(v);
     });
 }
@@ -385,6 +405,7 @@ mod imp {
     }
 
     const DRIVE_REMOTE: u32 = 4;
+    const FILE_SUPPORTS_REMOTE_STORAGE: u32 = 0x100;
     const IOCTL_VOLUME_GET_VOLUME_DISK_EXTENTS: u32 = 0x0056_0000;
     const IOCTL_STORAGE_QUERY_PROPERTY: u32 = 0x002D_1400;
 
@@ -484,15 +505,19 @@ mod imp {
         let mut guid = [0u16; 128];
         // SAFETY: as above.
         let id = if unsafe { GetVolumeNameForVolumeMountPointW(rw.as_ptr(), guid.as_mut_ptr(), guid.len() as u32) } != 0 { string(&guid) } else { root_s.clone() };
-        let mut fs = [0u16; 64];
+        let (mut fs, mut flags) = ([0u16; 64], 0u32);
         // SAFETY: as above; unused outputs are null.
-        let fs = if unsafe { GetVolumeInformationW(rw.as_ptr(), std::ptr::null_mut(), 0, std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut(), fs.as_mut_ptr(), fs.len() as u32) } != 0 {
+        let fs = if unsafe { GetVolumeInformationW(rw.as_ptr(), std::ptr::null_mut(), 0, std::ptr::null_mut(), std::ptr::null_mut(), &mut flags, fs.as_mut_ptr(), fs.len() as u32) } != 0 {
             string(&fs)
         } else {
             String::new()
         };
         // SAFETY: valid NUL-terminated root.
-        let drive = unsafe { GetDriveTypeW(rw.as_ptr()) };
+        let mut drive = unsafe { GetDriveTypeW(rw.as_ptr()) };
+        // A cloud drive (Google Drive) claims to be a fixed disk on the first physical one.
+        if flags & FILE_SUPPORTS_REMOTE_STORAGE != 0 {
+            drive = DRIVE_REMOTE;
+        }
         let disks = if drive == DRIVE_REMOTE { Vec::new() } else { disks(&id) };
         let letter = root_s.trim_start_matches(r"\\?\").chars().next().filter(|c| c.is_ascii_alphabetic() && root_s.trim_start_matches(r"\\?\").get(1..2) == Some(":")).map(|c| c.to_ascii_uppercase());
         // The physical disk under it; optical and floppy drives have none: the letter itself.
@@ -547,6 +572,17 @@ mod tests {
         }
         let k = k.expect("no kind within 5 s");
         assert!(matches!(k, Kind::Nvme | Kind::Ssd | Kind::Hdd | Kind::Virtual), "system drive classified as {k:?}");
+    }
+
+    #[test]
+    fn a_test_fills_in_the_speeds() {
+        let key = "test-tested";
+        learn_peak(key, 900e6);
+        set_tested(key, 500e6, 400e6);
+        assert_eq!(speed(key), Some(Speed { large: 400e6, n_large: 1, read: 500e6, write: 400e6, peak: 500e6, ..Speed::default() }));
+        // Copies that reach less in the long run move the limit down.
+        learn_write(key, Some(200e6));
+        assert!((200e6..400e6).contains(&speed(key).unwrap().write));
     }
 
     #[test]

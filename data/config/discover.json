@@ -239,6 +239,34 @@
     "%LOCALAPPDATA%\\Programs\\VideoLAN\\VLC"
    ],
    "app_paths": "vlc.exe"
+  },
+  "preview": {
+   "first": [
+    "--start-paused",
+    "--no-one-instance",
+    "--no-qt-privacy-ask",
+    "--qt-minimal-view",
+    "--no-video-title-show",
+    "--no-qt-error-dialogs",
+    "%F"
+   ],
+   "play": [
+    "--no-one-instance",
+    "--no-qt-privacy-ask",
+    "--qt-minimal-view",
+    "--no-video-title-show",
+    "--no-qt-error-dialogs",
+    "%F"
+   ],
+   "muted": [
+    "--no-audio",
+    "--no-one-instance",
+    "--no-qt-privacy-ask",
+    "--qt-minimal-view",
+    "--no-video-title-show",
+    "--no-qt-error-dialogs",
+    "%F"
+   ]
   }
  },
  {
@@ -255,6 +283,25 @@
     "%ProgramFiles%\\mpv",
     "%ProgramFiles(x86)%\\mpv",
     "%LOCALAPPDATA%\\Programs\\mpv"
+   ]
+  },
+  "preview": {
+   "first": [
+    "--pause",
+    "--keep-open=yes",
+    "--force-window=yes",
+    "%F"
+   ],
+   "play": [
+    "--keep-open=yes",
+    "--force-window=yes",
+    "%F"
+   ],
+   "muted": [
+    "--mute=yes",
+    "--keep-open=yes",
+    "--force-window=yes",
+    "%F"
    ]
   }
  },
@@ -277,6 +324,27 @@
     "%ProgramFiles(x86)%\\K-Lite Codec Pack\\MPC-HC64",
     "%LOCALAPPDATA%\\Programs\\K-Lite Codec Pack\\MPC-HC64"
    ]
+  },
+  "preview": {
+   "first": [
+    "%F",
+    "/open",
+    "/new",
+    "/nofocus"
+   ],
+   "play": [
+    "%F",
+    "/play",
+    "/new",
+    "/nofocus"
+   ],
+   "muted": [
+    "%F",
+    "/play",
+    "/new",
+    "/nofocus",
+    "/mute"
+   ]
   }
  },
  {
@@ -297,6 +365,20 @@
     "%ProgramFiles%\\MPC-BE",
     "%ProgramFiles(x86)%\\MPC-BE",
     "%LOCALAPPDATA%\\Programs\\MPC-BE"
+   ]
+  },
+  "preview": {
+   "first": [
+    "%F",
+    "/open",
+    "/new",
+    "/nofocus"
+   ],
+   "play": [
+    "%F",
+    "/play",
+    "/new",
+    "/nofocus"
    ]
   }
  },

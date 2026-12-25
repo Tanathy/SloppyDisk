@@ -38,8 +38,6 @@ pub struct Settings {
     pub fields: [Vec<String>; 2],
     /// Saved column sets: (name, fields).
     pub views: Vec<(String, Vec<String>)>,
-    /// Fields discoveries found, most recent first.
-    pub learned: Vec<String>,
     /// Terminal font: a file path, or a font file name looked up in the system font folders. Empty: bundled.
     pub term_font: String,
     /// UI font (Proportional family): same lookup as `term_font`. Empty: bundled.
@@ -116,7 +114,6 @@ impl Settings {
             cols: [true; 4],
             fields: Default::default(),
             views: Vec::new(),
-            learned: Vec::new(),
             term_font: String::new(),
             ui_font: String::new(),
             copy: Default::default(),
@@ -167,7 +164,6 @@ impl Settings {
                     }
                     "cols" => s.cols = std::array::from_fn(|i| v.as_bytes().get(i) != Some(&b'0')),
                     "fields0" | "fields1" => s.fields[usize::from(k == "fields1")] = split_bar(v),
-                    "learned" => s.learned = split_bar(v),
                     "view" => {
                         let mut f = split_bar(v);
                         if !f.is_empty() {
@@ -241,7 +237,7 @@ impl Settings {
                 text.push_str(&format!("{k}={v}\n"));
             }
         }
-        text.push_str(&format!("fields0={}\nfields1={}\nlearned={}\n", self.fields[0].join("|"), self.fields[1].join("|"), self.learned.join("|")));
+        text.push_str(&format!("fields0={}\nfields1={}\n", self.fields[0].join("|"), self.fields[1].join("|")));
         for (n, f) in &self.views {
             text.push_str(&format!("view={n}|{}\n", f.join("|")));
         }

@@ -136,6 +136,7 @@ pub fn load(code: &str) {
     if let Ok(mut c) = CODE.write() {
         *c = code.to_string();
     }
+    crate::columns::invalidate();
 }
 
 /// Adds the texts of an extension installed while the app runs (`<dir>/langs`).

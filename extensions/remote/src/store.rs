@@ -97,6 +97,8 @@ pub struct Conn {
     /// seconds waited before each.
     pub retries: u32,
     pub retry_wait: u32,
+    /// Seconds between this connection's start and the next one's when several are connected at once.
+    pub next_wait: u32,
     /// Minutes an unused connection stays open; 0 = until disconnected by hand.
     pub idle_close: u32,
     /// SSH: try the keys of the running agent (Pageant, OpenSSH agent).
@@ -133,6 +135,7 @@ impl Conn {
             keepalive: 30,
             retries: 2,
             retry_wait: 5,
+            next_wait: 1,
             idle_close: 10,
             agent: true,
             kbd: true,
@@ -252,7 +255,7 @@ fn serialize(conns: &[Conn]) -> String {
     for c in conns {
         let b = |v: bool| if v { "1" } else { "0" };
         s.push_str(&format!(
-            "[{}]\nproto={}\nhost={}\nport={}\nuser={}\npassword={}\npath={}\nkey_file={}\npassive={}\nregion={}\npath_style={}\nhost_key={}\ntimeout={}\nkeepalive={}\nretries={}\nretry_wait={}\nidle_close={}\nagent={}\nkbd={}\ncompress={}\nscp_fallback={}\nkex={}\n\n",
+            "[{}]\nproto={}\nhost={}\nport={}\nuser={}\npassword={}\npath={}\nkey_file={}\npassive={}\nregion={}\npath_style={}\nhost_key={}\ntimeout={}\nkeepalive={}\nretries={}\nretry_wait={}\nnext_wait={}\nidle_close={}\nagent={}\nkbd={}\ncompress={}\nscp_fallback={}\nkex={}\n\n",
             esc(&c.name),
             c.proto.key(),
             esc(&c.host),
@@ -269,6 +272,7 @@ fn serialize(conns: &[Conn]) -> String {
             c.keepalive,
             c.retries,
             c.retry_wait,
+            c.next_wait,
             c.idle_close,
             b(c.agent),
             b(c.kbd),
@@ -305,6 +309,7 @@ fn parse(text: &str) -> Vec<Conn> {
             "keepalive" => c.keepalive = val.parse().unwrap_or(30),
             "retries" => c.retries = val.parse().unwrap_or(2),
             "retry_wait" => c.retry_wait = val.parse().unwrap_or(5),
+            "next_wait" => c.next_wait = val.parse().unwrap_or(1),
             "idle_close" => c.idle_close = val.parse().unwrap_or(10),
             "agent" => c.agent = val == "1",
             "kbd" => c.kbd = val == "1",
@@ -327,7 +332,7 @@ mod tests {
         c.proto = Proto::S3;
         c.password = "p=w\\x".into();
         c.path_style = true;
-        (c.timeout, c.keepalive, c.agent, c.compress, c.kex) = (40, 0, false, true, "curve25519-sha256,ecdh-sha2-nistp256".into());
+        (c.timeout, c.next_wait, c.keepalive, c.agent, c.compress, c.kex) = (40, 7, 0, false, true, "curve25519-sha256,ecdh-sha2-nistp256".into());
         assert_eq!(parse(&serialize(std::slice::from_ref(&c))), vec![c]);
     }
 }

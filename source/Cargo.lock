@@ -797,10 +797,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "ext_media"
+version = "0.1.0"
+dependencies = [
+ "guirust",
+ "sc_api",
+ "sc_net",
+ "windows 0.58.0",
+ "windows-core 0.58.0",
+]
+
+[[package]]
 name = "ext_metadata"
 version = "0.1.0"
 dependencies = [
  "sc_api",
+ "windows 0.58.0",
 ]
 
 [[package]]
@@ -2798,7 +2810,7 @@ dependencies = [
 
 [[package]]
 name = "sc_api"
-version = "0.11.0"
+version = "0.12.0"
 dependencies = [
  "guirust",
 ]

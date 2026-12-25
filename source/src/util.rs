@@ -63,7 +63,7 @@ pub fn exe_dir() -> PathBuf {
 
 pub const APP_NAME: &str = "Sloppy Disk";
 /// Shown version; Cargo needs semver, this one is the release name.
-pub const VERSION: &str = "0.89e";
+pub const VERSION: &str = "0.89g";
 pub const AUTHOR: &str = "Tanathy";
 pub const DONATE_URL: &str = "https://ko-fi.com/tanathy";
 

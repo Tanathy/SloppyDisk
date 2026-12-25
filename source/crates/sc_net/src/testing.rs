@@ -91,6 +91,7 @@ static HOST: sc_api::Host = sc_api::Host {
     request_repaint: || {},
     mapped_drives: Vec::new,
     config_file: |n| std::env::temp_dir().join(format!("sc_picture_{n}")),
+    players: |_| Vec::new(),
 };
 
 pub fn host() {

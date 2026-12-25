@@ -179,8 +179,7 @@ fn route_of(sources: &[PathBuf], dest: Option<&Path>, mv: bool) -> Route {
     let instant = mv && vols.len() == 1;
     let mut devices: Vec<Dev> = Vec::new();
     for (v, read, write) in &vols {
-        let keys: Vec<String> = if v.disks.is_empty() { vec![v.id.clone()] } else { v.disks.iter().map(|d| format!("disk{d}")).collect() };
-        for key in keys {
+        for key in v.keys() {
             match devices.iter_mut().find(|d| d.key == key) {
                 Some(d) => {
                     d.read |= read;
@@ -688,9 +687,25 @@ impl Jobs {
             }
         }
         for x in &mut out {
+            x.learned = x.learned.min(self.fed(&x.key));
             x.over = matches!(x.limit, Limit::Hand(_)) && x.active > capacity(x.kind) && slowed(x);
         }
         out
+    }
+
+    /// The most the other devices of its running jobs can move to or from device `key`:
+    /// a fast drive beside slow ones is not overloaded. Infinite when not known.
+    fn fed(&self, key: &str) -> f64 {
+        let mut others: Vec<(&str, f64)> = Vec::new();
+        for t in self.tasks.iter().filter(|t| t.state() == State::Running && t.devices().iter().any(|d| d.key == key)) {
+            let speed = |d: &Dev| crate::volume::speed(&d.key).map_or(0.0, |s| s.peak);
+            let slowest = t.devices().iter().filter(|d| d.key != key).map(|d| (d.key.as_str(), speed(d))).filter(|o| o.1 > 0.0).min_by(|a, b| a.1.total_cmp(&b.1));
+            let Some(o) = slowest else { return f64::INFINITY };
+            if !others.iter().any(|x| x.0 == o.0) {
+                others.push(o);
+            }
+        }
+        if others.is_empty() { f64::INFINITY } else { others.iter().map(|o| o.1).sum() }
     }
 
     /// Starts queued jobs, sends the excess of a device back to the queue, samples
@@ -766,6 +781,7 @@ impl Jobs {
         });
         self.notes.retain(|n| n.2 > now);
         self.drives = self.loads(now);
+        crate::speedtest::set_busy(self.drives.iter().filter(|d| d.active > 0).map(|d| d.key.clone()).collect());
         if self.tasks.is_empty() {
             self.window = false;
             self.finished = (0, 0);
@@ -1397,6 +1413,30 @@ mod tests {
         jobs.park(&mut d, now);
         assert_eq!(states(&jobs), [State::Waiting, State::Running]);
         assert_eq!((d[source].n, d[source].idle, d[source].writes), (1, 0, 1));
+        stop.store(true, Ordering::Relaxed);
+        while !jobs.is_empty() {
+            std::thread::sleep(Duration::from_millis(10));
+            jobs.poll(&rp());
+        }
+    }
+
+    /// A fast drive that slow ones feed is not overloaded.
+    #[test]
+    fn slow_sources_do_not_overload_a_fast_drive() {
+        let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let mut jobs = Jobs::default();
+        let (fast, a, b) = ("test-fed-f", "test-fed-a", "test-fed-b");
+        for (k, v) in [(fast, 3000e6), (a, 100e6), (b, 150e6)] {
+            crate::volume::set_tested(k, v, v);
+        }
+        for slow in [a, b] {
+            fake(&mut jobs, &[(fast, Kind::Nvme), (slow, Kind::Hdd)], &stop);
+        }
+        jobs.poll(&rp());
+        assert_eq!(states(&jobs), [State::Running; 2]);
+        assert_eq!(jobs.fed(fast), 250e6);
+        assert_eq!(jobs.loads(Instant::now()).iter().find(|d| d.key == fast).unwrap().learned, 250e6);
+        assert_eq!(jobs.fed(a), 3000e6);
         stop.store(true, Ordering::Relaxed);
         while !jobs.is_empty() {
             std::thread::sleep(Duration::from_millis(10));

@@ -1,0 +1,8 @@
+media = Mediaspeler
+media_desc = Video en audio in de snelle weergave (Ctrl+Q)
+media_start = Geopend bestand
+media_first = Eerste beeld, gepauzeerd
+media_play = Speelt af
+media_muted = Speelt gedempt af
+media_no_codec = Geen codec voor dit bestand
+media_no_video = Geen codec voor het beeld

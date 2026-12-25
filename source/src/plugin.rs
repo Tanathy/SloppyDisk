@@ -25,6 +25,7 @@ static HOST: sc_api::Host = sc_api::Host {
     request_repaint,
     mapped_drives: crate::util::mapped_drives,
     config_file: crate::util::config_file,
+    players: crate::discover::players,
 };
 
 static LOAD_ERRORS: Mutex<Vec<String>> = Mutex::new(Vec::new());
@@ -71,6 +72,7 @@ pub fn add(dir: &Path) -> bool {
     let Some(p) = instantiate(x) else { return false };
     all.push(p);
     drop(all);
+    crate::columns::invalidate();
     notify();
     true
 }
@@ -130,6 +132,7 @@ pub fn generation() -> u64 {
 /// Ids switched off in the preferences (`ext_disabled`).
 pub fn set_disabled(ids: &[String]) {
     *DISABLED.lock().unwrap_or_else(|e| e.into_inner()) = ids.to_vec();
+    crate::columns::invalidate();
 }
 
 pub fn enabled() -> impl Iterator<Item = &'static dyn Plugin> {
@@ -139,6 +142,10 @@ pub fn enabled() -> impl Iterator<Item = &'static dyn Plugin> {
 
 pub fn list(path: &Path) -> Option<std::io::Result<Vec<VEntry>>> {
     enabled().find_map(|p| p.list(path))
+}
+
+pub fn enter(path: &Path) {
+    enabled().for_each(|p| p.enter(path));
 }
 
 pub fn delete(items: &[PathBuf]) -> Option<std::io::Result<()>> {
@@ -168,8 +175,17 @@ pub fn preview(file: &Path, dir: &Path) -> Option<(String, PreviewJob)> {
 
 /// An enabled extension's quick view shows files with this extension (any case).
 pub fn viewable(ext: &str) -> bool {
+    viewer_of(ext).is_some()
+}
+
+/// The same for pictures only: they have thumbnails.
+pub fn picture(ext: &str) -> bool {
+    viewer_of(ext).is_some_and(|p| !p.plays())
+}
+
+fn viewer_of(ext: &str) -> Option<&'static dyn Plugin> {
     let ext = ext.to_lowercase();
-    enabled().any(|p| p.view_formats().contains(&ext.as_str()))
+    enabled().find(|p| p.view_formats().contains(&ext.as_str()))
 }
 
 /// A thumbnail by the first enabled extension that shows such files.
@@ -178,9 +194,11 @@ pub fn thumbnail(file: &Path, side: u32) -> Option<(Vec<u8>, u32, u32)> {
     enabled().filter(|p| p.view_formats().contains(&ext.as_str())).find_map(|p| p.thumbnail(file, side))
 }
 
-/// The quick view of the first enabled extension that has one.
-pub fn new_viewer() -> Option<Box<dyn Viewer>> {
-    enabled().find_map(|p| p.viewer())
+/// The id of the extension whose quick view shows files with this extension, and a new
+/// view unless `now` is its own already.
+pub fn viewer_for(ext: &str, now: Option<&str>) -> Option<(&'static str, Option<Box<dyn Viewer>>)> {
+    let p = viewer_of(ext)?;
+    Some((p.id(), if now == Some(p.id()) { None } else { p.viewer() }))
 }
 
 pub fn roots() -> Vec<(String, PathBuf)> {

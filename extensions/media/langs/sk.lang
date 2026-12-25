@@ -1,0 +1,8 @@
+media = Prehrávač médií
+media_desc = Video a zvuk v rýchlom náhľade (Ctrl+Q)
+media_start = Otvorený súbor
+media_first = Prvá snímka, pozastavené
+media_play = Prehrá sa
+media_muted = Prehrá sa bez zvuku
+media_no_codec = Pre tento súbor chýba kodek
+media_no_video = Pre obraz chýba kodek
