@@ -11,6 +11,8 @@ crate-type = ["cdylib"]
 
 [dependencies]
 sc_api = { path = "../../source/crates/sc_api" }
+
+[target.'cfg(windows)'.dependencies]
 windows = { version = "0.58", features = [
     "Win32_Foundation",
     "Win32_Security",
@@ -28,3 +30,6 @@ windows = { version = "0.58", features = [
     "Win32_System_Variant",
     "Win32_UI_Shell_PropertiesSystem",
 ] }
+
+[target.'cfg(not(windows))'.dependencies]
+libc = "0.2"

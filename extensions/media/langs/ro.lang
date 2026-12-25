@@ -6,3 +6,4 @@ media_play = Redare
 media_muted = Redare fără sunet
 media_no_codec = Niciun codec pentru acest fișier
 media_no_video = Niciun codec pentru imagine
+media_no_gstreamer = Lipsește GStreamer sau modulele sale (base, good, libav)

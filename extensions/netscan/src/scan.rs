@@ -3,7 +3,7 @@
 //! maker, web pages, banners, well-known TCP ports).
 
 use crate::probe::{self, Mdns, Upnp, Web};
-use crate::win;
+use crate::sys;
 use std::collections::HashMap;
 use std::net::{Ipv4Addr, SocketAddr, TcpStream};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -188,7 +188,7 @@ pub struct State {
     pub finished: AtomicBool,
 }
 
-pub fn run(a: win::Adapter, st: Arc<State>) {
+pub fn run(a: sys::Adapter, st: Arc<State>) {
     let list = hosts(a.ip, a.mask);
     st.total.store(list.len(), Ordering::Relaxed);
     let next = AtomicUsize::new(0);
@@ -261,7 +261,7 @@ pub fn watch(hosts: Vec<(Ipv4Addr, bool)>, w: Arc<Watch>) {
             std::thread::sleep(Duration::from_millis(100));
         }
         let up: Vec<(Ipv4Addr, bool)> = std::thread::scope(|s| {
-            let hs: Vec<_> = hosts.iter().map(|&(ip, icmp)| s.spawn(move || (ip, if icmp { win::ping(ip, Duration::from_secs(1)).is_some() } else { win::arp(ip).is_some() }))).collect();
+            let hs: Vec<_> = hosts.iter().map(|&(ip, icmp)| s.spawn(move || (ip, if icmp { sys::ping(ip, Duration::from_secs(1)).is_some() } else { sys::arp(ip).is_some() }))).collect();
             hs.into_iter().filter_map(|h| h.join().ok()).collect()
         });
         let mut down = w.down.lock().unwrap_or_else(|e| e.into_inner());
@@ -272,7 +272,7 @@ pub fn watch(hosts: Vec<(Ipv4Addr, bool)>, w: Arc<Watch>) {
             if ok {
                 changed |= down.remove(&ip).is_some();
             } else if *m >= MISSES && !down.contains_key(&ip) {
-                down.insert(ip, win::clock());
+                down.insert(ip, sys::clock());
                 changed = true;
             }
         }
@@ -283,10 +283,10 @@ pub fn watch(hosts: Vec<(Ipv4Addr, bool)>, w: Arc<Watch>) {
 }
 
 /// One address; None: nothing answered.
-pub fn probe(ip: Ipv4Addr, a: &win::Adapter) -> Option<Node> {
+pub fn probe(ip: Ipv4Addr, a: &sys::Adapter) -> Option<Node> {
     let this = ip == a.ip;
-    let mac = if this { Some(a.mac) } else { win::arp(ip) };
-    let echo = if this { None } else { win::ping(ip, Duration::from_millis(700)) };
+    let mac = if this { Some(a.mac) } else { sys::arp(ip) };
+    let echo = if this { None } else { sys::ping(ip, Duration::from_millis(700)) };
     if !this && mac.is_none() && echo.is_none() {
         return None;
     }
@@ -299,10 +299,10 @@ pub fn probe(ip: Ipv4Addr, a: &win::Adapter) -> Option<Node> {
 }
 
 /// Everything but the hardware address: names, services, ports, pages, banners.
-pub fn inspect(ip: Ipv4Addr, echo: Option<win::Echo>) -> Node {
+pub fn inspect(ip: Ipv4Addr, echo: Option<sys::Echo>) -> Node {
     let (ports, name, mdns, netbios) = std::thread::scope(|s| {
         let p = s.spawn(|| open_ports(ip, Duration::from_millis(900)));
-        let n = s.spawn(|| win::reverse(ip));
+        let n = s.spawn(|| sys::reverse(ip));
         let m = s.spawn(|| probe::mdns(ip));
         let b = s.spawn(|| probe::netbios(ip));
         (p.join().unwrap_or_default(), n.join().ok().flatten(), m.join().ok().flatten(), b.join().ok().flatten())
@@ -392,9 +392,9 @@ mod tests {
 
     #[test]
     fn this_computer_is_found() {
-        let Some(a) = win::adapters().into_iter().find(|a| a.gateway.is_some()) else { return };
+        let Some(a) = sys::adapters().into_iter().find(|a| a.gateway.is_some()) else { return };
         let n = probe(a.ip, &a).unwrap();
         assert!(n.this && n.mac == Some(a.mac));
-        assert!(win::ping(Ipv4Addr::LOCALHOST, Duration::from_secs(1)).is_some());
+        assert!(sys::ping(Ipv4Addr::LOCALHOST, Duration::from_secs(1)).is_some());
     }
 }

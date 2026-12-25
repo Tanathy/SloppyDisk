@@ -1,0 +1,177 @@
+//! What the app asks of the Linux desktop.
+
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Component, Path, PathBuf};
+use std::process::{Command, Stdio};
+
+/// Attribute column: "rwxr-xr-x".
+pub fn fmt_attr(md: &std::fs::Metadata, _name: &str) -> String {
+    let m = md.permissions().mode();
+    let mut s: Vec<u8> = (0..9).map(|i| if m & (0o400 >> i) != 0 { b"rwx"[i % 3] } else { b'-' }).collect();
+    // Set-user-id, set-group-id and sticky show in place of the x.
+    for (bit, at, c) in [(0o4000, 2, b's'), (0o2000, 5, b's'), (0o1000, 8, b't')] {
+        if m & bit != 0 {
+            s[at] = if s[at] == b'x' { c } else { c.to_ascii_uppercase() };
+        }
+    }
+    String::from_utf8(s).unwrap_or_default()
+}
+
+pub fn home() -> PathBuf {
+    std::env::var_os("HOME").map_or_else(|| "/".into(), PathBuf::from)
+}
+
+/// Without "." and "..", as a shell's `cd` takes them: up from a link is where the link is.
+pub fn absolute(p: &Path) -> PathBuf {
+    let mut out = PathBuf::new();
+    for c in p.components() {
+        match c {
+            Component::ParentDir => drop(out.pop()),
+            Component::CurDir => {}
+            c => out.push(c),
+        }
+    }
+    out
+}
+
+/// The user's folder for programs' data.
+pub fn user_data() -> PathBuf {
+    std::env::var_os("XDG_DATA_HOME").map(PathBuf::from).filter(|p| p.is_absolute()).unwrap_or_else(|| home().join(".local/share"))
+}
+
+/// Where fonts are installed.
+pub fn font_dirs() -> Vec<PathBuf> {
+    vec!["/usr/share/fonts".into(), "/usr/local/share/fonts".into(), user_data().join("fonts"), home().join(".fonts")]
+}
+
+/// Starts a program that lives on by itself.
+pub fn detach(c: &mut Command) -> std::io::Result<()> {
+    let mut child = c.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn()?;
+    // Somebody has to take the exit code, or the ended process stays in the list.
+    std::thread::spawn(move || child.wait());
+    Ok(())
+}
+
+/// Something the system can start: marked executable, and really a program or a script. On
+/// a disk without modes every file is marked.
+fn runs(p: &Path) -> bool {
+    use std::io::Read;
+    let mut head = [0; 4];
+    std::fs::metadata(p).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+        && std::fs::File::open(p).is_ok_and(|mut f| f.read(&mut head).is_ok())
+        && (head == *b"\x7fELF" || head.starts_with(b"#!"))
+}
+
+/// Opens a file with the desktop's default application, without blocking the UI.
+pub fn open_system(p: &Path) -> std::io::Result<()> {
+    if runs(p) {
+        return detach(Command::new(p).current_dir(p.parent().unwrap_or(p)));
+    }
+    detach(Command::new("xdg-open").arg(p))
+}
+
+pub fn open_editor(p: &Path) -> std::io::Result<()> {
+    detach(Command::new("xdg-open").arg(p))
+}
+
+/// Runs a command line in `dir` through the shell, detached.
+pub fn run_shell(line: &str, dir: &Path) -> std::io::Result<()> {
+    detach(Command::new("sh").args(["-c", line]).current_dir(dir))
+}
+
+/// No shares are mapped to letters here.
+pub fn to_drive_path(p: &Path) -> PathBuf {
+    p.to_path_buf()
+}
+
+pub fn mapped_drives() -> Vec<(char, String)> {
+    Vec::new()
+}
+
+/// A path as it stands in an address: `/a b` → `/a%20b`.
+pub fn percent(p: &Path) -> String {
+    use std::os::unix::ffi::OsStrExt;
+    let plain = |b: u8| b.is_ascii_alphanumeric() || b"-_.~/".contains(&b);
+    p.as_os_str().as_bytes().iter().map(|&b| if plain(b) { (b as char).to_string() } else { format!("%{b:02X}") }).collect()
+}
+
+/// An absolute path, or a file address as file managers write it.
+pub fn path_of(line: &str) -> Option<PathBuf> {
+    use std::os::unix::ffi::OsStringExt;
+    let line = line.trim_end_matches('\r');
+    let Some(uri) = line.strip_prefix("file://") else {
+        return line.starts_with('/').then(|| line.into());
+    };
+    // A host name may stand before the path.
+    let (b, mut out) = (&uri.as_bytes()[uri.find('/')?..], Vec::new());
+    let mut i = 0;
+    while i < b.len() {
+        let hex = |k: usize| (*b.get(i + k)? as char).to_digit(16);
+        match (b[i], hex(1), hex(2)) {
+            (b'%', Some(h), Some(l)) => {
+                out.push((h * 16 + l) as u8);
+                i += 3;
+            }
+            (c, ..) => {
+                out.push(c);
+                i += 1;
+            }
+        }
+    }
+    Some(std::ffi::OsString::from_vec(out).into())
+}
+
+/// Alt+Enter: the properties dialog of the desktop's own file manager (org.freedesktop.FileManager1).
+pub fn show_properties(path: &Path) -> Result<(), String> {
+    let mut c = Command::new("dbus-send");
+    c.args(["--session", "--dest=org.freedesktop.FileManager1", "/org/freedesktop/FileManager1", "org.freedesktop.FileManager1.ShowItemProperties"]);
+    c.args([format!("array:string:file://{}", percent(path)), "string:".into()]);
+    detach(&mut c).map_err(|e| format!("dbus-send: {e}"))
+}
+
+/// Starts a program (or opens a document) from a button: arguments, start folder, as root
+/// if `admin`. The window's state is up to the window manager.
+pub fn launch(file: &Path, args: &str, dir: &Path, _show: u8, admin: bool) -> Result<(), String> {
+    // A bare name is looked up in PATH.
+    if !runs(file) && file.components().count() > 1 {
+        return open_system(file).map_err(|e| e.to_string());
+    }
+    let mut c = Command::new(if admin { Path::new("pkexec") } else { file });
+    if admin {
+        c.arg(file);
+    }
+    c.args(crate::extensions::split_args(args)).current_dir(dir);
+    detach(&mut c).map_err(|e| format!("{}: {e}", file.display()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn modes_as_letters_and_what_can_run() {
+        let f = std::env::temp_dir().join(format!("sc_mode_{}", std::process::id()));
+        let set = |m| std::fs::set_permissions(&f, std::fs::Permissions::from_mode(m)).unwrap();
+        std::fs::write(&f, "#!/bin/sh\n").unwrap();
+        for (mode, text) in [(0o640, "rw-r-----"), (0o755, "rwxr-xr-x"), (0o4755, "rwsr-xr-x"), (0o1644, "rw-r--r-T")] {
+            set(mode);
+            assert_eq!(fmt_attr(&std::fs::metadata(&f).unwrap(), ""), text);
+            assert_eq!(runs(&f), mode & 0o100 != 0);
+        }
+        std::fs::write(&f, "a text").unwrap();
+        set(0o755);
+        assert!(!runs(&f), "marked, but no program");
+        std::fs::remove_file(&f).unwrap();
+        assert_eq!(absolute(Path::new("/a/b/./../../../c")), Path::new("/c"));
+        assert_eq!(percent(Path::new("/a b/ő%,c")), "/a%20b/%C5%91%25%2Cc");
+    }
+
+    #[test]
+    fn lines_become_paths() {
+        let p = PathBuf::from("/a b/ő%.txt");
+        assert_eq!(path_of("/a b/ő%.txt"), Some(p.clone()));
+        assert_eq!(path_of(&format!("file://{}\r", percent(&p))), Some(p.clone()));
+        assert_eq!(path_of("file://host/a%20b/%C5%91%25.txt"), Some(p));
+        assert_eq!((path_of("text"), path_of("")), (None, None));
+    }
+}

@@ -101,8 +101,8 @@ pub fn render(m: &Model, cam: &Camera, v: &View, look: &Look, stop: &AtomicBool)
         let (x0, x1) = ((lo[0] - 0.5).ceil().max(0.0), (hi[0] - 0.5).ceil().min(w as f32));
         let (y0, y1) = ((lo[1] - 0.5).ceil().max(0.0), (hi[1] - 0.5).ceil().min(h as f32));
         if x0 < x1 && y0 < y1 {
-            for b in y0 as usize / BAND..=(y1 as usize - 1) / BAND {
-                c.bins[b].push(id);
+            for b in &mut c.bins[y0 as usize / BAND..=(y1 as usize - 1) / BAND] {
+                b.push(id);
             }
         }
     };

@@ -1,6 +1,7 @@
 //! Win32 calls (iphlpapi, ws2_32, dnsapi, shell32): adapters, ICMP echo, ARP,
 //! reverse names and DNS records. No admin rights needed for any of them.
 
+use super::{Adapter, Echo, Rec, KINDS};
 use std::ffi::c_void;
 use std::net::Ipv4Addr;
 use std::time::Duration;
@@ -140,16 +141,6 @@ fn raw(ip: Ipv4Addr) -> u32 {
     u32::from_ne_bytes(ip.octets())
 }
 
-#[derive(Clone, Debug, PartialEq)]
-pub struct Adapter {
-    pub description: String,
-    pub mac: [u8; 6],
-    pub ip: Ipv4Addr,
-    pub mask: Ipv4Addr,
-    pub gateway: Option<Ipv4Addr>,
-    pub dhcp: Option<Ipv4Addr>,
-}
-
 /// IPv4 adapters with an address.
 pub fn adapters() -> Vec<Adapter> {
     let mut len = 0u32;
@@ -185,11 +176,6 @@ pub fn adapters() -> Vec<Adapter> {
         p = a.next;
     }
     out
-}
-
-pub struct Echo {
-    pub rtt: u32,
-    pub ttl: u8,
 }
 
 /// One ICMP echo; None: no answer in time (or unreachable).
@@ -242,15 +228,6 @@ pub fn reverse(ip: Ipv4Addr) -> Option<String> {
     let r = unsafe { GetNameInfoW(&sa, std::mem::size_of::<SockaddrIn>() as i32, host.as_mut_ptr(), host.len() as u32, std::ptr::null_mut(), 0, NI_NAMEREQD) };
     (r == 0).then(|| from_wide(host.as_ptr())).filter(|s| !s.is_empty() && s.parse::<Ipv4Addr>().is_err())
 }
-
-#[derive(Clone, Debug, PartialEq)]
-pub struct Rec {
-    pub kind: &'static str,
-    pub value: String,
-    pub ttl: u32,
-}
-
-pub const KINDS: [(u16, &str); 7] = [(1, "A"), (28, "AAAA"), (5, "CNAME"), (15, "MX"), (2, "NS"), (16, "TXT"), (12, "PTR")];
 
 /// The answer records of one query; Err: the DNS error code.
 pub fn dns(name: &str, kind: u16) -> Result<Vec<Rec>, i32> {

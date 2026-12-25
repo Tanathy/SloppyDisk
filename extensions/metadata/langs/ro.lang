@@ -48,3 +48,4 @@ md_g_message = Mesaj
 md_g_calendar = Calendar
 md_g_program = Program
 md_g_file = Fișier
+md_desc_linux = Datele din fișiere, pentru coloanele listei: fotografii (EXIF), audio, antetul programelor, drepturi (clic dreapta pe antetul coloanei).

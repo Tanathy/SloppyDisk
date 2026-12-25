@@ -6,3 +6,4 @@ media_play = Plays
 media_muted = Plays muted
 media_no_codec = No codec for this file
 media_no_video = No codec for the picture
+media_no_gstreamer = GStreamer or its plugins (base, good, libav) are missing

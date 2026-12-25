@@ -613,15 +613,7 @@ impl Panel {
     /// its old content and `error` is set.
     pub fn load(&mut self, path: &Path, focus: Option<&str>) -> Result<(), ()> {
         // A share mapped to a letter is shown under the letter, as in Explorer.
-        let mut mapped = crate::util::to_drive_path(path);
-        // "c:\" from a launcher's working folder: shown as "C:\" like everywhere else.
-        #[cfg(windows)]
-        {
-            let s = mapped.to_string_lossy();
-            if s.as_bytes().get(1) == Some(&b':') && s.as_bytes()[0].is_ascii_lowercase() {
-                mapped = PathBuf::from(format!("{}{}", s[..1].to_ascii_uppercase(), &s[1..]));
-            }
-        }
+        let mapped = crate::util::to_drive_path(path);
         let path = mapped.as_path();
         self.stop_branch();
         self.stop_load();
@@ -635,8 +627,11 @@ impl Panel {
         let (c2, s2) = (count.clone(), stop.clone());
         std::thread::spawn(move || {
             let r = fs::read_dir(&dir).map(|rd| read_listing(rd, &dir, hidden, key, &c2, &s2)).map_err(|e| e.to_string());
-            if let Some(c) = crate::drives::letter(&dir) {
-                crate::drives::report(c, r.is_ok());
+            if let Some(root) = crate::drives::root_of(&dir) {
+                // A folder that cannot be read says nothing about the drive.
+                if cfg!(windows) || r.is_ok() {
+                    crate::drives::report(&root, r.is_ok());
+                }
             }
             if !s2.load(Ordering::Relaxed) {
                 let _ = tx.send(Loaded::Dir(r));
@@ -1762,12 +1757,15 @@ impl Panel {
         let (c, lay) = (theme::p(), theme::l());
         let bar = r.height() / rows_of(slots) as f32;
         let h = lay.button_height;
+        // One may lie within another ("/" and "/media/x"): the nearest one is lit.
+        let here = roots.iter().filter(|(l, p)| self.path.starts_with(p) && (l != "~" || self.path == *p)).map(|r| &r.1).max_by_key(|p| p.as_os_str().len());
         for ((label, p), &(sx, row, w)) in roots.iter().zip(slots) {
-            let on = self.path.starts_with(p) && (label != "~" || self.path == *p);
+            let on = here == Some(p);
             // Slow drive: a faint tint of warn; a dead one is dimmed.
-            let health = crate::drives::letter(p).map(|l| {
+            let drive = crate::drives::root_of(p);
+            let health = drive.as_ref().map(|d| {
                 let rp = ui.repaint_handle();
-                crate::drives::state_or_probe(l, move || rp.request())
+                crate::drives::state_or_probe(d, move || rp.request())
             });
             let base = match health {
                 Some(crate::drives::State::Slow) => theme::mix(c.button, c.warn, 0.22),
@@ -1777,11 +1775,11 @@ impl Panel {
             let tint = if on && active { c.cursor_text } else if matches!(health, Some(crate::drives::State::Dead)) { c.text_dim } else { c.text };
             // A virtual root ("net:", "mtp:Phone/") may have its own icon: `root_<scheme>`.
             let scheme = p.to_str().and_then(|s| s.split_once(':')).map(|s| s.0).filter(|s| s.len() > 1);
-            // A drive letter: the icon of its kind (NVMe, pen drive, DVD writer...), found
+            // A drive: the icon of its kind (NVMe, pen drive, DVD writer...), found
             // on a thread; the plain drive icon until then and for a dead drive.
-            let kind = crate::drives::letter(p).filter(|_| !matches!(health, Some(crate::drives::State::Dead))).and_then(|l| {
+            let kind = drive.filter(|_| !matches!(health, Some(crate::drives::State::Dead))).and_then(|d| {
                 let rp = ui.repaint_handle();
-                crate::volume::kind_of_letter(l, move || rp.request())
+                crate::volume::kind_of(&d, move || rp.request())
             });
             let icon = scheme
                 .and_then(|s| icons.tinted(&format!("root_{s}"), tint))

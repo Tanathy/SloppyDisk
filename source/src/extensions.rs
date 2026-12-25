@@ -94,13 +94,11 @@ pub fn load_dir(dir: &Path) -> Option<Extension> {
     }
 }
 
-/// Splits a command template into program + args (double quotes group), then fills
-/// placeholders per token: %F file, %N file name, %P active folder, %T other folder,
-/// %S marked files (each as its own argument).
-pub fn expand(template: &str, file: &Path, dir: &Path, other: &Path, selected: &[PathBuf]) -> Vec<String> {
+/// Splits a command line at spaces; double quotes group.
+pub fn split_args(line: &str) -> Vec<String> {
     let mut tokens = Vec::new();
     let (mut cur, mut quoted, mut any) = (String::new(), false, false);
-    for ch in template.chars() {
+    for ch in line.chars() {
         match ch {
             '"' => {
                 quoted = !quoted;
@@ -118,9 +116,16 @@ pub fn expand(template: &str, file: &Path, dir: &Path, other: &Path, selected: &
     if any || !cur.is_empty() {
         tokens.push(cur);
     }
+    tokens
+}
+
+/// Splits a command template into program + args (double quotes group), then fills
+/// placeholders per token: %F file, %N file name, %P active folder, %T other folder,
+/// %S marked files (each as its own argument).
+pub fn expand(template: &str, file: &Path, dir: &Path, other: &Path, selected: &[PathBuf]) -> Vec<String> {
     let name = file.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-    let mut out = Vec::with_capacity(tokens.len());
-    for t in tokens {
+    let mut out = Vec::new();
+    for t in split_args(template) {
         if t == "%S" {
             out.extend(selected.iter().map(|p| p.to_string_lossy().into_owned()));
             continue;
@@ -140,7 +145,7 @@ pub fn spawn(args: &[String], dir: &Path) -> std::io::Result<()> {
     let Some((prog, rest)) = args.split_first() else {
         return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, "empty command"));
     };
-    std::process::Command::new(prog).args(rest).current_dir(dir).spawn().map(|_| ())
+    crate::util::detach(std::process::Command::new(prog).args(rest).current_dir(dir))
 }
 
 /// Runs `path` with an argument template (see `expand`) for `file`.
@@ -164,8 +169,11 @@ fn existing(candidates: &[Preset]) -> Vec<Preset> {
     v
 }
 
-/// External viewers that exist on this machine: (label, path, args).
+/// External viewers that exist on this machine: (label, path, args). Elsewhere the catalogue finds them.
 pub fn viewer_presets() -> Vec<Preset> {
+    if !cfg!(windows) {
+        return Vec::new();
+    }
     existing(
     &[
         ("IrfanView", r"C:\Program Files\IrfanView\i_view64.exe", "\"%F\""),
@@ -176,6 +184,9 @@ pub fn viewer_presets() -> Vec<Preset> {
 
 /// External editors that exist on this machine: (label, path, args).
 pub fn editor_presets() -> Vec<Preset> {
+    if !cfg!(windows) {
+        return Vec::new();
+    }
     existing(
     &[
         ("Notepad", "notepad.exe", "\"%F\""),

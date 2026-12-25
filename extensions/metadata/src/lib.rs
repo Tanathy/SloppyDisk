@@ -1,14 +1,20 @@
 //! Native extension (sc_api): what is written inside files, for the list's own
 //! columns (right-click the column header: discover, add, save as a view).
 //! Photos: EXIF (camera, date, author, GPS...) in JPEG, TIFF and PNG; PNG text
-//! chunks; audio: ID3v2/ID3v1 (MP3) and Vorbis comments (FLAC); programs: signature,
-//! header, rights. Everything else comes from Windows' property system. Only the
-//! headers are read, never the image or sound data.
+//! chunks; audio: ID3v2/ID3v1 (MP3) and Vorbis comments (FLAC); programs: header.
+//! What the system adds (rights, signatures, Windows' property system) is in `system`.
+//! Only the headers are read, never the image or sound data.
 
+#[cfg(windows)]
 mod access;
 mod pe;
+#[cfg(windows)]
 mod props;
+#[cfg(windows)]
 mod sign;
+#[cfg_attr(windows, path = "windows.rs")]
+#[cfg_attr(not(windows), path = "linux.rs")]
+mod system;
 
 use sc_api::{tr, Field, Plugin};
 use std::fs::File;
@@ -27,20 +33,18 @@ impl Plugin for Metadata {
         tr("md_name").into()
     }
     fn description(&self) -> String {
-        tr("md_desc").into()
+        tr(system::DESCRIPTION).into()
     }
     fn fields(&self) -> Vec<Field> {
-        let own = OWN.iter().map(|&(key, group, _)| Field { key: key.into(), label: tr(key).into(), group: tr(group).into() });
-        // What Windows calls the same is one field with ours.
-        let theirs = props::all().iter().filter(|p| !OWN.iter().any(|o| o.2.contains(&p.name.as_str())));
-        own.chain(theirs.map(|p| Field { key: p.name.clone(), label: p.label.clone(), group: tr(props::group(&p.name)).into() })).collect()
+        let own = OWN.iter().filter(|o| system::has(o.0)).map(|&(key, group, _)| Field { key: key.into(), label: tr(key).into(), group: tr(group).into() });
+        own.chain(system::fields()).collect()
     }
     fn metadata(&self, file: &Path, want: &[String]) -> Vec<(String, String)> {
         let wants = |k: &str| want.is_empty() || want.iter().any(|w| w == k);
         let ext = file.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
         let mut f = Fields::default();
-        if in_cloud(file) {
-            access::read(file, |k| k != "md_source" && !want.is_empty() && wants(k), &mut f);
+        if system::in_cloud(file) {
+            system::access(file, &|k| k != "md_source" && !want.is_empty() && wants(k), &mut f);
             return f.0;
         }
         let own_reader = OWN.iter().any(|o| o.1 != "md_g_program" && o.1 != "md_g_file" && wants(o.0));
@@ -51,35 +55,21 @@ impl Plugin for Metadata {
                 "png" => png(&mut h, &mut f),
                 "mp3" => mp3(&mut h, &mut f),
                 "flac" => flac(&mut h, &mut f),
-                _ => Ok(()),
+                _ => system::content(&ext, &mut h, &mut f),
             };
         }
         if let Some(mut h) = (PROGRAMS.contains(&ext.as_str()) && pe::FIELDS.iter().any(|k| wants(k))).then(|| File::open(file).ok()).flatten() {
-            let _ = pe::read(file, &mut h, &mut f);
+            let _ = pe::read(&mut h, &mut f);
         }
-        if (PROGRAMS.contains(&ext.as_str()) || SIGNED.contains(&ext.as_str())) && sign::FIELDS.iter().any(|k| wants(k)) {
-            sign::read(file, &mut f);
-        }
-        access::read(file, |k| if want.is_empty() { k == "md_source" } else { wants(k) }, &mut f);
-        windows_values(file, want, &mut f);
+        system::access(file, &|k| if want.is_empty() { k == "md_source" } else { wants(k) }, &mut f);
+        system::values(file, &ext, want, &mut f);
         f.0.retain(|(k, _)| wants(k));
         f.0
     }
 }
 
-/// Its content is not on this PC: reading it would download it.
-fn in_cloud(file: &Path) -> bool {
-    use std::os::windows::fs::MetadataExt;
-    use windows::Win32::Storage::FileSystem::{FILE_ATTRIBUTE_OFFLINE, FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS, FILE_ATTRIBUTE_RECALL_ON_OPEN};
-    let far = FILE_ATTRIBUTE_OFFLINE | FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS | FILE_ATTRIBUTE_RECALL_ON_OPEN;
-    std::fs::symlink_metadata(file).is_ok_and(|m| m.file_attributes() & far.0 != 0)
-}
-
 /// Files with a PE header.
 const PROGRAMS: &[&str] = &["exe", "dll", "sys", "ocx", "scr", "cpl", "efi", "mui"];
-/// Others that can be signed.
-const SIGNED: &[&str] = &["msi", "msix", "appx", "msixbundle", "appxbundle", "cab", "cat", "msu", "msp", "ps1", "psm1", "psd1", "vbs", "js"];
-
 /// (key, group, the properties of Windows that tell the same).
 const OWN: &[(&str, &str, &[&str])] = &[
     ("md_title", "md_g_general", &["System.Title"]),
@@ -114,30 +104,6 @@ const OWN: &[(&str, &str, &[&str])] = &[
     ("md_acl", "md_g_file", &[]),
     ("md_source", "md_g_file", &[]),
 ];
-
-/// The properties of Windows: those asked for, and those that fill in for a field of
-/// ours the file's own reader did not find.
-fn windows_values(file: &Path, want: &[String], f: &mut Fields) {
-    let missing: Vec<_> = OWN.iter().filter(|o| !o.2.is_empty() && (want.is_empty() || want.iter().any(|w| w == o.0)) && !f.0.iter().any(|v| v.0 == o.0)).collect();
-    let used = |p: &props::Prop| missing.iter().any(|o| o.2.contains(&p.name.as_str()));
-    let pick: Vec<&props::Prop> = props::all().iter().filter(|p| used(p) || if want.is_empty() { props::telling(&p.name) } else { want.contains(&p.name) }).collect();
-    if pick.is_empty() {
-        return;
-    }
-    let vals = props::read(file, &pick);
-    let get = |k: &str| vals.iter().find(|v| v.0 == k).map(|v| v.1.as_str());
-    for o in &missing {
-        match o.0 {
-            "md_dimensions" => {
-                let video = get("System.Video.FrameWidth").zip(get("System.Video.FrameHeight")).map(|(w, h)| format!("{w} × {h}"));
-                f.put(o.0, video.or(get("System.Image.Dimensions").map(|d| d.replace(" x ", " × "))).unwrap_or_default());
-            }
-            _ => f.put(o.0, o.2.first().and_then(|k| get(k)).unwrap_or_default()),
-        }
-    }
-    let ours = |k: &str| OWN.iter().any(|o| o.2.contains(&k));
-    f.0.extend(vals.into_iter().filter(|v| !ours(v.0)).map(|(k, v)| (k.to_string(), v)));
-}
 
 /// (key, value); the first value of a field wins.
 #[derive(Default)]
@@ -526,11 +492,10 @@ fn vorbis(d: &[u8], f: &mut Fields) {
 }
 
 #[cfg(test)]
-mod tests {
+pub mod tests {
     use super::*;
-    use std::path::PathBuf;
 
-    fn test_host() {
+    pub fn test_host() {
         static HOST: sc_api::Host = sc_api::Host {
             tr: |k| k,
             palette: || unreachable!(),
@@ -539,6 +504,7 @@ mod tests {
             notify: || {},
             request_repaint: || {},
             mapped_drives: Vec::new,
+            trash: |_| Ok(()),
             config_file: |n| std::env::temp_dir().join(n),
             players: |_| Vec::new(),
         };
@@ -583,41 +549,8 @@ mod tests {
         b
     }
 
-    fn get<'a>(f: &'a Fields, k: &str) -> &'a str {
+    pub(crate) fn get<'a>(f: &'a Fields, k: &str) -> &'a str {
         f.0.iter().find(|(n, _)| n == k).map_or("", |(_, v)| v.as_str())
-    }
-
-    /// Windows' own program, a signed library with a byte changed, and this test (not signed).
-    /// Virus scanners take a changed system program, or one with a download address, for malware.
-    #[test]
-    fn signature_header_and_rights_of_programs() {
-        test_host();
-        let own = std::env::current_exe().unwrap();
-        let system = PathBuf::from(std::env::var_os("SystemRoot").unwrap()).join("explorer.exe");
-        let changed = std::env::temp_dir().join(format!("sc_md_{}.dll", std::process::id()));
-        let mut b = std::fs::read(system.with_file_name("System32").join("vcruntime140.dll")).unwrap();
-        b[0x1000] ^= 1;
-        std::fs::write(&changed, b).unwrap();
-        let read = |file: &Path, want: &[&str]| Fields(Metadata.metadata(file, &want.iter().map(|w| w.to_string()).collect::<Vec<_>>()));
-        let f = read(&system, &["md_sig", "md_signer", "md_arch", "md_rights"]);
-        assert_eq!((get(&f, "md_sig"), get(&f, "md_signer")), ("md_sig_ok", "Microsoft Windows"));
-        assert!(!get(&f, "md_arch").is_empty() && !get(&f, "md_rights").is_empty());
-        assert_eq!(f.0.len(), 4, "only what was asked for");
-        let f = read(&changed, &["md_sig"]);
-        std::fs::remove_file(&changed).unwrap();
-        assert!(!["", "md_sig_ok", "md_sig_none"].contains(&get(&f, "md_sig")), "{:?}", f.0);
-        assert_eq!(get(&read(&own, &["md_sig"]), "md_sig"), "md_sig_none");
-    }
-
-    #[test]
-    fn where_a_download_came_from() {
-        test_host();
-        let file = std::env::temp_dir().join(format!("sc_md_{}.txt", std::process::id()));
-        std::fs::write(&file, "text").unwrap();
-        std::fs::write(format!("{}:Zone.Identifier", file.display()), "[ZoneTransfer]\r\nZoneId=3\r\nHostUrl=https://example.com/a.txt\r\n").unwrap();
-        let f = Fields(Metadata.metadata(&file, &["md_source".to_string()]));
-        std::fs::remove_file(&file).unwrap();
-        assert!(get(&f, "md_source").contains("example.com"), "{:?}", f.0);
     }
 
     /// Every field has a name and a group; what Windows calls the same is there once.
@@ -625,7 +558,7 @@ mod tests {
     fn fields_to_choose_from() {
         test_host();
         let f = Metadata.fields();
-        assert!(f.len() > 100 && f.iter().all(|f| !f.label.is_empty() && f.group.starts_with("md_g_")));
+        assert!(f.len() > if cfg!(windows) { 100 } else { 20 } && f.iter().all(|f| !f.label.is_empty() && f.group.starts_with("md_g_")));
         assert!(!f.iter().any(|f| f.key == "System.Photo.DateTaken"));
     }
 
@@ -678,20 +611,5 @@ mod tests {
         has(m("c.mp3"), "md_artist", "Band");
         has(m("d.flac"), "md_artist", "Duo");
         std::fs::remove_dir_all(&dir).unwrap();
-    }
-
-    /// The columns Windows offers: cargo test columns_here -- --ignored --nocapture
-    #[test]
-    #[ignore]
-    fn columns_here() {
-        for p in props::all() {
-            println!("{} | {}", p.name, p.label);
-        }
-        for f in std::env::var("SC_FILES").unwrap_or_default().split(';').filter(|f| !f.is_empty()) {
-            let t = std::time::Instant::now();
-            let v = Metadata.metadata(Path::new(f), &[]);
-            let ms = t.elapsed().as_millis();
-            println!("== {f} {ms} ms\n{v:?}\n{:?}", Metadata.metadata(Path::new(f), &["md_rights".into(), "md_acl".into()]));
-        }
     }
 }

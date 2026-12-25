@@ -474,10 +474,10 @@ mod tests {
         let mut s: u32 = 12345;
         let mut out = img.clone();
         for p in out.pixels_mut() {
-            for c in 0..3 {
+            for c in &mut p.0 {
                 s = s.wrapping_mul(1103515245).wrapping_add(12345);
                 let d = ((s >> 16) % (2 * amp as u32 + 1)) as i32 - amp;
-                p.0[c] = (p.0[c] as i32 + d).clamp(0, 255) as u8;
+                *c = (*c as i32 + d).clamp(0, 255) as u8;
             }
         }
         out

@@ -1300,10 +1300,11 @@ mod tests {
         t.kind = JobKind::Delete;
         t.retry = None;
         t.trash = Some(true);
+        t.from = "D:/src".into();
         let used = trf("in_use_by", &["app.exe"]);
-        t.progress.engine.problem(std::path::Path::new(r"D:\src\p\locked.bin"), std::path::Path::new(r"D:\src\p"), used.clone());
+        t.progress.engine.problem(std::path::Path::new("D:/src/p/locked.bin"), std::path::Path::new("D:/src/p"), used.clone());
         let texts = h.viewport_texts(VIEWPORT, NARROW);
-        for want in [trf("not_deleted", &["1"]), r"p\locked.bin".into(), used] {
+        for want in [trf("not_deleted", &["1"]), "p/locked.bin".into(), used] {
             assert!(texts.contains(&want), "{want:?} missing in {texts:?}");
         }
         end(h, &stop);

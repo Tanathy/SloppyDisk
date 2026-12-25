@@ -6,3 +6,4 @@ media_play = Wird abgespielt
 media_muted = Wird stumm abgespielt
 media_no_codec = Kein Codec für diese Datei
 media_no_video = Kein Codec für das Bild
+media_no_gstreamer = GStreamer oder seine Plugins (base, good, libav) fehlen

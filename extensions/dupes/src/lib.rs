@@ -3,6 +3,8 @@
 //! part framed), finds cut-outs, and keeps the best of each group (most pixels).
 
 mod compare;
+#[cfg_attr(windows, path = "pick_windows.rs")]
+#[cfg_attr(not(windows), path = "pick_linux.rs")]
 mod pick;
 mod scan;
 
@@ -290,7 +292,7 @@ impl View {
                             if ui.small_button("×").clicked {
                                 drop = Some(i);
                             }
-                            if ui.button(tr("dup_browse")).clicked {
+                            if pick::available() && ui.button(tr("dup_browse")).clicked {
                                 browse = Some(i);
                             }
                             let w = ui.available_width();
@@ -672,38 +674,14 @@ fn move_to(paths: &[PathBuf], to: &Path, p: &(dyn JobProgress + 'static)) -> std
 
 /// To the recycle bin, one by one (progress and cancel per file).
 fn trash(paths: &[PathBuf], p: &(dyn JobProgress + 'static)) -> std::io::Result<()> {
-    use std::os::windows::ffi::OsStrExt;
-    #[repr(C)]
-    struct ShFileOp {
-        hwnd: isize,
-        func: u32,
-        from: *const u16,
-        to: *const u16,
-        flags: u16,
-        aborted: i32,
-        mappings: *mut std::ffi::c_void,
-        title: *const u16,
-    }
-    #[link(name = "shell32")]
-    extern "system" {
-        fn SHFileOperationW(op: *mut ShFileOp) -> i32;
-    }
-    const FO_DELETE: u32 = 3;
-    // Undo (= recycle bin), no dialogs of its own: the job shows progress.
-    const FLAGS: u16 = 0x40 | 0x10 | 0x4 | 0x400;
     p.set_total(paths.len().max(1) as u64);
     for path in paths {
         if p.cancelled() {
             return Err(std::io::Error::new(std::io::ErrorKind::Interrupted, tr("dup_cancelled")));
         }
         p.set_current(&path.to_string_lossy());
-        let mut from: Vec<u16> = path.as_os_str().encode_wide().collect();
-        from.extend([0, 0]);
-        let mut op = ShFileOp { hwnd: 0, func: FO_DELETE, from: from.as_ptr(), to: std::ptr::null(), flags: FLAGS, aborted: 0, mappings: std::ptr::null_mut(), title: std::ptr::null() };
-        // SAFETY: `op` and the buffer it points to live for the whole call.
-        let r = unsafe { SHFileOperationW(&mut op) };
-        if r != 0 || op.aborted != 0 {
-            return Err(std::io::Error::other(trf("dup_trash_failed", &[&path.to_string_lossy(), &format!("0x{r:X}")])));
+        if let Err(e) = (sc_api::host().trash)(path) {
+            return Err(std::io::Error::other(trf("dup_trash_failed", &[&path.to_string_lossy(), &e.to_string()])));
         }
         p.advance(1);
     }

@@ -50,9 +50,12 @@ pub fn players(start: &str) -> Vec<sc_api::Player> {
         .collect()
 }
 
+/// The part of a catalogue entry for this system.
+const SYSTEM: &str = if cfg!(windows) { "windows" } else { "linux" };
+
 /// Where the program of a catalogue entry is.
 fn installed(a: &Json) -> Option<PathBuf> {
-    let sys = a.get("windows");
+    let sys = a.get(SYSTEM);
     let exes: Vec<&str> = sys.get("exe").items().iter().map(Json::str).filter(|s| !s.is_empty()).collect();
     let dirs: Vec<PathBuf> = sys.get("dirs").items().iter().map(|d| expand(d.str())).collect();
     find(&exes, &dirs, sys.get("app_paths").str())
@@ -75,7 +78,7 @@ fn run_file(file: &std::path::Path) -> Result<Vec<App>, String> {
                 _ => None,
             })
             .collect();
-        if name.is_empty() || kinds.is_empty() || a.get("windows").is_null() {
+        if name.is_empty() || kinds.is_empty() || a.get(SYSTEM).is_null() {
             continue;
         }
         if let Some(path) = installed(a) {
@@ -121,7 +124,12 @@ fn find(exes: &[&str], dirs: &[PathBuf], app_paths: &str) -> Option<PathBuf> {
 }
 
 fn common_dirs() -> Vec<PathBuf> {
-    ["%USERPROFILE%\\scoop\\shims", "%ProgramData%\\chocolatey\\bin", "%LOCALAPPDATA%\\Microsoft\\WindowsApps"].iter().map(|s| expand(s)).collect()
+    const DIRS: &[&str] = if cfg!(windows) {
+        &["%USERPROFILE%\\scoop\\shims", "%ProgramData%\\chocolatey\\bin", "%LOCALAPPDATA%\\Microsoft\\WindowsApps"]
+    } else {
+        &["/snap/bin", "/var/lib/flatpak/exports/bin", "~/.local/share/flatpak/exports/bin"]
+    };
+    DIRS.iter().map(|s| expand(s)).collect()
 }
 
 /// `%VAR%` (Windows) and a leading `~` (home).
@@ -149,6 +157,12 @@ fn expand(s: &str) -> PathBuf {
     }
 }
 
+#[cfg(not(windows))]
+fn registry_app_path(_exe: &str) -> Option<PathBuf> {
+    None
+}
+
+#[cfg(windows)]
 fn registry_app_path(exe: &str) -> Option<PathBuf> {
     use std::os::windows::ffi::OsStrExt;
     #[link(name = "advapi32")]

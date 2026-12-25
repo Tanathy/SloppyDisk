@@ -6,3 +6,4 @@ media_play = Lecture
 media_muted = Lecture sans son
 media_no_codec = Aucun codec pour ce fichier
 media_no_video = Aucun codec pour l’image
+media_no_gstreamer = GStreamer ou ses greffons (base, good, libav) sont absents

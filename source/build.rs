@@ -7,15 +7,17 @@ use std::path::Path;
 fn main() {
     println!("cargo:rerun-if-changed=src/icon.png");
     println!("cargo:rerun-if-changed=build.rs");
-    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows") {
-        return;
-    }
     let png = image::load_from_memory(include_bytes!("src/icon.png")).unwrap().into_rgba8();
     let icon = |s: u32| image::imageops::resize(&png, s, s, FilterType::Lanczos3);
     let dir = std::env::var("OUT_DIR").unwrap();
     let dir = Path::new(&dir);
     for s in [32, 64] {
         std::fs::write(dir.join(format!("icon{s}.rgba")), icon(s).as_raw()).unwrap();
+    }
+    // The menu icon of the Linux package.
+    icon(256).save(dir.join("icon256.png")).unwrap();
+    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows") {
+        return;
     }
     embed(&ico(&[16, 24, 32, 48, 64, 256].map(icon)), &dir.join("app.res"));
 }
@@ -89,7 +91,7 @@ fn version_info() -> Vec<u8> {
         ("FileVersion", &env("CARGO_PKG_VERSION")),
         ("LegalCopyright", "© 2026 Tanathy"),
         ("ProductName", "Sloppy Disk"),
-        ("ProductVersion", "0.90a"),
+        ("ProductVersion", "0.90b"),
     ]
     .map(|(k, v)| block(k, true, &wide(v), &[]));
     // 0 = no language, 0x4b0 = UTF-16.

@@ -6,3 +6,4 @@ media_play = Elindul
 media_muted = Némítva indul
 media_no_codec = Ehhez a fájlhoz nincs kodek
 media_no_video = A képhez nincs kodek
+media_no_gstreamer = Hiányzik a GStreamer vagy a bővítményei (base, good, libav)

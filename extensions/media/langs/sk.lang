@@ -6,3 +6,4 @@ media_play = Prehrá sa
 media_muted = Prehrá sa bez zvuku
 media_no_codec = Pre tento súbor chýba kodek
 media_no_video = Pre obraz chýba kodek
+media_no_gstreamer = Chýba GStreamer alebo jeho zásuvné moduly (base, good, libav)

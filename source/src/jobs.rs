@@ -195,6 +195,9 @@ fn route_of(sources: &[PathBuf], dest: Option<&Path>, mv: bool) -> Route {
 
 /// The drive or share of a path: `C:\a\b` -> `C:\`, `\\host\share\x` -> `\\host\share\`.
 fn root(p: &str) -> String {
+    if cfg!(not(windows)) {
+        return crate::drives::root_of(Path::new(p)).map_or(String::new(), |r| r.display().to_string());
+    }
     Path::new(p).components().take_while(|c| matches!(c, std::path::Component::Prefix(_) | std::path::Component::RootDir)).collect::<PathBuf>().display().to_string()
 }
 
@@ -1200,8 +1203,12 @@ mod tests {
 
     #[test]
     fn route_shows_the_drive() {
-        assert_eq!(root(r"C:\a\b"), r"C:\");
-        assert_eq!(root(r"\\10.0.0.150\DEV\x\y"), r"\\10.0.0.150\DEV\");
+        if cfg!(windows) {
+            assert_eq!(root(r"C:\a\b"), r"C:\");
+            assert_eq!(root(r"\\10.0.0.150\DEV\x\y"), r"\\10.0.0.150\DEV\");
+        } else {
+            assert_eq!(root("/proc/self/x"), "/proc");
+        }
         assert_eq!(letter(r"C:\"), "C:");
         assert_eq!(letter(r"\\host\share\"), r"\\host\share\");
         assert_eq!(fmt_secs(247), "4:07");

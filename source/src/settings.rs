@@ -80,11 +80,11 @@ fn path() -> std::path::PathBuf {
 }
 
 fn default_viewer() -> String {
-    r"C:\Program Files\IrfanView\i_view64.exe".into()
+    if cfg!(windows) { r"C:\Program Files\IrfanView\i_view64.exe".into() } else { String::new() }
 }
 
 fn default_editor() -> String {
-    "notepad.exe".into()
+    if cfg!(windows) { "notepad.exe".into() } else { String::new() }
 }
 
 impl Settings {

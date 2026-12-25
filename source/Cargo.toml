@@ -3,11 +3,11 @@ name = "sloppydisk"
 version = "0.90.0"
 authors = ["Tanathy"]
 edition = "2021"
-description = "Fast, energy-efficient two-panel file manager for Windows"
+description = "Fast, energy-efficient two-panel file manager for Windows and Linux"
 
 [workspace]
 # Native extensions: each in ../extensions/<id>/ (sources + extension.ini), loaded at run time, built with the app.
-members = ["crates/sc_api", "crates/sc_vault", "crates/sc_net", "../extensions/hex", "../extensions/network", "../extensions/image_viewer", "../extensions/archive", "../extensions/remote", "../extensions/apitest", "../extensions/websocket", "../extensions/sockets", "../extensions/recovery", "../extensions/mtp", "../extensions/dupes", "../extensions/media", "../extensions/metadata", "../extensions/netscan", "../extensions/model_viewer"]
+members = ["crates/sc_api", "crates/sc_vault", "crates/sc_net", "crates/sc_gio", "../extensions/hex", "../extensions/network", "../extensions/image_viewer", "../extensions/archive", "../extensions/remote", "../extensions/apitest", "../extensions/websocket", "../extensions/sockets", "../extensions/recovery", "../extensions/mtp", "../extensions/dupes", "../extensions/media", "../extensions/metadata", "../extensions/netscan", "../extensions/model_viewer"]
 
 [dependencies]
 # Interface for native extensions (shared with the libraries in extensions/).
@@ -36,6 +36,10 @@ crc32fast = "1.5"
 [target.'cfg(windows)'.dependencies]
 drag = "2.2"
 raw-window-handle = "0.6"
+
+# File clones, attributes, signals: what std has no call for.
+[target.'cfg(not(windows))'.dependencies]
+libc = "0.2"
 
 # The README's pictures are drawn by a test (src/gallery.rs).
 [dev-dependencies]

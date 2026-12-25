@@ -1,71 +1,22 @@
-//! Raw access to a volume and its disk (needs administrator rights), and the
-//! partition table (MBR / GPT) read from the disk's first sectors.
+//! Raw access to a disk (needs administrator rights), and the partition table
+//! (MBR / GPT) read from the disk's first sectors.
 
-use std::ffi::c_void;
+#[cfg_attr(windows, path = "disk_windows.rs")]
+#[cfg_attr(not(windows), path = "disk_linux.rs")]
+mod system;
+
+pub use system::{denied, disk_of, drive_of, drives, drives_on, from_local, is_root, list_disks, local_time, root_dir};
+
 use crate::map::{Map, St};
 use std::fs::{File, OpenOptions};
 use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{mpsc, Arc, Mutex};
 use std::time::Duration;
+use system::{gone, physical, set_sparse, Device};
 
 /// One round of waiting for a read; after `ROUNDS` of them the drive is not answering.
 pub const READ_TIMEOUT: Duration = if cfg!(test) { Duration::from_secs(1) } else { Duration::from_secs(15) };
-
-#[link(name = "kernel32")]
-extern "system" {
-    fn CreateFileW(name: *const u16, access: u32, share: u32, sec: *mut c_void, disp: u32, flags: u32, tmpl: isize) -> isize;
-    fn ReadFile(h: isize, buf: *mut u8, n: u32, read: *mut u32, ov: *mut c_void) -> i32;
-    fn SetFilePointerEx(h: isize, dist: i64, new: *mut i64, method: u32) -> i32;
-    fn DeviceIoControl(h: isize, code: u32, inb: *const c_void, inn: u32, out: *mut c_void, outn: u32, ret: *mut u32, ov: *mut c_void) -> i32;
-    fn CloseHandle(h: isize) -> i32;
-    fn SetErrorMode(mode: u32) -> u32;
-    fn GetLogicalDrives() -> u32;
-    fn FileTimeToLocalFileTime(ft: *const u64, local: *mut u64) -> i32;
-    fn FileTimeToSystemTime(ft: *const u64, st: *mut [u16; 8]) -> i32;
-    fn SystemTimeToFileTime(st: *const [u16; 8], ft: *mut u64) -> i32;
-    fn LocalFileTimeToFileTime(local: *const u64, ft: *mut u64) -> i32;
-}
-
-/// "2024-03-15 14:02" in the computer's time zone.
-pub fn local_time(t: std::time::SystemTime) -> String {
-    let Ok(d) = t.duration_since(std::time::UNIX_EPOCH) else { return String::new() };
-    let ft = (d.as_secs() + 11_644_473_600) * 10_000_000;
-    let (mut local, mut st) = (0u64, [0u16; 8]);
-    // SAFETY: plain conversions between values on the stack.
-    if unsafe { FileTimeToLocalFileTime(&ft, &mut local) == 0 || FileTimeToSystemTime(&local, &mut st) == 0 } {
-        return String::new();
-    }
-    format!("{}-{:02}-{:02} {:02}:{:02}", st[0], st[1], st[3], st[4], st[5])
-}
-
-/// [year, month, day, hour, minute, second] in the computer's time zone (EXIF keeps camera time).
-pub fn from_local(v: [u16; 6]) -> Option<std::time::SystemTime> {
-    let st = [v[0], v[1], 0, v[2], v[3], v[4], v[5], 0];
-    let (mut l, mut ft) = (0u64, 0u64);
-    // SAFETY: plain conversions between values on the stack; Windows checks the fields.
-    if unsafe { SystemTimeToFileTime(&st, &mut l) == 0 || LocalFileTimeToFileTime(&l, &mut ft) == 0 } {
-        return None;
-    }
-    Some(std::time::UNIX_EPOCH + std::time::Duration::from_secs((ft / 10_000_000).checked_sub(11_644_473_600)?))
-}
-
-/// Drive letters Windows knows about.
-pub fn letters() -> Vec<char> {
-    // SAFETY: no arguments.
-    let mask = unsafe { GetLogicalDrives() };
-    (0..26u8).filter(|i| mask & (1 << i) != 0).map(|i| (b'A' + i) as char).collect()
-}
-
-/// Letters of the volumes on a disk, by where they start on it.
-pub fn letters_on(disk: u32) -> Vec<(char, u64)> {
-    letters().into_iter().filter_map(|c| Device::open(&format!("\\\\.\\{c}:")).ok()?.extent().ok().filter(|e| e.0 == disk).map(|e| (c, e.1))).collect()
-}
-
-/// The disk a drive letter is on.
-pub fn disk_of(letter: char) -> Option<u32> {
-    Device::open(&format!("\\\\.\\{letter}:")).ok()?.extent().ok().map(|e| e.0)
-}
 
 /// A physical disk present now.
 #[derive(Clone, Debug, PartialEq)]
@@ -74,35 +25,10 @@ pub struct DiskDesc {
     pub size: u64,
     pub model: String,
     pub bus: &'static str,
-    pub letters: Vec<char>,
+    /// What of it is mounted: "C:", "/home".
+    pub drives: Vec<String>,
     /// The drive takes TRIM: deleted files on it are usually zeroed already.
     pub trim: bool,
-}
-
-/// The physical disks present now, also those with no drive letter.
-pub fn list_disks() -> Vec<DiskDesc> {
-    let mut v = Vec::new();
-    let mut misses = 0;
-    for n in 0..64 {
-        let Ok(d) = Device::query(&physical(n)) else {
-            misses += 1;
-            // Numbers can have holes (an unplugged disk), but not long ones.
-            if misses > 16 {
-                break;
-            }
-            continue;
-        };
-        misses = 0;
-        let (model, bus) = d.describe();
-        let size = d.geometry_size();
-        if size == 0 {
-            continue;
-        }
-        let mut letters: Vec<char> = letters_on(n).into_iter().map(|x| x.0).collect();
-        letters.sort();
-        v.push(DiskDesc { n, size, model, bus, letters, trim: d.trim() });
-    }
-    v
 }
 
 /// Random access to a disk: unreadable sectors and the part past the end read as
@@ -292,166 +218,6 @@ pub fn boot_sector(b: &[u8]) -> Option<(&'static str, u64)> {
     None
 }
 
-pub struct Device(isize);
-
-// SAFETY: a file handle may be used from any thread; only one thread uses it at a time.
-unsafe impl Send for Device {}
-
-impl Device {
-    /// `\\.\C:` or `\\.\PhysicalDrive0`.
-    pub fn open(path: &str) -> io::Result<Device> {
-        Device::open_as(path, 0x8000_0000)
-    }
-
-    /// Opened for questions only (size, model): works without administrator rights.
-    fn query(path: &str) -> io::Result<Device> {
-        Device::open_as(path, 0)
-    }
-
-    fn open_as(path: &str, access: u32) -> io::Result<Device> {
-        const SHARE_RW: u32 = 3;
-        const OPEN_EXISTING: u32 = 3;
-        let w: Vec<u16> = path.encode_utf16().chain([0]).collect();
-        // SAFETY: plain Win32 calls with a valid, null-terminated name.
-        let h = unsafe {
-            SetErrorMode(0x0001 | 0x8000);
-            CreateFileW(w.as_ptr(), access, SHARE_RW, std::ptr::null_mut(), OPEN_EXISTING, 0, 0)
-        };
-        if h == -1 {
-            return Err(io::Error::last_os_error());
-        }
-        Ok(Device(h))
-    }
-
-    fn ioctl<T: Default>(&self, code: u32) -> io::Result<T> {
-        let mut out = T::default();
-        let mut ret = 0;
-        // SAFETY: `out` is a plain repr(C) value of the size passed.
-        let ok = unsafe { DeviceIoControl(self.0, code, std::ptr::null(), 0, &mut out as *mut T as *mut c_void, std::mem::size_of::<T>() as u32, &mut ret, std::ptr::null_mut()) };
-        if ok == 0 {
-            return Err(io::Error::last_os_error());
-        }
-        Ok(out)
-    }
-
-    fn ioctl_in(&self, code: u32, input: &[u8], out: &mut [u8]) -> io::Result<usize> {
-        let mut ret = 0;
-        // SAFETY: both buffers are valid for the lengths passed.
-        let ok = unsafe { DeviceIoControl(self.0, code, input.as_ptr() as *const c_void, input.len() as u32, out.as_mut_ptr() as *mut c_void, out.len() as u32, &mut ret, std::ptr::null_mut()) };
-        if ok == 0 {
-            return Err(io::Error::last_os_error());
-        }
-        Ok(ret as usize)
-    }
-
-    /// Whether the drive takes TRIM (StorageDeviceTrimProperty).
-    fn trim(&self) -> bool {
-        const IOCTL_STORAGE_QUERY_PROPERTY: u32 = 0x002D_1400;
-        let mut q = [0u8; 12];
-        q[0] = 8;
-        let mut out = [0u8; 16];
-        matches!(self.ioctl_in(IOCTL_STORAGE_QUERY_PROPERTY, &q, &mut out), Ok(n) if n >= 9 && out[8] != 0)
-    }
-
-    /// Model and bus of a physical disk.
-    fn describe(&self) -> (String, &'static str) {
-        const IOCTL_STORAGE_QUERY_PROPERTY: u32 = 0x002D_1400;
-        let mut out = vec![0u8; 1024];
-        // StorageDeviceProperty, PropertyStandardQuery.
-        let Ok(n) = self.ioctl_in(IOCTL_STORAGE_QUERY_PROPERTY, &[0u8; 12], &mut out) else { return (String::new(), "") };
-        let b = &out[..n];
-        let at = |o: usize| b.get(o..o + 4).map_or(0, |x| u32::from_le_bytes(x.try_into().unwrap()) as usize);
-        let text = |o: usize| -> String {
-            if o == 0 || o >= b.len() {
-                return String::new();
-            }
-            let end = b[o..].iter().position(|&c| c == 0).map_or(b.len(), |p| o + p);
-            String::from_utf8_lossy(&b[o..end]).trim().to_string()
-        };
-        let (vendor, product) = (text(at(12)), text(at(16)));
-        let model = if vendor.is_empty() || product.starts_with(&vendor) { product } else { format!("{vendor} {product}") };
-        let bus = match at(28) {
-            1 => "SCSI",
-            3 => "ATA",
-            7 => "USB",
-            8 => "RAID",
-            10 => "SAS",
-            11 => "SATA",
-            12 => "SD",
-            13 => "MMC",
-            15 => "Virtual",
-            17 => "NVMe",
-            _ => "",
-        };
-        (model, bus)
-    }
-
-    /// Disk size from its geometry (asked without read access).
-    fn geometry_size(&self) -> u64 {
-        const IOCTL_DISK_GET_DRIVE_GEOMETRY_EX: u32 = 0x0007_00A0;
-        let mut out = [0u8; 256];
-        match self.ioctl_in(IOCTL_DISK_GET_DRIVE_GEOMETRY_EX, &[], &mut out) {
-            Ok(n) if n >= 32 => u64::from_le_bytes(out[24..32].try_into().unwrap()),
-            _ => 0,
-        }
-    }
-
-    pub fn len(&self) -> io::Result<u64> {
-        const IOCTL_DISK_GET_LENGTH_INFO: u32 = 0x0007_405C;
-        self.ioctl::<i64>(IOCTL_DISK_GET_LENGTH_INFO).map(|n| n as u64)
-    }
-
-    /// The physical disk of a volume and where the volume starts on it (first extent).
-    pub fn extent(&self) -> io::Result<(u32, u64)> {
-        const IOCTL_VOLUME_GET_VOLUME_DISK_EXTENTS: u32 = 0x0056_0000;
-        #[repr(C)]
-        #[derive(Default)]
-        struct Extents {
-            count: u32,
-            _pad: u32,
-            disk: u32,
-            _pad2: u32,
-            start: i64,
-            len: i64,
-        }
-        self.ioctl::<Extents>(IOCTL_VOLUME_GET_VOLUME_DISK_EXTENTS).map(|e| (e.disk, e.start as u64))
-    }
-}
-
-impl Read for Device {
-    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-        let mut n = 0;
-        // SAFETY: `buf` is valid for its length.
-        if unsafe { ReadFile(self.0, buf.as_mut_ptr(), buf.len() as u32, &mut n, std::ptr::null_mut()) } == 0 {
-            return Err(io::Error::last_os_error());
-        }
-        Ok(n as usize)
-    }
-}
-
-impl Seek for Device {
-    fn seek(&mut self, pos: SeekFrom) -> io::Result<u64> {
-        let (d, m) = match pos {
-            SeekFrom::Start(n) => (n as i64, 0),
-            SeekFrom::Current(n) => (n, 1),
-            SeekFrom::End(n) => (n, 2),
-        };
-        let mut new = 0i64;
-        // SAFETY: plain Win32 call on an open handle.
-        if unsafe { SetFilePointerEx(self.0, d, &mut new, m) } == 0 {
-            return Err(io::Error::last_os_error());
-        }
-        Ok(new as u64)
-    }
-}
-
-impl Drop for Device {
-    fn drop(&mut self) {
-        // SAFETY: the handle was opened in `open` and is closed once.
-        unsafe { CloseHandle(self.0) };
-    }
-}
-
 /// Reads on a thread of their own: a read hanging on a failing drive returns
 /// `TimedOut` instead of blocking the job forever. A slow drive gets several
 /// rounds of waiting; an answer that comes after its read gave up is dropped,
@@ -546,7 +312,7 @@ pub fn add_image(path: &std::path::Path) -> io::Result<DiskDesc> {
         v.len() - 1
     });
     let name = path.file_name().map_or_else(String::new, |f| f.to_string_lossy().into_owned());
-    Ok(DiskDesc { n: IMAGE + i as u32, size, model: name, bus: if kind.is_empty() { "Image" } else { kind }, letters: Vec::new(), trim: false })
+    Ok(DiskDesc { n: IMAGE + i as u32, size, model: name, bus: if kind.is_empty() { "Image" } else { kind }, drives: Vec::new(), trim: false })
 }
 
 /// The image file disk `n` is, if it is one.
@@ -569,15 +335,6 @@ fn size_of(n: u32, r: &mut dyn ReadSeek) -> u64 {
     } else {
         Device::open(&physical(n)).and_then(|d| d.len()).unwrap_or(0)
     }
-}
-
-pub fn physical(n: u32) -> String {
-    format!("\\\\.\\PhysicalDrive{n}")
-}
-
-/// Errors of a drive that is gone (unplugged, bus reset), not of a bad sector.
-fn gone(e: &io::Error) -> bool {
-    e.kind() == io::ErrorKind::TimedOut || matches!(e.raw_os_error(), Some(2 | 3 | 6 | 21 | 433 | 1167))
 }
 
 /// A drive that stops answering is waited for: the read that met it is tried
@@ -637,14 +394,6 @@ fn read_held(t: &str, size: u64) -> Option<Map> {
         Some((w.next()??, w.next()??, St::from_u8(w.next()?? as u8)?))
     });
     Map::from_parts(size, v.collect::<Option<Vec<_>>>()?)
-}
-
-fn set_sparse(f: &File) {
-    use std::os::windows::io::AsRawHandle;
-    const FSCTL_SET_SPARSE: u32 = 0x0009_00C4;
-    let mut ret = 0u32;
-    // SAFETY: a valid file handle, no buffers.
-    unsafe { DeviceIoControl(f.as_raw_handle() as isize, FSCTL_SET_SPARSE, std::ptr::null(), 0, std::ptr::null_mut(), 0, &mut ret, std::ptr::null_mut()) };
 }
 
 type Shared = Arc<Mutex<Copy>>;
@@ -1249,10 +998,12 @@ mod tests {
     fn a_drive_that_stops_answering_is_waited_for() {
         use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
         use std::sync::Arc;
+        /// ERROR_DEVICE_NOT_CONNECTED, ENODEV
+        const GONE: i32 = if cfg!(windows) { 1167 } else { 19 };
         struct Gone;
         impl Read for Gone {
             fn read(&mut self, _: &mut [u8]) -> io::Result<usize> {
-                Err(io::Error::from_raw_os_error(1167))
+                Err(io::Error::from_raw_os_error(GONE))
             }
         }
         impl Seek for Gone {

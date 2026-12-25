@@ -624,7 +624,7 @@ fn walk(sources: &[PathBuf], dest: &Path, mv: bool, rules: &RuleSet, opts: &Opts
             Some(m) if md.is_file() => dst.with_file_name(apply_mask(m, &name.to_string_lossy())),
             _ => dst.clone(),
         };
-        if mv && whole && win::rename_new(src, &target).is_ok() {
+        if mv && whole && sys::rename_new(src, &target).is_ok() {
             continue;
         }
         if !plan(src, &dst, root, rules, opts, p, tx) {
@@ -915,7 +915,7 @@ fn resolve(it: &Item, act: Act, mv: bool, sources: &[PathBuf], p: &Progress) {
         Act::Rename => {
             // Another job may take the free name first.
             if !(0..10).any(|_| transfer(it, &free_name(&it.dst), true, mv, sources, p)) {
-                p.engine.problem(&it.src, &sources[it.root], io::Error::from_raw_os_error(ERROR_ALREADY_EXISTS).to_string());
+                p.engine.problem(&it.src, &sources[it.root], io::Error::from_raw_os_error(sys::ALREADY_EXISTS).to_string());
                 done_file(it, p);
             }
         }
@@ -926,8 +926,6 @@ fn resolve(it: &Item, act: Act, mv: bool, sources: &[PathBuf], p: &Progress) {
     }
 }
 
-const ERROR_ALREADY_EXISTS: i32 = 183;
-
 /// Copies one file (retrying transient errors), then on move removes the source.
 /// `fresh`: `dst` did not exist; false if it does by the end, then nothing is done.
 fn transfer(it: &Item, dst: &Path, mut fresh: bool, mv: bool, sources: &[PathBuf], p: &Progress) -> bool {
@@ -935,7 +933,7 @@ fn transfer(it: &Item, dst: &Path, mut fresh: bool, mv: bool, sources: &[PathBuf
     set_current(p, &it.src);
     s.file_root.store(it.root as u64, Ordering::Relaxed);
     // Same volume: a rename is instant (also works into an existing folder).
-    if mv && win::rename_new(&it.src, dst).is_ok() {
+    if mv && sys::rename_new(&it.src, dst).is_ok() {
         done_file(it, p);
         return true;
     }
@@ -1103,9 +1101,6 @@ const UNBUFFERED: u64 = 16_000_000;
 /// `fresh`: a target that exists by then is an error, not replaced; cleared once the
 /// target is this copy, which a retry may replace.
 fn copy_file(src: &Path, dst: &Path, len: u64, fresh: &mut bool, p: &Progress) -> io::Result<()> {
-    use std::os::windows::fs::OpenOptionsExt;
-    const FILE_READ_ATTRIBUTES: u32 = 0x80;
-    const FILE_WRITE_ATTRIBUTES: u32 = 0x100;
     let s = &p.engine;
     let t = lock(&s.tuning).clone();
     s.file_total.store(len, Ordering::Relaxed);
@@ -1135,7 +1130,7 @@ fn copy_file(src: &Path, dst: &Path, len: u64, fresh: &mut bool, p: &Progress) -
             Some(Take::Twin(t)) => {
                 crc = t.crc;
                 like = t.path.clone();
-                win::copy(&t.path, tmp, unbuffered, p, &mut turn)?;
+                sys::copy(&t.path, tmp, unbuffered, p, &mut turn)?;
                 _twin = Some(t);
             }
             other => {
@@ -1148,12 +1143,11 @@ fn copy_file(src: &Path, dst: &Path, len: u64, fresh: &mut bool, p: &Progress) -
                 // The system copier keeps alternate data streams and attributes, copies on the
                 // server within one SMB share and clones blocks on ReFS / Dev Drive. Progress,
                 // pause, Abort and the speed limit go through its callback.
-                win::copy(src, tmp, unbuffered, p, &mut turn)?;
+                sys::copy(src, tmp, unbuffered, p, &mut turn)?;
             }
         }
         let mut id = None;
-        // Attribute access only: a read-only file gives that too.
-        if let Ok(f) = fs::OpenOptions::new().access_mode(FILE_READ_ATTRIBUTES | FILE_WRITE_ATTRIBUTES).open(tmp) {
+        if let Ok(f) = sys::open_attributes(tmp) {
             if let Ok(mt) = md.modified() {
                 let _ = f.set_modified(mt);
             }
@@ -1167,14 +1161,7 @@ fn copy_file(src: &Path, dst: &Path, len: u64, fresh: &mut bool, p: &Progress) -
             }
             let _busy = Checking::on(p);
             if t.verify == Verify::Strict {
-                // A read-only file does not open for writing; the target gets the flag at the end.
-                let mut perm = fs::metadata(tmp)?.permissions();
-                if perm.readonly() {
-                    #[allow(clippy::permissions_set_readonly_false)]
-                    perm.set_readonly(false);
-                    fs::set_permissions(tmp, perm)?;
-                }
-                fs::OpenOptions::new().write(true).open(tmp)?.sync_all()?;
+                sys::sync(tmp)?;
             }
             let ok = match crc {
                 // Past the OS cache only on Strict: that makes every small file wait for the disk.
@@ -1191,27 +1178,18 @@ fn copy_file(src: &Path, dst: &Path, len: u64, fresh: &mut bool, p: &Progress) -
         }
         drop(turn);
         if *fresh {
-            win::rename_new(tmp, dst)?;
+            sys::rename_new(tmp, dst)?;
             *fresh = false;
         } else {
-            // A read-only target cannot be replaced until the flag is off.
-            if let Ok(old) = fs::metadata(dst) {
-                if old.permissions().readonly() {
-                    let mut perm = old.permissions();
-                    #[allow(clippy::permissions_set_readonly_false)]
-                    perm.set_readonly(false);
-                    let _ = fs::set_permissions(dst, perm);
-                }
-            }
-            fs::rename(tmp, dst)?;
+            sys::replace(tmp, dst)?;
         }
         #[cfg(test)]
         if tests::FAIL_AFTER_RENAME.get() {
             return Err(io::Error::other("injected"));
         }
-        fs::set_permissions(dst, md.permissions())?;
+        sys::set_mode(dst, &md)?;
         if lock(&s.tuning).permissions {
-            copy_acl(src, dst)?;
+            sys::copy_rights(src, dst)?;
         }
         if let Some(f) = &feed {
             f.copied(src, dst, id, from_drive);
@@ -1238,7 +1216,7 @@ fn my_turn(p: &Progress) -> Option<crate::cache::Turn> {
 /// new file again starts a virus scan, which takes longer than the copy.
 fn write_bytes(from: &crate::cache::Loaded, dst: &Path, p: &Progress) -> io::Result<bool> {
     use std::io::{Seek, Write};
-    let mut f = fs::OpenOptions::new().read(true).write(true).create(true).truncate(true).open(dst)?;
+    let mut f = sys::create(dst)?;
     for part in from.bytes.chunks(1 << 20) {
         wait_paused(p);
         if p.cancel.load(Ordering::Relaxed) {
@@ -1263,13 +1241,11 @@ fn advance(n: u64, p: &Progress) {
 
 /// The CRC of a file; `from_disk`: read past the OS cache.
 fn file_crc(path: &Path, from_disk: bool) -> io::Result<u32> {
-    use std::os::windows::fs::OpenOptionsExt;
-    const FILE_FLAG_NO_BUFFERING: u32 = 0x2000_0000;
     // Unbuffered reads need a sector-aligned buffer and length; 4 KB covers every
     // common sector size.
     const ALIGN: usize = 4096;
     const CHUNK: usize = 1 << 20;
-    let mut f = fs::OpenOptions::new().read(true).custom_flags(if from_disk { FILE_FLAG_NO_BUFFERING } else { 0 }).open(path)?;
+    let mut f = if from_disk { sys::open_from_disk(path)? } else { fs::File::open(path)? };
     let chunk = (f.metadata()?.len() as usize + 1).next_multiple_of(ALIGN).min(CHUNK);
     let mut raw = vec![0u8; chunk + ALIGN];
     let off = raw.as_ptr().align_offset(ALIGN);
@@ -1289,143 +1265,18 @@ fn stream_crc(f: &mut fs::File, buf: &mut [u8]) -> io::Result<u32> {
     }
 }
 
-/// Copies the access rights (DACL) of `src` onto `dst`. Owner and audit entries
-/// need privileges a normal user lacks, so only the DACL goes.
-fn copy_acl(src: &Path, dst: &Path) -> io::Result<()> {
-    win::copy_dacl(src, dst)
-}
+#[cfg(windows)]
+#[path = "copy_windows.rs"]
+mod sys;
+#[cfg(not(windows))]
+#[path = "copy_linux.rs"]
+mod sys;
 
-pub use win::wide;
-
-mod win {
-    use super::Progress;
-    use std::ffi::c_void;
-    use std::io;
-    use std::os::windows::ffi::OsStrExt;
-    use std::path::Path;
-    use std::sync::atomic::Ordering;
-
-    type Routine = unsafe extern "system" fn(i64, i64, i64, i64, u32, u32, *mut c_void, *mut c_void, *mut c_void) -> u32;
-
-    #[link(name = "kernel32")]
-    extern "system" {
-        fn CopyFileExW(existing: *const u16, new: *const u16, progress: Option<Routine>, data: *mut c_void, cancel: *mut i32, flags: u32) -> i32;
-        fn MoveFileExW(existing: *const u16, new: *const u16, flags: u32) -> i32;
-        fn LocalFree(mem: *mut c_void) -> *mut c_void;
-    }
-
-    #[link(name = "advapi32")]
-    extern "system" {
-        fn GetNamedSecurityInfoW(name: *const u16, kind: u32, info: u32, owner: *mut *mut c_void, group: *mut *mut c_void, dacl: *mut *mut c_void, sacl: *mut *mut c_void, sd: *mut *mut c_void) -> u32;
-        fn SetNamedSecurityInfoW(name: *const u16, kind: u32, info: u32, owner: *mut c_void, group: *mut c_void, dacl: *mut c_void, sacl: *mut c_void) -> u32;
-    }
-
-    const PROGRESS_CONTINUE: u32 = 0;
-    const PROGRESS_CANCEL: u32 = 1;
-    const COPY_FILE_NO_BUFFERING: u32 = 0x1000;
-    const ERROR_REQUEST_ABORTED: i32 = 1235;
-    const SE_FILE_OBJECT: u32 = 1;
-    const DACL_SECURITY_INFORMATION: u32 = 4;
-    /// The copy keeps the source's inheritance setting instead of the target's.
-    const PROTECTED_DACL_SECURITY_INFORMATION: u32 = 0x8000_0000;
-
-    /// NUL-terminated; a long path in the form that has no 260 character limit.
-    pub fn wide(p: &Path) -> Vec<u16> {
-        // Folders end at 248.
-        const LONG: usize = 248;
-        let plain = |p: &Path| -> Vec<u16> { p.as_os_str().encode_wide().collect() };
-        let mut w = plain(p);
-        if w.len() >= LONG && !p.as_os_str().to_string_lossy().starts_with(r"\\?\") {
-            if let Ok(full) = std::path::absolute(p) {
-                let full = plain(&full);
-                let unc = full.starts_with(&[b'\\' as u16; 2]);
-                let (prefix, rest) = if unc { (r"\\?\UNC\", &full[2..]) } else { (r"\\?\", &full[..]) };
-                w = prefix.encode_utf16().chain(rest.iter().copied()).collect();
-            }
-        }
-        w.push(0);
-        w
-    }
-
-    struct Ctx<'a> {
-        p: &'a Progress,
-        last: u64,
-        turn: &'a mut Option<crate::cache::Turn>,
-    }
-
-    unsafe extern "system" fn on_progress(_total: i64, _done: i64, _ss: i64, stream_done: i64, stream: u32, _reason: u32, _h1: *mut c_void, _h2: *mut c_void, data: *mut c_void) -> u32 {
-        // SAFETY: `data` is the &mut Ctx passed to CopyFileExW, alive for the call.
-        let c = unsafe { &mut *(data as *mut Ctx) };
-        // Only the main stream (1) counts: the planned size is the file's length,
-        // alternate streams come on top of it.
-        let n = if stream == 1 {
-            let done = stream_done.max(0) as u64;
-            let n = done.saturating_sub(c.last);
-            c.last = done;
-            n
-        } else {
-            0
-        };
-        // A copy slowed by its limit lets the others at the drive meanwhile, and so does
-        // the second of two streams that were no faster than one.
-        let over = c.turn.as_ref().is_some_and(|t| !t.read(n));
-        let owed = (over || c.p.engine.limited()) && c.turn.take().is_some();
-        super::advance(n, c.p);
-        super::wait_with_turn(c.turn, owed, c.p);
-        if c.p.cancel.load(Ordering::Relaxed) { PROGRESS_CANCEL } else { PROGRESS_CONTINUE }
-    }
-
-    /// Renames within a volume; an error if `dst` exists.
-    pub fn rename_new(src: &Path, dst: &Path) -> io::Result<()> {
-        #[cfg(test)]
-        if super::tests::FAIL_AFTER_RENAME.get() && src.extension().is_none_or(|e| e != "sc-part") {
-            // The test's source is on another volume.
-            return Err(io::Error::other("injected"));
-        }
-        let (a, b) = (wide(src), wide(dst));
-        // SAFETY: NUL-terminated paths.
-        if unsafe { MoveFileExW(a.as_ptr(), b.as_ptr(), 0) } != 0 { Ok(()) } else { Err(io::Error::last_os_error()) }
-    }
-
-    /// `turn`: the job's turn on a shared slow drive, given up while the copy stands.
-    pub fn copy(src: &Path, dst: &Path, unbuffered: bool, p: &Progress, turn: &mut Option<crate::cache::Turn>) -> io::Result<()> {
-        super::wait_with_turn(turn, false, p);
-        let (a, b) = (wide(src), wide(dst));
-        let mut c = Ctx { p, last: 0, turn };
-        // SAFETY: NUL-terminated paths; the callback only touches `c`, which
-        // outlives the synchronous call.
-        let ok = unsafe { CopyFileExW(a.as_ptr(), b.as_ptr(), Some(on_progress), (&mut c as *mut Ctx).cast(), std::ptr::null_mut(), if unbuffered { COPY_FILE_NO_BUFFERING } else { 0 }) };
-        if ok != 0 {
-            return Ok(());
-        }
-        let e = io::Error::last_os_error();
-        // The partial progress of a failed copy is taken back by the caller's retry.
-        if e.raw_os_error() == Some(ERROR_REQUEST_ABORTED) {
-            return Err(io::Error::new(io::ErrorKind::Interrupted, crate::i18n::tr("err_cancelled")));
-        }
-        Err(e)
-    }
-
-    pub fn copy_dacl(src: &Path, dst: &Path) -> io::Result<()> {
-        let (a, b) = (wide(src), wide(dst));
-        let (mut dacl, mut sd) = (std::ptr::null_mut(), std::ptr::null_mut());
-        let none = std::ptr::null_mut();
-        // SAFETY: out-pointers are valid; `sd` owns `dacl` and is freed below.
-        let r = unsafe { GetNamedSecurityInfoW(a.as_ptr(), SE_FILE_OBJECT, DACL_SECURITY_INFORMATION, none, none, &mut dacl, none, &mut sd) };
-        if r != 0 {
-            return Err(io::Error::from_raw_os_error(r as i32));
-        }
-        // SAFETY: `dacl` points into `sd`, still alive.
-        let null = std::ptr::null_mut();
-        let w = unsafe { SetNamedSecurityInfoW(b.as_ptr(), SE_FILE_OBJECT, DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION, null, null, dacl, null) };
-        // SAFETY: allocated by GetNamedSecurityInfoW.
-        unsafe { LocalFree(sd) };
-        if w != 0 {
-            return Err(io::Error::from_raw_os_error(w as i32));
-        }
-        Ok(())
-    }
-}
+#[cfg(not(windows))]
+pub use sys::{attributes, rename_new};
+pub use sys::set_mode;
+#[cfg(windows)]
+pub use sys::wide;
 
 /// Recreates a link with the same target (relative stays relative), under a
 /// temporary name first. A link to itself or to a missing target is copied as is.
@@ -1436,19 +1287,13 @@ fn copy_link(src: &Path, dst: &Path, fresh: bool) -> io::Result<()> {
     if fs::symlink_metadata(tmp).is_ok() {
         remove_file(tmp)?;
     }
-    {
-        // The link kind must match its target; a broken link is taken as a file link.
-        let abs = src.parent().map_or(target.clone(), |d| d.join(&target));
-        if fs::metadata(&abs).is_ok_and(|m| m.is_dir()) {
-            std::os::windows::fs::symlink_dir(&target, tmp)?;
-        } else {
-            std::os::windows::fs::symlink_file(&target, tmp)?;
-        }
-    }
+    // The link kind must match its target; a broken link is taken as a file link.
+    let abs = src.parent().map_or(target.clone(), |d| d.join(&target));
+    sys::symlink(&target, tmp, fs::metadata(&abs).is_ok_and(|m| m.is_dir()))?;
     if !fresh && fs::symlink_metadata(dst).is_ok() {
         remove_file(dst)?;
     }
-    win::rename_new(tmp, dst).inspect_err(|_| {
+    sys::rename_new(tmp, dst).inspect_err(|_| {
         let _ = remove_file(tmp);
     })
 }
@@ -1477,6 +1322,9 @@ fn same_file(a: &Path, b: &Path) -> bool {
 
 /// Why a name cannot be created on this system (Windows rules), if it cannot.
 pub fn bad_name(path: &Path) -> Option<String> {
+    if !cfg!(windows) {
+        return None;
+    }
     let name = path.file_name()?.to_string_lossy().into_owned();
     let stem = name.split('.').next().unwrap_or("").trim_end().to_ascii_uppercase();
     const DEV: [&str; 4] = ["CON", "PRN", "AUX", "NUL"];
@@ -1494,17 +1342,15 @@ pub fn same_time(a: Option<SystemTime>, b: Option<SystemTime>) -> bool {
     }
 }
 
-/// `same_content`, with `b` read past the OS cache (Windows: unbuffered I/O), so
+/// `same_content`, with `b` read past the OS cache, so
 /// what is compared is what reached the disk.
 fn same_content_from_disk(a: &Path, b: &Path) -> bool {
-    use std::os::windows::fs::OpenOptionsExt;
-    const FILE_FLAG_NO_BUFFERING: u32 = 0x2000_0000;
     // Unbuffered reads need a sector-aligned buffer and length; 4 KB covers every
     // common sector size.
     const ALIGN: usize = 4096;
     const CHUNK: usize = 1 << 20;
     let Ok(mut fa) = fs::File::open(a) else { return false };
-    let Ok(mut fb) = fs::OpenOptions::new().read(true).custom_flags(FILE_FLAG_NO_BUFFERING).open(b) else { return false };
+    let Ok(mut fb) = sys::open_from_disk(b) else { return false };
     let mut raw = vec![0u8; CHUNK + ALIGN];
     let off = raw.as_ptr().align_offset(ALIGN);
     let bb = &mut raw[off..off + CHUNK];
@@ -1564,9 +1410,7 @@ pub fn free_name(dst: &Path) -> PathBuf {
 }
 
 fn set_dir_time(dir: &Path, t: SystemTime) {
-    use std::os::windows::fs::OpenOptionsExt;
-    // FILE_FLAG_BACKUP_SEMANTICS: needed to open a directory handle.
-    if let Ok(f) = fs::OpenOptions::new().write(true).custom_flags(0x0200_0000).open(dir) {
+    if let Ok(f) = sys::open_dir(dir) {
         let _ = f.set_modified(t);
     }
 }
@@ -1683,6 +1527,10 @@ mod tests {
 
     #[test]
     fn reserved_names() {
+        if !cfg!(windows) {
+            assert!(bad_name(Path::new("/x/con.txt")).is_none() && bad_name(Path::new("/x/a:b")).is_none());
+            return;
+        }
         assert!(bad_name(Path::new("C:/x/con.txt")).is_some());
         assert!(bad_name(Path::new("C:/x/COM3")).is_some());
         assert!(bad_name(Path::new("C:/x/a.")).is_some());
@@ -1801,6 +1649,7 @@ mod tests {
 
     /// A large file keeps its alternate data stream (Zone.Identifier and the like),
     /// and the ACL copy runs.
+    #[cfg(windows)]
     #[test]
     fn large_file_keeps_streams_and_acl() {
         let base = tmp("ads");
@@ -1818,6 +1667,36 @@ mod tests {
         assert_eq!(fs::read(dst.join("big.bin:note")).unwrap(), b"side");
         assert_eq!(p.done.load(Ordering::Relaxed), data.len() as u64);
         let _ = fs::remove_dir_all(&base);
+    }
+
+    /// Copies the mode of a file; a program running as its owner only with its access rights.
+    #[cfg(not(windows))]
+    #[test]
+    fn modes_go_with_the_copy_and_a_pipe_is_refused() {
+        use std::os::unix::fs::PermissionsExt;
+        let d = tmp("modes");
+        let (src, dst) = (d.join("src"), d.join("dst"));
+        for d in [&src, &dst] {
+            fs::create_dir_all(d).unwrap();
+        }
+        // Small, and past the size for the unbuffered way.
+        for (name, len, mode) in [("a", 3, 0o4750), ("b", UNBUFFERED as usize + 12_345, 0o400), ("empty", 0, 0o640)] {
+            fs::write(src.join(name), vec![7; len]).unwrap();
+            fs::set_permissions(src.join(name), fs::Permissions::from_mode(mode)).unwrap();
+        }
+        assert!(std::process::Command::new("mkfifo").arg(src.join("pipe")).status().unwrap().success());
+        for permissions in [false, true] {
+            let p = Progress::default();
+            let files = ["a", "b", "empty", "pipe"].map(|n| src.join(n)).to_vec();
+            job_with(files, dst.clone(), false, RuleSet::new("t"), Opts { permissions, ..Opts::default() })(&p).unwrap();
+            assert_eq!(p.engine.report.lock().unwrap().iter().map(|r| r.0.clone()).collect::<Vec<_>>(), [src.join("pipe")]);
+            let mode = |n| fs::metadata(dst.join(n)).unwrap().permissions().mode() & 0o7777;
+            assert_eq!([mode("a"), mode("b"), mode("empty")], [if permissions { 0o4750 } else { 0o750 }, 0o400, 0o640]);
+            assert_eq!(fs::read(dst.join("b")).unwrap().len(), UNBUFFERED as usize + 12_345);
+            fs::remove_dir_all(&dst).unwrap();
+            fs::create_dir_all(&dst).unwrap();
+        }
+        let _ = fs::remove_dir_all(&d);
     }
 
     /// Two copies to one name at once: own temporary files, and the later one asks.

@@ -8,6 +8,11 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Mutex;
 
+#[cfg_attr(windows, path = "trash_windows.rs")]
+#[cfg_attr(not(windows), path = "trash_linux.rs")]
+mod trash;
+pub use trash::trash as trash_item;
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum JobKind {
     Copy,
@@ -74,19 +79,19 @@ pub fn copy_as(src: PathBuf, dst: PathBuf) -> impl FnOnce(&Progress) -> io::Resu
 pub fn trash(sources: Vec<PathBuf>) -> impl FnOnce(&Progress) -> io::Result<()> + Send + 'static {
     move |p| {
         p.total.store(sources.len().max(1) as u64, Ordering::Relaxed);
-        each(&sources, p, |s, root, p| split(s, root, p, &trash_one))
+        each(&sources, p, |s, root, p| split(s, root, p, &trash::trash))
     }
 }
 
 /// Deletes `path` whole with `del`. Windows refuses a folder with anything in use inside:
-/// then its items go one by one. False: something stayed (reported).
+/// then its items go one by one. Elsewhere it goes whole or not at all. False: something stayed (reported).
 fn split(path: &Path, root: &Path, p: &Progress, del: &impl Fn(&Path) -> io::Result<()>) -> io::Result<bool> {
     cancelled(p)?;
     set_current(p, path);
     let mut all = true;
     if let Err(mut e) = del(path) {
         let items: Vec<PathBuf> = match fs::symlink_metadata(path) {
-            Ok(m) if m.is_dir() => fs::read_dir(path).map(|rd| rd.flatten().map(|e| e.path()).collect()).unwrap_or_default(),
+            Ok(m) if m.is_dir() && cfg!(windows) => fs::read_dir(path).map(|rd| rd.flatten().map(|e| e.path()).collect()).unwrap_or_default(),
             _ => Vec::new(),
         };
         p.total.fetch_add(items.len() as u64, Ordering::Relaxed);
@@ -108,38 +113,6 @@ fn split(path: &Path, root: &Path, p: &Progress, del: &impl Fn(&Path) -> io::Res
     }
     p.done.fetch_add(1, Ordering::Relaxed);
     Ok(all)
-}
-
-fn trash_one(path: &Path) -> io::Result<()> {
-    use std::os::windows::ffi::OsStrExt;
-    #[repr(C)]
-    struct ShFileOp {
-        hwnd: isize,
-        func: u32,
-        from: *const u16,
-        to: *const u16,
-        flags: u16,
-        aborted: i32,
-        mappings: *mut std::ffi::c_void,
-        title: *const u16,
-    }
-    #[link(name = "shell32")]
-    extern "system" {
-        fn SHFileOperationW(op: *mut ShFileOp) -> i32;
-    }
-    const FO_DELETE: u32 = 3;
-    // Undo (= recycle bin), no dialogs of its own: the job window shows progress.
-    const FLAGS: u16 = 0x40 | 0x10 | 0x4 | 0x400;
-    // The source list is double-NUL terminated.
-    let mut from: Vec<u16> = path.as_os_str().encode_wide().collect();
-    from.extend([0, 0]);
-    let mut op = ShFileOp { hwnd: 0, func: FO_DELETE, from: from.as_ptr(), to: std::ptr::null(), flags: FLAGS, aborted: 0, mappings: std::ptr::null_mut(), title: std::ptr::null() };
-    // SAFETY: `op` and the buffer it points to live for the whole call.
-    let r = unsafe { SHFileOperationW(&mut op) };
-    if r != 0 || op.aborted != 0 {
-        return Err(io::Error::other(trf("err_trash", &[&path.to_string_lossy(), &format!("0x{r:X}")])));
-    }
-    Ok(())
 }
 
 /// Moving out of / into an archive: removes the file system sources afterwards.
@@ -209,6 +182,10 @@ fn copy_file(src: &Path, dst: &Path, len: u64, p: &Progress) -> io::Result<()> {
         return Ok(());
     }
     let res = (|| -> io::Result<()> {
+        // Opening a pipe would wait for its other end.
+        if !fs::metadata(src)?.is_file() {
+            return Err(io::ErrorKind::Unsupported.into());
+        }
         let mut r = fs::File::open(src)?;
         let mut w = fs::File::create(dst)?;
         let mut buf = vec![0u8; 4 << 20];
@@ -226,7 +203,7 @@ fn copy_file(src: &Path, dst: &Path, len: u64, p: &Progress) -> io::Result<()> {
             let _ = w.set_modified(t);
         }
         drop(w);
-        fs::set_permissions(dst, md.permissions())
+        crate::copy::set_mode(dst, &md)
     })();
     if res.is_err() {
         let _ = fs::remove_file(dst);
@@ -266,12 +243,12 @@ fn remove_tree(path: &Path, root: &Path, p: &Progress) -> io::Result<bool> {
     Ok(all)
 }
 
-/// A file, a link or an empty folder; a read-only one too.
+/// A file, a link or an empty folder; a read-only one too, which Windows refuses.
 fn remove_one(path: &Path, md: &fs::Metadata) -> io::Result<()> {
     // `remove_dir` also takes a link to a folder.
     let remove = || if md.is_dir() { fs::remove_dir(path) } else { fs::remove_file(path).or_else(|e| fs::remove_dir(path).map_err(|_| e)) };
     let r = remove();
-    if r.is_ok() || !md.permissions().readonly() {
+    if r.is_ok() || !cfg!(windows) || !md.permissions().readonly() {
         return r;
     }
     let mut perm = md.permissions();
@@ -285,11 +262,14 @@ fn remove_one(path: &Path, md: &fs::Metadata) -> io::Result<()> {
 
 #[cfg(test)]
 mod tests {
+    #[cfg_attr(not(windows), allow(unused_imports))]
     use super::*;
+    #[cfg(windows)]
     use crate::locks::tests::{hold, stay};
 
     /// Both ways of deleting leave only what is in use, with the program's name, and
     /// finish once it is free.
+    #[cfg(windows)]
     #[test]
     fn what_is_in_use_stays_and_is_reported() {
         let base = std::env::temp_dir().join(format!("sc_inuse_{}", std::process::id()));
@@ -338,6 +318,7 @@ mod tests {
     }
 
     /// The real recycle bin with a file in use: run by hand (`--ignored`).
+    #[cfg(windows)]
     #[test]
     #[ignore]
     fn trash_keeps_what_is_in_use() {
@@ -364,7 +345,7 @@ mod tests {
     fn trash_file() {
         let f = std::env::temp_dir().join(format!("sc_trash_test_{}.txt", std::process::id()));
         std::fs::write(&f, "x").unwrap();
-        super::trash_one(&f).unwrap();
+        super::trash::trash(&f).unwrap();
         assert!(!f.exists());
     }
 }

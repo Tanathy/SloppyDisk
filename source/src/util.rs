@@ -1,5 +1,15 @@
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 use std::time::SystemTime;
+
+#[cfg(windows)]
+#[path = "util_windows.rs"]
+mod sys;
+#[cfg(not(windows))]
+#[path = "util_linux.rs"]
+mod sys;
+
+pub use sys::*;
 
 pub fn fmt_size(n: u64) -> String {
     const U: [&str; 5] = ["B", "KB", "MB", "GB", "TB"];
@@ -40,36 +50,37 @@ pub fn fmt_date(t: Option<SystemTime>, fmt: &str) -> String {
     }
 }
 
-/// Attribute column: Windows "rahs", elsewhere r (read-only), x (executable), h (dot-file).
-pub fn fmt_attr(md: &std::fs::Metadata, _name: &str) -> String {
-    use std::os::windows::fs::MetadataExt;
-    let a = md.file_attributes();
-    let f = |bit: u32, c: char| if a & bit != 0 { c } else { '-' };
-    [f(0x1, 'r'), f(0x20, 'a'), f(0x2, 'h'), f(0x4, 's')].iter().collect()
-}
-
 /// (free, total) bytes of the volume holding `p`.
 pub fn disk_space(p: &Path) -> Option<(u64, u64)> {
     Some((fs2::available_space(p).ok()?, fs2::total_space(p).ok()?))
 }
 
+/// The running program's file, as it was at the first call: an update renames it.
+pub fn exe() -> &'static Path {
+    static EXE: OnceLock<PathBuf> = OnceLock::new();
+    EXE.get_or_init(|| std::env::current_exe().unwrap_or_default())
+}
+
 /// Folder containing the executable (config/, data/, extensions/ live here).
 pub fn exe_dir() -> PathBuf {
-    std::env::current_exe()
-        .ok()
-        .and_then(|p| p.parent().map(PathBuf::from))
-        .unwrap_or_default()
+    exe().parent().map(PathBuf::from).unwrap_or_default()
+}
+
+/// Installed by the system's package manager: its folder is read-only, updates come with the system's.
+pub fn packaged() -> bool {
+    cfg!(not(windows)) && exe_dir().starts_with("/usr")
 }
 
 pub const APP_NAME: &str = "Sloppy Disk";
 /// Shown version; Cargo needs semver, this one is the release name.
-pub const VERSION: &str = "0.90a";
+pub const VERSION: &str = "0.90b";
 pub const AUTHOR: &str = "Tanathy";
 pub const DONATE_URL: &str = "https://ko-fi.com/tanathy";
 
-/// Everything but the executable lives in one folder next to it: `<exe>/data/`.
+/// Everything but the executable lives in one folder next to it: `<exe>/data/`; the user's
+/// own folder when the program is in the system's.
 pub fn app_dir() -> PathBuf {
-    exe_dir().join("data")
+    if packaged() { user_data().join("sloppydisk") } else { exe_dir().join("data") }
 }
 
 /// The layout under `<exe>/data/`, created at start: an exe on its own gets every folder,
@@ -122,47 +133,28 @@ pub fn cache_file(name: &str) -> PathBuf {
 /// `repo_rel` is used. An empty local folder (created at start, nothing shipped into it
 /// yet) does not hide the repo's.
 fn shipped(rel: &Path, repo_rel: PathBuf) -> PathBuf {
+    if packaged() {
+        return exe_dir().join("data").join(rel);
+    }
     let local = app_dir().join(rel);
     if has_entries(&local) {
         return local;
     }
-    // Repo root: three levels up from .develop/build/<profile>/, four from a test's deps/.
-    exe_dir().ancestors().skip(3).take(2).map(|p| p.join(&repo_rel)).find(|p| p.exists()).unwrap_or(local)
+    if cfg!(test) {
+        return Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join(repo_rel);
+    }
+    // Repo root: three levels up from .develop/build/<profile>/.
+    exe_dir().ancestors().skip(3).take(1).map(|p| p.join(&repo_rel)).find(|p| p.exists()).unwrap_or(local)
 }
 
 fn has_entries(dir: &Path) -> bool {
     std::fs::read_dir(dir).is_ok_and(|mut d| d.next().is_some())
 }
 
-pub fn home() -> PathBuf {
-    std::env::var_os("USERPROFILE")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from("C:\\"))
-}
-
 /// Quick-jump roots shown above each panel: the drives.
 /// No drive is touched here: a dead network drive must not hold up the UI.
 pub fn roots() -> Vec<(String, PathBuf)> {
-    crate::drives::letters().into_iter().filter(|&c| !crate::drives::no_medium(c)).map(|c| (c.to_string(), PathBuf::from(format!("{c}:\\")))).collect()
-}
-
-/// Opens a file with the OS default application, without blocking the UI.
-pub fn open_system(p: &Path) -> std::io::Result<()> {
-    use std::process::Command;
-    // explorer.exe avoids the console flash that `cmd /C start` causes.
-    Command::new("explorer").arg(p).spawn().map(|_| ())
-}
-
-pub fn open_editor(p: &Path) -> std::io::Result<()> {
-    std::process::Command::new("notepad").arg(p).spawn().map(|_| ())
-}
-
-/// Runs a command line in `dir` through the system shell, detached.
-pub fn run_shell(line: &str, dir: &Path) -> std::io::Result<()> {
-    use std::process::Command;
-    let mut c = Command::new("cmd");
-    c.args(["/C", line]);
-    c.current_dir(dir).spawn().map(|_| ())
+    crate::drives::roots()
 }
 
 /// Font file for `name`: a path as it is (guirust refuses one from a foreign place), or a
@@ -204,13 +196,7 @@ pub fn list_fonts() -> Vec<String> {
 /// Calls `f(path, lowercase file name, lowercase stem)` for every .ttf below the program's
 /// folder and every .ttf/.otf in the system and user font folders until it returns true.
 fn walk_fonts(mut f: impl FnMut(&std::path::Path, &str, &str) -> bool) {
-    let mut roots = vec![(exe_dir(), false)];
-    if let Some(w) = std::env::var_os("WINDIR") {
-        roots.push((PathBuf::from(w).join("Fonts"), true));
-    }
-    if let Some(l) = std::env::var_os("LOCALAPPDATA") {
-        roots.push((PathBuf::from(l).join("Microsoft").join("Windows").join("Fonts"), true));
-    }
+    let roots = [(exe_dir(), false)].into_iter().chain(sys::font_dirs().into_iter().map(|d| (d, true)));
     for (root, installed) in roots {
         // Bounded: font trees are shallow.
         let mut queue = vec![root];
@@ -255,162 +241,6 @@ pub fn dir_size(dir: &std::path::Path) -> u64 {
     }
     total
 }
-/// A UNC path under a share that is mapped to a drive letter, rewritten to that
-/// letter: `\\server\share\a` → `Z:\a`. Other paths come back unchanged.
-pub fn to_drive_path(p: &Path) -> PathBuf {
-    {
-        if p.to_string_lossy().starts_with(r"\\") {
-            return map_unc(p, &mapped_drives());
-        }
-    }
-    p.to_path_buf()
-}
-
-/// `to_drive_path` with the mappings given.
-#[cfg_attr(not(windows), allow(dead_code))]
-fn map_unc(p: &Path, drives: &[(char, String)]) -> PathBuf {
-    {
-        let s = p.to_string_lossy();
-        let unc = if let Some(r) = s.strip_prefix(r"\\?\UNC\") {
-            format!(r"\\{r}")
-        } else if s.starts_with(r"\\") && !s.starts_with(r"\\?\") && !s.starts_with(r"\\.\") {
-            s.into_owned()
-        } else {
-            return p.to_path_buf();
-        };
-        let low = unc.to_lowercase();
-        for (letter, remote) in drives {
-            let r = remote.trim_end_matches('\\').to_lowercase();
-            let rest = match low.strip_prefix(&r) {
-                Some(rest) if rest.is_empty() || rest.starts_with('\\') => &unc[r.len()..],
-                _ => continue,
-            };
-            return PathBuf::from(format!("{letter}:\\{}", rest.trim_start_matches('\\')));
-        }
-    }
-    p.to_path_buf()
-}
-
-/// Drive letters mapped to network shares: (letter, `\\server\share`). Remembered
-/// but disconnected mappings count too.
-pub fn mapped_drives() -> Vec<(char, String)> {
-    #[link(name = "mpr")]
-    extern "system" {
-        fn WNetGetConnectionW(local: *const u16, remote: *mut u16, len: *mut u32) -> u32;
-    }
-    const ERROR_CONNECTION_UNAVAIL: u32 = 1201;
-    let mut out = Vec::new();
-    for c in 'A'..='Z' {
-        let local: Vec<u16> = format!("{c}:").encode_utf16().chain([0]).collect();
-        let mut buf = [0u16; 1024];
-        let mut len = buf.len() as u32;
-        // SAFETY: `local` is NUL-terminated, `buf` holds `len` u16s.
-        let rc = unsafe { WNetGetConnectionW(local.as_ptr(), buf.as_mut_ptr(), &mut len) };
-        if rc == 0 || rc == ERROR_CONNECTION_UNAVAIL {
-            let n = buf.iter().position(|&x| x == 0).unwrap_or(0);
-            if n > 0 {
-                out.push((c, String::from_utf16_lossy(&buf[..n])));
-            }
-        }
-    }
-    out
-}
-/// ShellExecuteExW: `verb` (properties, runas, or None = open) on `file`.
-fn shell_execute(verb: Option<&str>, file: &std::ffi::OsStr, params: &str, dir: Option<&Path>, show: i32, mask: u32) -> Result<(), String> {
-    use std::os::windows::ffi::OsStrExt;
-    #[repr(C)]
-    struct ExecInfo {
-        size: u32,
-        mask: u32,
-        hwnd: isize,
-        verb: *const u16,
-        file: *const u16,
-        params: *const u16,
-        dir: *const u16,
-        show: i32,
-        inst: isize,
-        idlist: *mut std::ffi::c_void,
-        class: *const u16,
-        hkey: isize,
-        hotkey: u32,
-        icon: isize,
-        process: isize,
-    }
-    #[link(name = "shell32")]
-    extern "system" {
-        fn ShellExecuteExW(info: *mut ExecInfo) -> i32;
-    }
-    let wide = |s: &std::ffi::OsStr| -> Vec<u16> { s.encode_wide().chain([0]).collect() };
-    let verb = verb.map(|v| wide(v.as_ref()));
-    let file = wide(file);
-    let params = wide(params.as_ref());
-    let dir = dir.map(|d| wide(d.as_os_str()));
-    let mut info = ExecInfo {
-        size: std::mem::size_of::<ExecInfo>() as u32,
-        mask,
-        hwnd: 0,
-        verb: verb.as_ref().map_or(std::ptr::null(), |v| v.as_ptr()),
-        file: file.as_ptr(),
-        params: if params.len() > 1 { params.as_ptr() } else { std::ptr::null() },
-        dir: dir.as_ref().map_or(std::ptr::null(), |d| d.as_ptr()),
-        show,
-        inst: 0,
-        idlist: std::ptr::null_mut(),
-        class: std::ptr::null(),
-        hkey: 0,
-        hotkey: 0,
-        icon: 0,
-        process: 0,
-    };
-    // SAFETY: the strings live for the whole call.
-    if unsafe { ShellExecuteExW(&mut info) } == 0 {
-        return Err(std::io::Error::last_os_error().to_string());
-    }
-    Ok(())
-}
-
-/// The window under the mouse pointer belongs to another program.
-pub fn pointer_on_other_app() -> bool {
-    #[repr(C)]
-    #[derive(Clone, Copy, Default)]
-    struct Point {
-        x: i32,
-        y: i32,
-    }
-    #[link(name = "user32")]
-    extern "system" {
-        fn GetCursorPos(p: *mut Point) -> i32;
-        fn WindowFromPoint(p: Point) -> isize;
-        fn GetWindowThreadProcessId(w: isize, pid: *mut u32) -> u32;
-    }
-    let (mut at, mut pid) = (Point::default(), 0);
-    // SAFETY: valid out-pointers; an unknown window leaves `pid` 0.
-    unsafe {
-        if GetCursorPos(&mut at) == 0 {
-            return false;
-        }
-        GetWindowThreadProcessId(WindowFromPoint(at), &mut pid);
-    }
-    pid != 0 && pid != std::process::id()
-}
-
-/// Alt+Enter: the system's properties dialog (Windows); elsewhere a one-line summary.
-pub fn show_properties(path: &Path) -> Result<(), String> {
-    const SEE_MASK_INVOKEIDLIST: u32 = 0xC;
-    shell_execute(Some("properties"), path.as_os_str(), "", None, 5, SEE_MASK_INVOKEIDLIST)
-}
-
-/// Starts a program (or opens a document) from a button: arguments, start folder,
-/// window state (0 normal, 1 minimized, 2 maximized), elevated if `admin`.
-pub fn launch(file: &Path, args: &str, dir: &Path, show: u8, admin: bool) -> Result<(), String> {
-    let sw = match show {
-        1 => 7, // SW_SHOWMINNOACTIVE
-        2 => 3, // SW_SHOWMAXIMIZED
-        _ => 1, // SW_SHOWNORMAL
-    };
-    shell_execute(admin.then_some("runas"), file.as_os_str(), args, Some(dir), sw, 0)
-}
-
 /// File mask: "*.txt *.doc|*.bak" (include|exclude, space or ; separated).
 /// A leading '<' makes the rest a regular expression (case-insensitive).
 pub struct Mask {
@@ -500,17 +330,8 @@ mod tests {
         let found = find_font(&name.to_uppercase());
         std::fs::remove_file(&file).unwrap();
         assert_eq!(found, Some(file));
-        assert!(find_font("consola").is_some_and(|p| p.ends_with("consola.ttf")));
+        let installed = list_fonts().into_iter().find(|f| *f != name && find_font(f).is_some_and(|p| !p.starts_with(exe_dir())));
+        assert!(installed.is_some());
         assert_eq!((find_font(" "), find_font("no such font")), (None, None));
-    }
-
-    #[test]
-    fn unc_under_mapped_share_gets_the_letter() {
-        let d = vec![('Z', r"\\nas\Media".to_string())];
-        assert_eq!(map_unc(Path::new(r"\\NAS\media\Films\a.mkv"), &d), PathBuf::from(r"Z:\Films\a.mkv"));
-        assert_eq!(map_unc(Path::new(r"\\nas\Media"), &d), PathBuf::from(r"Z:\"));
-        assert_eq!(map_unc(Path::new(r"\\?\UNC\nas\Media\x"), &d), PathBuf::from(r"Z:\x"));
-        // Another share whose name only starts the same stays UNC.
-        assert_eq!(map_unc(Path::new(r"\\nas\MediaOld\x"), &d), PathBuf::from(r"\\nas\MediaOld\x"));
     }
 }

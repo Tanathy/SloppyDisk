@@ -50,6 +50,11 @@ unsafe fn release(obj: *mut c_void) {
     slot::<unsafe extern "system" fn(*mut c_void) -> u32>(obj, RELEASE)(obj);
 }
 
+/// The dialog is part of Windows.
+pub fn available() -> bool {
+    true
+}
+
 /// Opens the dialog at `start`; the chosen folder goes into `answer`, then `done` runs.
 pub fn folder(start: &Path, answer: Arc<Mutex<Option<PathBuf>>>, done: fn()) {
     let start: Vec<u16> = start.as_os_str().encode_wide().chain([0]).collect();

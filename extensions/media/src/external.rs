@@ -1,4 +1,4 @@
-//! An installed player's window in the view, for what Windows cannot decode. It ends with the view.
+//! An installed player's window in the view, for what the system cannot decode. It ends with the view.
 
 use guirust::embed::{EmbedOptions, Embedded};
 use guirust::RepaintHandle;
@@ -113,6 +113,7 @@ mod tests {
             notify: || {},
             request_repaint: || {},
             mapped_drives: Vec::new,
+            trash: |_| Ok(()),
             config_file: |n| std::env::temp_dir().join(n),
             players: |_| {
                 let args = std::env::var("SC_ARGS").unwrap().split('|').map(String::from).collect();

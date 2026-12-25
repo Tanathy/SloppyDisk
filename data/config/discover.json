@@ -37,6 +37,12 @@
     "%LOCALAPPDATA%\\Programs\\XnViewMP"
    ],
    "app_paths": "xnviewmp.exe"
+  },
+  "linux": {
+   "exe": [
+    "xnviewmp",
+    "XnView"
+   ]
   }
  },
  {
@@ -105,6 +111,12 @@
     "%ProgramFiles(x86)%\\nomacs\\bin",
     "%LOCALAPPDATA%\\Programs\\nomacs\\bin"
    ]
+  },
+  "linux": {
+   "exe": [
+    "nomacs",
+    "org.nomacs.ImageLounge"
+   ]
   }
  },
  {
@@ -138,6 +150,11 @@
     "%ProgramFiles%\\qimgv",
     "%ProgramFiles(x86)%\\qimgv",
     "%LOCALAPPDATA%\\Programs\\qimgv"
+   ]
+  },
+  "linux": {
+   "exe": [
+    "qimgv"
    ]
   }
  },
@@ -173,6 +190,12 @@
     "%ProgramFiles(x86)%\\digiKam",
     "%LOCALAPPDATA%\\Programs\\digiKam"
    ]
+  },
+  "linux": {
+   "exe": [
+    "digikam",
+    "org.kde.digikam"
+   ]
   }
  },
  {
@@ -198,6 +221,12 @@
     "%ProgramFiles(x86)%\\GIMP 2\\bin",
     "%LOCALAPPDATA%\\Programs\\GIMP 2\\bin"
    ]
+  },
+  "linux": {
+   "exe": [
+    "gimp",
+    "org.gimp.GIMP"
+   ]
   }
  },
  {
@@ -220,6 +249,12 @@
     "%ProgramFiles%\\Krita\\bin",
     "%ProgramFiles(x86)%\\Krita\\bin",
     "%LOCALAPPDATA%\\Programs\\Krita\\bin"
+   ]
+  },
+  "linux": {
+   "exe": [
+    "krita",
+    "org.kde.krita"
    ]
   }
  },
@@ -267,6 +302,12 @@
     "--no-qt-error-dialogs",
     "%F"
    ]
+  },
+  "linux": {
+   "exe": [
+    "vlc",
+    "org.videolan.VLC"
+   ]
   }
  },
  {
@@ -302,6 +343,12 @@
     "--keep-open=yes",
     "--force-window=yes",
     "%F"
+   ]
+  },
+  "linux": {
+   "exe": [
+    "mpv",
+    "io.mpv.Mpv"
    ]
   }
  },
@@ -415,6 +462,12 @@
     "%ProgramFiles(x86)%\\SMPlayer",
     "%LOCALAPPDATA%\\Programs\\SMPlayer"
    ]
+  },
+  "linux": {
+   "exe": [
+    "smplayer",
+    "info.smplayer.SMPlayer"
+   ]
   }
  },
  {
@@ -431,6 +484,12 @@
     "%ProgramFiles%\\Kodi",
     "%ProgramFiles(x86)%\\Kodi",
     "%LOCALAPPDATA%\\Programs\\Kodi"
+   ]
+  },
+  "linux": {
+   "exe": [
+    "kodi",
+    "tv.kodi.Kodi"
    ]
   }
  },
@@ -502,6 +561,12 @@
     "%LOCALAPPDATA%\\Programs\\Microsoft VS Code",
     "%ProgramFiles%\\Microsoft VS Code"
    ]
+  },
+  "linux": {
+   "exe": [
+    "code",
+    "com.visualstudio.code"
+   ]
   }
  },
  {
@@ -518,6 +583,12 @@
     "%ProgramFiles%\\VSCodium",
     "%ProgramFiles(x86)%\\VSCodium",
     "%LOCALAPPDATA%\\Programs\\VSCodium"
+   ]
+  },
+  "linux": {
+   "exe": [
+    "codium",
+    "com.vscodium.codium"
    ]
   }
  },
@@ -538,6 +609,12 @@
     "%ProgramFiles%\\Sublime Text 3",
     "%ProgramFiles(x86)%\\Sublime Text 3",
     "%LOCALAPPDATA%\\Programs\\Sublime Text 3"
+   ]
+  },
+  "linux": {
+   "exe": [
+    "subl",
+    "sublime_text"
    ]
   }
  },
@@ -590,6 +667,12 @@
     "%ProgramFiles(x86)%\\Kate\\bin",
     "%LOCALAPPDATA%\\Programs\\Kate\\bin"
    ]
+  },
+  "linux": {
+   "exe": [
+    "kate",
+    "org.kde.kate"
+   ]
   }
  },
  {
@@ -606,6 +689,12 @@
     "%ProgramFiles%\\Geany\\bin",
     "%ProgramFiles(x86)%\\Geany\\bin",
     "%LOCALAPPDATA%\\Programs\\Geany\\bin"
+   ]
+  },
+  "linux": {
+   "exe": [
+    "geany",
+    "org.geany.Geany"
    ]
   }
  },
@@ -624,6 +713,11 @@
     "%ProgramFiles%\\Neovim\\bin",
     "%ProgramFiles(x86)%\\Neovim\\bin",
     "%LOCALAPPDATA%\\Programs\\Neovim\\bin"
+   ]
+  },
+  "linux": {
+   "exe": [
+    "nvim"
    ]
   }
  },
@@ -645,6 +739,190 @@
     "%ProgramFiles%\\Vim\\vim90",
     "%ProgramFiles(x86)%\\Vim\\vim90",
     "%LOCALAPPDATA%\\Programs\\Vim\\vim90"
+   ]
+  },
+  "linux": {
+   "exe": [
+    "vim"
+   ]
+  }
+ },
+ {
+  "name": "Eye of GNOME",
+  "kind": [
+   "image"
+  ],
+  "edit": false,
+  "linux": {
+   "exe": [
+    "eog",
+    "org.gnome.eog"
+   ]
+  }
+ },
+ {
+  "name": "Image Viewer (Loupe)",
+  "kind": [
+   "image"
+  ],
+  "edit": false,
+  "linux": {
+   "exe": [
+    "loupe",
+    "org.gnome.Loupe"
+   ]
+  }
+ },
+ {
+  "name": "Gwenview",
+  "kind": [
+   "image"
+  ],
+  "edit": false,
+  "linux": {
+   "exe": [
+    "gwenview",
+    "org.kde.gwenview"
+   ]
+  }
+ },
+ {
+  "name": "gThumb",
+  "kind": [
+   "image"
+  ],
+  "edit": false,
+  "linux": {
+   "exe": [
+    "gthumb",
+    "org.gnome.gThumb"
+   ]
+  }
+ },
+ {
+  "name": "feh",
+  "kind": [
+   "image"
+  ],
+  "edit": false,
+  "linux": {
+   "exe": [
+    "feh"
+   ]
+  }
+ },
+ {
+  "name": "Celluloid",
+  "kind": [
+   "video"
+  ],
+  "edit": false,
+  "linux": {
+   "exe": [
+    "celluloid",
+    "io.github.celluloid_player.Celluloid"
+   ]
+  }
+ },
+ {
+  "name": "Haruna",
+  "kind": [
+   "video"
+  ],
+  "edit": false,
+  "linux": {
+   "exe": [
+    "haruna",
+    "org.kde.haruna"
+   ]
+  }
+ },
+ {
+  "name": "Totem",
+  "kind": [
+   "video"
+  ],
+  "edit": false,
+  "linux": {
+   "exe": [
+    "totem",
+    "org.gnome.Totem"
+   ]
+  }
+ },
+ {
+  "name": "GNOME Text Editor",
+  "kind": [
+   "text"
+  ],
+  "edit": true,
+  "linux": {
+   "exe": [
+    "gnome-text-editor",
+    "org.gnome.TextEditor"
+   ]
+  }
+ },
+ {
+  "name": "gedit",
+  "kind": [
+   "text"
+  ],
+  "edit": true,
+  "linux": {
+   "exe": [
+    "gedit",
+    "org.gnome.gedit"
+   ]
+  }
+ },
+ {
+  "name": "KWrite",
+  "kind": [
+   "text"
+  ],
+  "edit": true,
+  "linux": {
+   "exe": [
+    "kwrite",
+    "org.kde.kwrite"
+   ]
+  }
+ },
+ {
+  "name": "Mousepad",
+  "kind": [
+   "text"
+  ],
+  "edit": true,
+  "linux": {
+   "exe": [
+    "mousepad"
+   ]
+  }
+ },
+ {
+  "name": "Xed",
+  "kind": [
+   "text"
+  ],
+  "edit": true,
+  "linux": {
+   "exe": [
+    "xed"
+   ]
+  }
+ },
+ {
+  "name": "nano",
+  "kind": [
+   "text"
+  ],
+  "edit": true,
+  "terminal": true,
+  "linux": {
+   "exe": [
+    "nano"
    ]
   }
  }

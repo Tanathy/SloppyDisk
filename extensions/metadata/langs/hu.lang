@@ -48,3 +48,4 @@ md_g_message = Üzenet
 md_g_calendar = Naptár
 md_g_program = Program
 md_g_file = Fájl
+md_desc_linux = A fájlokban tárolt adatok a lista oszlopaihoz: fotók (EXIF), hang, programok fejléce, jogosultságok (jobb klikk az oszlopfejlécen).

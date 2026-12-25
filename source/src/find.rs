@@ -363,10 +363,18 @@ impl Form {
     }
 }
 
-fn attr_bits(md: &std::fs::Metadata) -> [bool; 3] {
+#[cfg(windows)]
+fn attr_bits(md: &std::fs::Metadata, _name: &str) -> [bool; 3] {
     use std::os::windows::fs::MetadataExt;
     let a = md.file_attributes();
     [a & 0x2 != 0, a & 0x4 != 0, a & 0x1 != 0]
+}
+
+/// No system files here; read-only is what its owner cannot write.
+#[cfg(not(windows))]
+fn attr_bits(md: &std::fs::Metadata, name: &str) -> [bool; 3] {
+    use std::os::unix::fs::MetadataExt;
+    [name.starts_with('.'), false, md.mode() & 0o200 == 0]
 }
 
 impl Query {
@@ -606,7 +614,7 @@ fn search(q: &Query, found: &Mutex<Vec<Hit>>, stop: &AtomicBool, scanned: &Atomi
                 let Ok(md) = std::fs::metadata(p) else { continue };
                 scanned.fetch_add(1, Ordering::Relaxed);
                 let h = hit_of(p.clone(), &md);
-                if q.meta_ok(&lname(p), &h, Some(attr_bits(&md))) {
+                if q.meta_ok(&lname(p), &h, Some(attr_bits(&md, &lname(p)))) {
                     take(h);
                 }
             }
@@ -631,7 +639,7 @@ fn search(q: &Query, found: &Mutex<Vec<Hit>>, stop: &AtomicBool, scanned: &Atomi
                     if q.archives && !h.is_dir && archive::is_archive(&h.path) {
                         in_archive(&h.path);
                     }
-                    if q.meta_ok(&de.file_name().to_string_lossy().to_lowercase(), &h, Some(attr_bits(&md))) {
+                    if q.meta_ok(&de.file_name().to_string_lossy().to_lowercase(), &h, Some(attr_bits(&md, &de.file_name().to_string_lossy()))) {
                         take(h);
                     }
                 }

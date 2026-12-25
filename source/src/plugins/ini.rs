@@ -251,7 +251,7 @@ mod tests {
 
     #[test]
     fn preview_matches_formats() {
-        let cmd = r#"cmd /c echo hello"#;
+        let cmd = if cfg!(windows) { "cmd /c echo hello" } else { "echo hello" };
         let x = Extension { id: "pv".into(), name: "Pv".into(), description: String::new(), kind: Kind::Preview { formats: vec!["txt".into()], command: cmd.into() }, dir: std::env::temp_dir() };
         let p = IniExt::from(x).unwrap();
         let dir = std::env::temp_dir();
@@ -262,7 +262,7 @@ mod tests {
 
     #[test]
     fn column_values_by_name() {
-        let cmd = r#"cmd /c "echo Readme.MD	new& echo bad line""#;
+        let cmd = if cfg!(windows) { "cmd /c \"echo Readme.MD\tnew& echo bad line\"" } else { "printf \"Readme.MD\tnew\nbad line\"" };
         let x = Extension { id: "col".into(), name: "Col".into(), description: String::new(), kind: Kind::Column { label: "Git".into(), command: cmd.into() }, dir: std::env::temp_dir() };
         let p = IniExt::from(x).unwrap();
         assert_eq!(p.column(), Some("Git"));
@@ -284,7 +284,7 @@ mod tests {
     #[test]
     fn source_lists_command_output() {
         // One entry per output line; "d" marks a folder.
-        let cmd = r#"cmd /c "echo sub	d	note& echo file.txt""#;
+        let cmd = if cfg!(windows) { "cmd /c \"echo sub\td\tnote& echo file.txt\"" } else { "printf \"sub\td\tnote\nfile.txt\"" };
         let s = source(cmd);
         let v = s.list(Path::new("demo:/")).unwrap().unwrap();
         assert_eq!(v.len(), 2);

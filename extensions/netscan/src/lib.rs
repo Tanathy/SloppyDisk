@@ -6,7 +6,7 @@ mod icons;
 mod oui;
 mod probe;
 mod scan;
-mod win;
+mod sys;
 
 use guirust::geom::{pos, vec2, Rect};
 use guirust::text::Family;
@@ -38,7 +38,7 @@ impl Plugin for NetScan {
         vec![Command { id: "open", label: "ns_open", keys: "" }]
     }
     fn run(&self, _cmd: &str, _ctx: &Ctx) -> Outcome {
-        Outcome::Pane(Box::new(View::new(win::adapters())))
+        Outcome::Pane(Box::new(View::new(sys::adapters())))
     }
 }
 
@@ -75,7 +75,7 @@ struct PingRun {
 
 struct View {
     tab: usize,
-    adapters: Vec<win::Adapter>,
+    adapters: Vec<sys::Adapter>,
     adapter: usize,
     scan: Option<Arc<scan::State>>,
     nodes: Vec<Node>,
@@ -100,7 +100,7 @@ struct View {
 }
 
 impl View {
-    fn new(adapters: Vec<win::Adapter>) -> Self {
+    fn new(adapters: Vec<sys::Adapter>) -> Self {
         let adapter = adapters.iter().position(|a| a.gateway.is_some()).unwrap_or(0);
         View {
             tab: 0,
@@ -217,7 +217,7 @@ impl View {
             let w = room.clamp(ADAPTER_MIN, ADAPTER_W);
             fit.slack = w - ADAPTER_MIN;
             let mut a = self.adapter;
-            let name = |a: &win::Adapter| format!("{}  {}", a.description, subnet(a));
+            let name = |a: &sys::Adapter| format!("{}  {}", a.description, subnet(a));
             ui.combo_box("ns_adapter", &name(&self.adapters[a]), w, |ui| {
                 for (i, x) in self.adapters.iter().enumerate() {
                     ui.selectable_value(&mut a, i, name(x));
@@ -303,7 +303,7 @@ impl View {
             ui.request_repaint();
         }
         if let Some(u) = out.double_clicked.and_then(|i| rows[i].0.url()) {
-            win::open_url(&u);
+            sys::open_url(&u);
         }
         if let Some(i) = out.clicked {
             self.selected = Some(rows[i].0.ip);
@@ -399,7 +399,7 @@ impl View {
             }
             if resp.double_clicked {
                 if let Some(u) = n.url() {
-                    win::open_url(&u);
+                    sys::open_url(&u);
                 }
             }
         }
@@ -421,7 +421,7 @@ impl View {
             }
             if let Some(u) = n.url() {
                 if ui.button(tr("ns_browser")).clicked {
-                    win::open_url(&u);
+                    sys::open_url(&u);
                 }
             }
             act
@@ -538,7 +538,7 @@ fn go_row(ui: &mut Ui, label: &str, salt: &str, text: &mut String, edit: bool, b
     })
 }
 
-fn subnet(a: &win::Adapter) -> String {
+fn subnet(a: &sys::Adapter) -> String {
     format!("{}/{}", Ipv4Addr::from(u32::from(a.ip) & u32::from(a.mask)), u32::from(a.mask).count_ones())
 }
 
@@ -748,7 +748,7 @@ fn ping_loop(host: &str, n: u32, run: &PingRun) {
             break;
         }
         let t0 = std::time::Instant::now();
-        let r = win::ping(ip, Duration::from_secs(2));
+        let r = sys::ping(ip, Duration::from_secs(2));
         *lock(&run.sent) += 1;
         match r {
             Some(e) => {
@@ -781,7 +781,7 @@ fn parse_mac(s: &str) -> Option<[u8; 6]> {
 
 /// A MAC (maker), an address (name, and on the local network what the scan knows)
 /// or a name (its DNS records).
-fn lookup(q: &str, adapters: &[win::Adapter]) -> Vec<(String, String)> {
+fn lookup(q: &str, adapters: &[sys::Adapter]) -> Vec<(String, String)> {
     let mut rows = Vec::new();
     if let Some(m) = parse_mac(q) {
         rows.push((tr("ns_f_mac").into(), scan::fmt_mac(&m)));
@@ -795,11 +795,11 @@ fn lookup(q: &str, adapters: &[win::Adapter]) -> Vec<(String, String)> {
             Some(a) => scan::probe(ip, a),
             None => None,
         };
-        return facts(&n.unwrap_or_else(|| scan::inspect(ip, win::ping(ip, Duration::from_secs(2)))));
+        return facts(&n.unwrap_or_else(|| scan::inspect(ip, sys::ping(ip, Duration::from_secs(2)))));
     }
     let mut err = None;
-    for (kind, _) in win::KINDS.iter().filter(|k| k.1 != "PTR") {
-        match win::dns(q, *kind) {
+    for (kind, _) in sys::KINDS.iter().filter(|k| k.1 != "PTR") {
+        match sys::dns(q, *kind) {
             Ok(recs) => {
                 for r in recs {
                     let row = (r.kind.to_string(), trf("ns_record", &[&r.value, &r.ttl.to_string()]));
@@ -889,7 +889,7 @@ mod tests {
 
     /// No web port anywhere: a double click must not start a real browser here.
     fn fake() -> View {
-        let a = win::Adapter { description: "Test adapter".into(), mac: [2, 0, 0, 0, 0, 20], ip: Ipv4Addr::new(192, 168, 1, 20), mask: Ipv4Addr::new(255, 255, 255, 0), gateway: Some(Ipv4Addr::new(192, 168, 1, 1)), dhcp: None };
+        let a = sys::Adapter { description: "Test adapter".into(), mac: [2, 0, 0, 0, 0, 20], ip: Ipv4Addr::new(192, 168, 1, 20), mask: Ipv4Addr::new(255, 255, 255, 0), gateway: Some(Ipv4Addr::new(192, 168, 1, 1)), dhcp: None };
         let mut v = View::new(vec![a]);
         v.nodes = vec![node(1, &[53]), node(20, &[445, 139]), node(31, &[9100]), node(40, &[22]), node(41, &[554]), node(77, &[])];
         v.nodes[5].name = Some("a-really-long-hostname-without-spaces.home.arpa".into());
@@ -1029,7 +1029,7 @@ mod tests {
             sc_net::testing::shoot(&dir, &format!("netscan_ping_{w}"), (w, 650.0), &mut |ui| v.ui(ui));
         }
         if std::env::var_os("NS_LIVE").is_some() {
-            let mut v = View::new(win::adapters());
+            let mut v = View::new(sys::adapters());
             let st = Arc::new(scan::State::default());
             scan::run(v.adapters[v.adapter].clone(), st.clone());
             v.selected = lock(&st.nodes).iter().find(|n| !n.gateway && !n.this && !n.ports.is_empty()).map(|n| n.ip);

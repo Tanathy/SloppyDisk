@@ -245,7 +245,14 @@ pub fn get_or(kind: Kind, path: &Path, make: impl FnOnce() -> Option<Pic>) -> Op
     Some(p)
 }
 
+/// Files carry no icon of their own here.
+#[cfg(not(windows))]
+pub fn extract_icon(_path: &Path) -> Option<Pic> {
+    None
+}
+
 /// The file's own icon (exe, ico, lnk), as Explorer shows it.
+#[cfg(windows)]
 pub fn extract_icon(path: &Path) -> Option<Pic> {
     use std::os::windows::ffi::OsStrExt;
     #[repr(C)]
@@ -342,6 +349,7 @@ mod tests {
     use super::*;
 
     /// Real extraction; run by hand with --ignored.
+    #[cfg(windows)]
     #[test]
     #[ignore]
     fn extracts_notepad() {

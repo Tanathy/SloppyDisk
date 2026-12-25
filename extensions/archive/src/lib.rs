@@ -1195,6 +1195,7 @@ mod tests {
             notify: || {},
             request_repaint: || {},
             mapped_drives: Vec::new,
+            trash: |_| Ok(()),
             config_file: |n| std::path::PathBuf::from(n),
             players: |_| Vec::new(),
         };

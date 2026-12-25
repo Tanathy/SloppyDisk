@@ -1,9 +1,15 @@
 //! Native extension (sc_api): the quick view (Ctrl+Q) plays video and audio, in the
-//! other panel's area. The file under the cursor is loaded by Windows' own decoders;
+//! other panel's area. The file under the cursor is loaded by the system's own decoders;
 //! what they do not know is shown by an installed player, embedded.
 
+#[cfg_attr(windows, path = "engine_windows.rs")]
+#[cfg_attr(not(windows), path = "engine_linux.rs")]
+mod engine;
 mod external;
+#[cfg(not(windows))]
+mod gst;
 mod player;
+#[cfg(windows)]
 mod stream;
 
 use guirust::geom::{pos, vec2, Color, Pos, Rect};
@@ -20,7 +26,7 @@ pub struct Media;
 
 sc_api::export!(Media);
 
-/// What Windows can play (some need its codec extensions), and what players take.
+/// What the systems can play (some need further codecs), and what players take.
 const VIDEO: &[&str] = &["mp4", "m4v", "mov", "mkv", "webm", "avi", "wmv", "asf", "mpg", "mpeg", "mpe", "ts", "m2ts", "mts", "vob", "3gp", "3g2", "flv", "ogv"];
 const FORMATS: &[&str] = &[
     "mp4", "m4v", "mov", "mkv", "webm", "avi", "wmv", "asf", "mpg", "mpeg", "mpe", "ts", "m2ts", "mts", "vob", "3gp", "3g2", "flv", "ogv", // video
@@ -115,7 +121,7 @@ struct View {
     start: Start,
     /// Where the seek bar is held.
     seeking: Option<f32>,
-    /// In place of ours for a file Windows has no codec for.
+    /// In place of ours for a file the system has no codec for.
     external: Option<External>,
     repaint: Option<RepaintHandle>,
 }
@@ -163,7 +169,7 @@ impl Viewer for View {
                 self.external = Some(External::find(file, START.iter().find(|s| s.0 == self.start).map_or("", |s| s.1), rp));
             }
             if self.external.as_ref().is_some_and(External::none) {
-                center(tr("media_no_codec"));
+                center(tr(if s.missing { engine::MISSING } else { "media_no_codec" }));
             }
             return;
         }
@@ -311,6 +317,27 @@ mod tests {
         std::fs::write(p, b).unwrap();
     }
 
+    /// Two seconds of 64x48 at 10 frames/s, uncompressed: the first second red, the second blue.
+    fn avi(p: &Path) {
+        let le = |v: &[u32]| v.iter().flat_map(|x| x.to_le_bytes()).collect::<Vec<u8>>();
+        let chunk = |id: &[u8], body: &[u8]| [id, &(body.len() as u32).to_le_bytes(), body].concat();
+        const FRAME: u32 = 64 * 48 * 3;
+        let main = le(&[100_000, FRAME * 10, 0, 0x10, 20, 0, 1, FRAME, 64, 48, 0, 0, 0, 0]);
+        let stream = [b"vidsDIB ".to_vec(), le(&[0, 0, 0, 1, 10, 0, 20, FRAME, u32::MAX, 0, 0, 64 | 48 << 16])].concat();
+        let format = le(&[40, 64, 48, 1 | 24 << 16, 0, FRAME, 0, 0, 0, 0]);
+        let strl = [b"strl".to_vec(), chunk(b"strh", &stream), chunk(b"strf", &format)].concat();
+        let hdrl = [b"hdrl".to_vec(), chunk(b"avih", &main), chunk(b"LIST", &strl)].concat();
+        let (mut movi, mut index) = (b"movi".to_vec(), Vec::new());
+        for i in 0..20 {
+            index.extend([b"00db".to_vec(), le(&[0x10, movi.len() as u32, FRAME])].concat());
+            let bgr: [u8; 3] = if i < 10 { [0, 0, 255] } else { [255, 0, 0] };
+            movi.extend(chunk(b"00db", &bgr.repeat(64 * 48)));
+        }
+        let body = [b"AVI ".to_vec(), chunk(b"LIST", &hdrl), chunk(b"LIST", &movi), chunk(b"idx1", &index)].concat();
+        std::fs::write(p, chunk(b"RIFF", &body)).unwrap();
+    }
+
+    #[track_caller]
     fn wait(p: &Player, f: impl Fn(&Shown) -> bool) -> Shown {
         let t = Instant::now();
         loop {
@@ -318,7 +345,7 @@ mod tests {
             if f(&s) {
                 return s;
             }
-            assert!(t.elapsed() < Duration::from_secs(15), "ready {} failed {} playing {} time {} frame {}", s.ready, s.failed, s.playing, s.time, s.frame.is_some());
+            assert!(t.elapsed() < Duration::from_secs(15), "ready {} failed {} playing {} time {} frame {:?}", s.ready, s.failed, s.playing, s.time, s.frame.as_ref().map(|f| (f.w, f.h, f.px[f.w * f.h / 2 + f.w / 2])));
             std::thread::sleep(Duration::from_millis(10));
         }
     }
@@ -335,8 +362,6 @@ mod tests {
         assert_eq!(parse(&text(c)), c);
         assert_eq!(parse("start=x\nvolume=7"), Config { start: Start::First, volume: 1.0, muted: false });
         assert_eq!(clock(3735.4), "1:02:15");
-        assert_eq!(player::fitted((720, 576), (16, 9), (512, 1000)), (512, 288));
-        assert_eq!(player::fitted((100, 50), (2, 1), (500, 500)), (100, 50));
     }
 
     /// Opens paused, plays to the end, starts over; the file can be renamed and deleted meanwhile.
@@ -363,6 +388,42 @@ mod tests {
         std::fs::write(&junk, b"not a video at all").unwrap();
         p.open(Some(&junk), Start::First);
         wait(&p, |s| s.failed);
+        drop(p);
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    /// The paused picture is the first frame, comes again in a new size, follows a seek and
+    /// is still there to be scaled at the end.
+    #[test]
+    fn shows_a_picture() {
+        let d = dir("picture");
+        let file = d.join("a.avi");
+        avi(&file);
+        let mut p = Player::new(RepaintHandle::headless(), 0.0, true);
+        p.fit(500, 500);
+        p.open(Some(&file), Start::First);
+        let is = |s: &Shown, w: usize, h: usize, blue: bool| {
+            s.frame.as_ref().is_some_and(|f| {
+                let c = f.px[f.w * f.h / 2 + f.w / 2];
+                (f.w, f.h) == (w, h) && (c[2] > 200, c[0] > 200) == (blue, !blue) && c[3] == 255
+            })
+        };
+        let s = wait(&p, |s| s.ready && is(s, 64, 48, false));
+        assert!(s.has_video && !s.has_audio && !s.playing && (1.9..2.1).contains(&s.duration), "{}", s.duration);
+        p.fit(32, 500);
+        wait(&p, |s| is(s, 32, 24, false));
+        // Only the last of many matters.
+        for t in [0.2, 0.9, 0.4, 1.5] {
+            p.seek(t);
+        }
+        wait(&p, |s| is(s, 32, 24, true) && (1.4..1.6).contains(&s.time));
+        p.toggle();
+        wait(&p, |s| s.playing);
+        wait(&p, |s| !s.playing && s.time > 1.8);
+        p.fit(16, 500);
+        wait(&p, |s| is(s, 16, 12, true));
+        p.toggle();
+        wait(&p, |s| s.playing && is(s, 16, 12, false));
         drop(p);
         std::fs::remove_dir_all(&d).unwrap();
     }

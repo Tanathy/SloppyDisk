@@ -13,6 +13,15 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant, SystemTime};
 
+#[cfg(windows)]
+#[path = "cache_windows.rs"]
+mod sys;
+#[cfg(not(windows))]
+#[path = "cache_linux.rs"]
+mod sys;
+
+pub use sys::file_id;
+
 const MB: u64 = 1_000_000;
 /// Share of the bucket emptied at once when a copy waits for room.
 const DROP_SHARE: u64 = 16;
@@ -40,25 +49,7 @@ pub fn set_limits(bucket_mb: u32, file_mb: u32) {
 /// than half of the memory that is free now.
 fn reserve(size: u64) -> bool {
     let bucket = lock(&LIMITS).0;
-    size <= free_memory() / 2 && USED.try_update(Ordering::Relaxed, Ordering::Relaxed, |used| used.checked_add(size).filter(|n| *n <= bucket)).is_ok()
-}
-
-fn free_memory() -> u64 {
-    #[repr(C)]
-    struct MemoryStatusEx {
-        length: u32,
-        load: u32,
-        total_phys: u64,
-        avail_phys: u64,
-        rest: [u64; 5],
-    }
-    #[link(name = "kernel32")]
-    extern "system" {
-        fn GlobalMemoryStatusEx(s: *mut MemoryStatusEx) -> i32;
-    }
-    let mut s = MemoryStatusEx { length: std::mem::size_of::<MemoryStatusEx>() as u32, load: 0, total_phys: 0, avail_phys: 0, rest: [0; 5] };
-    // SAFETY: `s` has the documented layout and its length is set.
-    if unsafe { GlobalMemoryStatusEx(&mut s) } == 0 { 0 } else { s.avail_phys }
+    size <= sys::free_memory() / 2 && USED.try_update(Ordering::Relaxed, Ordering::Relaxed, |used| used.checked_add(size).filter(|n| *n <= bucket)).is_ok()
 }
 
 /// A file in memory; its bytes leave the bucket with the last user.
@@ -88,48 +79,6 @@ enum State {
 pub struct FileId {
     volume: u64,
     id: [u8; 16],
-}
-
-/// The file's id and the time of its last change of any kind (NTFS ChangeTime: also
-/// set by renames and by writes that put the date back). None: the volume has none.
-fn mark(f: &fs::File) -> Option<(FileId, i64)> {
-    #[repr(C)]
-    #[derive(Default)]
-    struct BasicInfo {
-        created: i64,
-        accessed: i64,
-        written: i64,
-        changed: i64,
-        attributes: u32,
-    }
-    const FILE_BASIC_INFO: i32 = 0;
-    let mut b = BasicInfo::default();
-    let id = file_id(f)?;
-    (info(f, FILE_BASIC_INFO, &mut b) && b.changed != 0).then_some((id, b.changed))
-}
-
-pub fn file_id(f: &fs::File) -> Option<FileId> {
-    #[repr(C)]
-    #[derive(Default)]
-    struct IdInfo {
-        volume: u64,
-        id: [u8; 16],
-    }
-    const FILE_ID_INFO: i32 = 18;
-    let mut i = IdInfo::default();
-    info(f, FILE_ID_INFO, &mut i).then_some(FileId { volume: i.volume, id: i.id })
-}
-
-/// `T` is the structure of information class `class`.
-fn info<T>(f: &fs::File, class: i32, out: &mut T) -> bool {
-    use std::ffi::c_void;
-    use std::os::windows::io::AsRawHandle;
-    #[link(name = "kernel32")]
-    extern "system" {
-        fn GetFileInformationByHandleEx(h: *mut c_void, class: i32, out: *mut c_void, size: u32) -> i32;
-    }
-    // SAFETY: an open handle and a buffer of the given size.
-    unsafe { GetFileInformationByHandleEx(f.as_raw_handle(), class, (out as *mut T).cast(), std::mem::size_of::<T>() as u32) != 0 }
 }
 
 /// A finished copy of a file on a fast target.
@@ -360,7 +309,8 @@ impl Feed {
         let mut g = lock(&DRIVES);
         let on = g.get_or_insert_with(HashMap::new).entry(key.to_string()).or_default().clone();
         lock(&on.drive).jobs.insert(id, Job::default());
-        Feed { on, key: key.to_string(), id, twins }
+        // Where a file cannot be kept from changing, no copy is made from a copy.
+        Feed { on, key: key.to_string(), id, twins: twins && cfg!(windows) }
     }
 
     /// The drive is a network share.
@@ -448,8 +398,6 @@ impl Feed {
 
     /// The least used finished copy that is still what was written.
     fn twin(&self, src: &Path) -> Option<TwinUse> {
-        use std::os::windows::fs::OpenOptionsExt;
-        const FILE_SHARE_READ: u32 = 1;
         loop {
             let (path, crc, known) = {
                 let mut d = lock(&self.on.drive);
@@ -458,8 +406,8 @@ impl Feed {
                 t.users += 1;
                 (t.path.clone(), f.crc, t.mark)
             };
-            let hold = fs::OpenOptions::new().read(true).share_mode(FILE_SHARE_READ).open(&path).ok().filter(|h| {
-                mark(h) == Some(known)
+            let hold = sys::hold(&path).filter(|h| {
+                sys::mark(h) == Some(known)
                     && match (fs::metadata(src), h.metadata()) {
                         (Ok(a), Ok(b)) => a.len() == b.len() && crate::copy::same_time(a.modified().ok(), b.modified().ok()),
                         _ => false,
@@ -484,9 +432,7 @@ impl Feed {
     /// `src` was copied to `dst`, whole and checked, as the file `id`. `from_drive`: read
     /// from the slow drive, maybe changed since it was loaded.
     pub fn copied(&self, src: &Path, dst: &Path, id: Option<FileId>, from_drive: bool) {
-        use std::os::windows::fs::OpenOptionsExt;
-        const FILE_READ_ATTRIBUTES: u32 = 0x80;
-        let twin = if self.twins { fs::OpenOptions::new().access_mode(FILE_READ_ATTRIBUTES).open(dst).ok().and_then(|f| mark(&f)) } else { None };
+        let twin = if self.twins { sys::mark_of(dst) } else { None };
         // Another id: another job has replaced it already.
         let twin = twin.filter(|m| Some(m.0) == id);
         if let Some(f) = lock(&self.on.drive).files.get_mut(src) {
@@ -673,12 +619,10 @@ fn read_ahead(on: &Arc<Shared>) {
 }
 
 /// Reads a file of `size` bytes; None if it changed, failed, or holds more than its
-/// bytes (alternate streams, encryption): the system copier takes those.
+/// bytes (alternate streams, encryption, attributes): the system copier takes those.
 fn load(path: &Path, size: u64) -> Option<Loaded> {
-    use std::os::windows::fs::MetadataExt;
-    const ENCRYPTED: u32 = 0x4000;
     let md = fs::metadata(path).ok()?;
-    if md.len() != size || md.file_attributes() & ENCRYPTED != 0 || has_streams(path) {
+    if md.len() != size || sys::special(path, &md) {
         return None;
     }
     let read = || -> io::Result<Vec<u8>> {
@@ -689,38 +633,6 @@ fn load(path: &Path, size: u64) -> Option<Loaded> {
     let bytes = read().ok().filter(|b| b.len() as u64 == size)?;
     let crc = crc32fast::hash(&bytes);
     Some(Loaded { bytes, crc, modified: md.modified().ok() })
-}
-
-/// Also true if it cannot be told.
-fn has_streams(path: &Path) -> bool {
-    use std::ffi::c_void;
-    const ERROR_HANDLE_EOF: i32 = 38;
-    /// The file system has no streams (FAT).
-    const ERROR_INVALID_PARAMETER: i32 = 87;
-    #[repr(C)]
-    struct FindStreamData {
-        size: i64,
-        name: [u16; 296],
-    }
-    #[link(name = "kernel32")]
-    extern "system" {
-        fn FindFirstStreamW(name: *const u16, level: i32, data: *mut FindStreamData, flags: u32) -> *mut c_void;
-        fn FindNextStreamW(h: *mut c_void, data: *mut FindStreamData) -> i32;
-        fn FindClose(h: *mut c_void) -> i32;
-    }
-    let name = crate::copy::wide(path);
-    let mut data = FindStreamData { size: 0, name: [0; 296] };
-    // SAFETY: a NUL-terminated name and a buffer of the documented layout; the
-    // handle is closed.
-    unsafe {
-        let h = FindFirstStreamW(name.as_ptr(), 0, &mut data, 0);
-        if h as isize == -1 {
-            return !matches!(io::Error::last_os_error().raw_os_error(), Some(ERROR_HANDLE_EOF | ERROR_INVALID_PARAMETER));
-        }
-        let more = FindNextStreamW(h, &mut data) != 0 || io::Error::last_os_error().raw_os_error() != Some(ERROR_HANDLE_EOF);
-        FindClose(h);
-        more
-    }
 }
 
 #[cfg(test)]
@@ -747,6 +659,7 @@ mod tests {
         false
     }
 
+    #[cfg(windows)]
     #[test]
     fn two_copies_share_one_read() {
         let _g = alone(1000, 100);
@@ -812,6 +725,28 @@ mod tests {
         fs::remove_dir_all(&d).unwrap();
     }
 
+    #[cfg(not(windows))]
+    #[test]
+    fn a_file_with_attributes_is_left_to_the_system_copier() {
+        let _g = alone(1000, 100);
+        let d = dir("xattr");
+        let (a, b) = (d.join("a"), d.join("b"));
+        fs::write(&a, b"x").unwrap();
+        fs::create_dir(&b).unwrap();
+        assert!(load(&a, 1).is_some_and(|l| { USED.fetch_add(1, Ordering::Relaxed); l.bytes == b"x" }));
+        let c = |p: &Path| std::ffi::CString::new(p.to_str().unwrap()).unwrap();
+        // SAFETY: NUL-terminated names and a value of the length passed.
+        let set = unsafe { libc::setxattr(c(&a).as_ptr(), c"user.more".as_ptr(), b"y".as_ptr().cast(), 1, 0) };
+        // tmpfs had no such attributes before Linux 6.6.
+        if set == 0 {
+            assert!(load(&a, 1).is_none());
+            assert_eq!(copy("t-xattr", 1, &a, &b), []);
+            assert!(crate::copy::attributes(&b.join("a")).contains(&c"user.more".into()), "the copy has it too");
+        }
+        fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[cfg(windows)]
     #[test]
     fn a_file_with_streams_is_left_to_the_system_copier() {
         let _g = alone(1000, 100);
@@ -826,12 +761,12 @@ mod tests {
         fs::create_dir_all(&deep).unwrap();
         let f = deep.join("a");
         fs::write(&f, b"x").unwrap();
-        assert!(!has_streams(&f));
+        assert!(!sys::has_streams(&f));
         let mut stream = f.clone().into_os_string();
         stream.push(":more");
         fs::write(stream, b"y").unwrap();
-        assert!(has_streams(&f));
-        assert!(has_streams(&d.join("none")));
+        assert!(sys::has_streams(&f));
+        assert!(sys::has_streams(&d.join("none")));
         fs::remove_dir_all(&d).unwrap();
     }
 
@@ -904,6 +839,7 @@ mod tests {
         fs::remove_dir_all(&d).unwrap();
     }
 
+    #[cfg(windows)]
     fn id(f: &Path) -> Option<FileId> {
         file_id(&fs::File::open(f).unwrap())
     }
@@ -951,6 +887,7 @@ mod tests {
     }
 
     /// The reader passes a file that has a twin; with the twin gone it is still copied.
+    #[cfg(windows)]
     #[test]
     fn a_lost_twin_leaves_nobody_waiting() {
         let _g = alone(1000, 100);
@@ -978,6 +915,7 @@ mod tests {
     }
 
     /// Size and date alone do not make a twin, and nobody writes to one in use.
+    #[cfg(windows)]
     #[test]
     fn only_the_very_copy_is_a_twin() {
         let _g = alone(1000, 100);

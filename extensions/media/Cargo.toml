@@ -12,6 +12,8 @@ crate-type = ["cdylib"]
 [dependencies]
 sc_api = { path = "../../source/crates/sc_api" }
 guirust = { path = "../../../../GUI Systems/RUST GUI" }
+
+[target.'cfg(windows)'.dependencies]
 # Media Foundation (decoding, sound) and Direct3D 11 (its frames).
 windows-core = "0.58"
 windows = { version = "0.58", features = [
@@ -27,6 +29,10 @@ windows = { version = "0.58", features = [
     "Win32_System_Com_StructuredStorage",
     "Win32_System_Variant",
 ] }
+
+[target.'cfg(not(windows))'.dependencies]
+# GStreamer, loaded at run time: the extension starts without it.
+libloading = "0.8"
 
 [dev-dependencies]
 sc_net = { path = "../../source/crates/sc_net" }

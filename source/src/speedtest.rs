@@ -5,7 +5,6 @@
 use crate::i18n::tr;
 use crate::volume::{self, Kind};
 use std::io::{self, Read, Seek, SeekFrom, Write};
-use std::os::windows::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Barrier, Mutex, MutexGuard};
@@ -31,7 +30,7 @@ pub enum State {
     Failed(String),
 }
 
-/// One device with all its drive letters.
+/// One device with all its drives.
 #[derive(Clone, Debug)]
 pub struct Row {
     /// Keys in `speeds.ini`: several for a volume that spans disks.
@@ -48,8 +47,8 @@ pub struct Row {
 
 #[derive(Default)]
 struct Test {
-    /// The drive letters the rows were made for.
-    letters: Vec<char>,
+    /// The drives the rows were made for.
+    drives: Vec<(String, PathBuf)>,
     rows: Vec<Row>,
     /// Devices with copies or deletes on them.
     busy: Vec<String>,
@@ -74,16 +73,16 @@ fn with<R>(f: impl FnOnce(&mut Test) -> R) -> R {
 /// The devices to test and whether a test runs. The list is made on a thread: a dead
 /// network drive must not hold up the UI.
 pub fn rows() -> (Vec<Row>, bool) {
-    let now = crate::drives::letters();
+    let now = crate::drives::roots();
     with(|t| {
-        if t.letters != now && !t.running {
-            t.letters.clone_from(&now);
+        if t.drives != now && !t.running {
+            t.drives.clone_from(&now);
             t.rows.clear();
             std::thread::spawn(move || {
-                for &c in &now {
-                    let Some(row) = row_of(c) else { continue };
+                for (label, root) in &now {
+                    let Some(row) = row_of(label, root) else { continue };
                     let current = with(|t| {
-                        let ok = t.letters == now;
+                        let ok = t.drives == now;
                         if ok {
                             merge(&mut t.rows, row);
                         }
@@ -101,17 +100,17 @@ pub fn rows() -> (Vec<Row>, bool) {
 }
 
 /// None: nothing to test there (optical, tape, no medium, a drive no disk stands behind).
-fn row_of(c: char) -> Option<Row> {
-    if crate::drives::no_medium(c) {
+fn row_of(label: &str, root: &Path) -> Option<Row> {
+    if crate::drives::no_medium(root) {
         return None;
     }
-    let v = volume::of(Path::new(&format!("{c}:\\")))?;
+    let v = volume::of(root)?;
     let skip = matches!(v.kind, Kind::Optical | Kind::OpticalWriter | Kind::Floppy | Kind::Tape);
     // No disk and no share behind it, a cloud drive for one: the test would upload its files.
-    let share = v.id.starts_with(r"\\") && !v.id.starts_with(r"\\?\");
+    let share = if cfg!(windows) { v.id.starts_with(r"\\") && !v.id.starts_with(r"\\?\") } else { v.kind == Kind::Network };
     let virtual_fs = v.disks.is_empty() && v.kind != Kind::Ram && !share;
     let free = free_space(&v.root)?;
-    (!skip && !virtual_fs).then(|| Row { keys: v.keys(), letters: format!("{c}:"), kind: v.kind, name: v.name, root: v.root, free, state: State::Idle })
+    (!skip && !virtual_fs).then(|| Row { keys: v.keys(), letters: if cfg!(windows) { format!("{label}:") } else { label.into() }, kind: v.kind, name: v.name, root: test_folder(root, v.root), free, state: State::Idle })
 }
 
 /// Drive letters of one device share a row.
@@ -126,15 +125,17 @@ fn merge(rows: &mut Vec<Row>, new: Row) {
     }
 }
 
-fn free_space(root: &Path) -> Option<u64> {
-    #[link(name = "kernel32")]
-    extern "system" {
-        fn GetDiskFreeSpaceExW(root: *const u16, avail: *mut u64, total: *mut u64, free: *mut u64) -> i32;
+/// Where a test may write: only root can in the root of a Linux disk, the user can at home.
+fn test_folder(drive: &Path, root: PathBuf) -> PathBuf {
+    if cfg!(windows) {
+        return root;
     }
-    let w = crate::copy::wide(&root.join(""));
-    let mut free = 0u64;
-    // SAFETY: NUL-terminated name; the unused outputs may be null.
-    (unsafe { GetDiskFreeSpaceExW(w.as_ptr(), &mut free, std::ptr::null_mut(), std::ptr::null_mut()) } != 0).then_some(free)
+    let home = crate::util::home();
+    if crate::drives::root_of(&home) == crate::drives::root_of(drive) { home } else { drive.to_path_buf() }
+}
+
+fn free_space(root: &Path) -> Option<u64> {
+    fs2::available_space(root).ok()
 }
 
 /// The queue tells which devices work now; their test would measure the rest only,
@@ -225,26 +226,43 @@ impl Drop for Dir {
 /// (write, read) in bytes per second in a folder of its own under `root`.
 /// `Interrupted`: `stop` said so.
 fn measure(root: &Path, free: u64, streams: usize, stop: &(dyn Fn() -> bool + Sync)) -> io::Result<(f64, f64)> {
-    const FILE_FLAG_NO_BUFFERING: u32 = 0x2000_0000;
-    const FILE_FLAG_DELETE_ON_CLOSE: u32 = 0x0400_0000;
-    const ERROR_DISK_FULL: i32 = 112;
     // At most a quarter of the free space, in whole blocks.
     let size = (free / 4 / streams as u64).min(MAX_FILE) / BLOCK as u64 * BLOCK as u64;
     if size < MIN_FILE {
-        return Err(io::Error::from_raw_os_error(ERROR_DISK_FULL));
+        return Err(io::ErrorKind::StorageFull.into());
     }
     let path = root.join(format!("~speedtest{}", std::process::id()));
     std::fs::create_dir(&path)?;
     let dir = Dir(path);
     let mut files = Vec::new();
     for i in 0..streams {
-        let f = std::fs::OpenOptions::new().read(true).write(true).create_new(true).custom_flags(FILE_FLAG_NO_BUFFERING | FILE_FLAG_DELETE_ON_CLOSE).open(dir.0.join(i.to_string()))?;
+        let f = create(&dir.0.join(i.to_string()))?;
         f.set_len(size)?;
         files.push((f, 0u64));
     }
     let write = pass(&mut files, stop, |f, buf, _| f.write_all(buf).map(|()| buf.len()), |f| f.sync_all(), size)?;
     let read = pass(&mut files, stop, |f, buf, left| f.read(&mut buf[..left]), |_| Ok(()), 0)?;
     Ok((write, read))
+}
+
+/// A new file past the OS cache that is gone once closed.
+#[cfg(windows)]
+fn create(path: &Path) -> io::Result<std::fs::File> {
+    use std::os::windows::fs::OpenOptionsExt;
+    const FILE_FLAG_NO_BUFFERING: u32 = 0x2000_0000;
+    const FILE_FLAG_DELETE_ON_CLOSE: u32 = 0x0400_0000;
+    std::fs::OpenOptions::new().read(true).write(true).create_new(true).custom_flags(FILE_FLAG_NO_BUFFERING | FILE_FLAG_DELETE_ON_CLOSE).open(path)
+}
+
+#[cfg(not(windows))]
+fn create(path: &Path) -> io::Result<std::fs::File> {
+    use std::os::unix::fs::OpenOptionsExt;
+    let open = |flags| std::fs::OpenOptions::new().read(true).write(true).create(true).truncate(true).custom_flags(flags).open(path);
+    // Memory file systems and some network ones have no unbuffered IO.
+    let f = open(libc::O_DIRECT).or_else(|e| if e.raw_os_error() == Some(libc::EINVAL) { open(0) } else { Err(e) });
+    // The name goes now, the data with the last handle.
+    std::fs::remove_file(path)?;
+    f
 }
 
 /// Runs `step` on every file at once from its start: up to `limit` bytes, or (0) to
@@ -313,7 +331,7 @@ pub fn demo() {
         Row { keys: vec![key], letters: l.into(), kind, name: name.into(), root: PathBuf::new(), free: 0, state: State::Idle }
     });
     let rows = rows.collect();
-    with(|t| (t.letters, t.rows) = (crate::drives::letters(), rows));
+    with(|t| (t.drives, t.rows) = (crate::drives::roots(), rows));
 }
 
 #[cfg(test)]
@@ -364,7 +382,7 @@ mod tests {
     #[test]
     #[ignore]
     fn test_from_the_page() {
-        let c = std::env::var("SystemDrive").unwrap();
+        let c = if cfg!(windows) { std::env::var("SystemDrive").unwrap() } else { "~".into() };
         let of = |v: &[Row]| v.iter().find(|r| r.letters.contains(&c)).cloned();
         let row = of(&wait(|r, _| of(r).is_some())).unwrap();
         let go = || {
@@ -390,7 +408,7 @@ mod tests {
     #[test]
     #[ignore]
     fn speeds_here() {
-        for r in crate::drives::letters().into_iter().filter_map(row_of).filter(|r| r.kind != Kind::Network) {
+        for r in crate::drives::roots().iter().filter_map(|(l, p)| row_of(l, p)).filter(|r| r.kind != Kind::Network) {
             let t = Instant::now();
             let m = measure(&r.root, r.free, if volume::flash(r.kind) { STREAMS } else { 1 }, &|| false);
             println!("{} {:?} {:?} (write, read) MB/s in {:.1} s", r.letters, r.keys, m.map(|(w, r)| (w as u64 / 1_000_000, r as u64 / 1_000_000)), t.elapsed().as_secs_f32());

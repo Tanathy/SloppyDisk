@@ -156,6 +156,7 @@ pub fn load_extension(dir: &std::path::Path) {
 }
 
 /// The user's Windows language as a two-letter code ("hu-HU" → "hu").
+#[cfg(windows)]
 pub fn system_lang() -> String {
     #[link(name = "kernel32")]
     extern "system" {
@@ -166,6 +167,16 @@ pub fn system_lang() -> String {
     let n = unsafe { GetUserDefaultLocaleName(buf.as_mut_ptr(), buf.len() as i32) };
     let name = String::from_utf16_lossy(&buf[..(n.max(1) - 1) as usize]);
     name.split('-').next().unwrap_or("en").to_lowercase()
+}
+
+/// The user's language as a two-letter code ("hu_HU.UTF-8" → "hu").
+#[cfg(not(windows))]
+pub fn system_lang() -> String {
+    let set = ["LC_ALL", "LC_MESSAGES", "LANG"].iter().filter_map(|k| std::env::var(k).ok()).find(|v| !v.is_empty());
+    match set.as_deref().and_then(|v| v.split(['_', '.', '@']).next()) {
+        None | Some("" | "C" | "POSIX") => "en".into(),
+        Some(l) => l.to_lowercase(),
+    }
 }
 
 #[cfg(test)]

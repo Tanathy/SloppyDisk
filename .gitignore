@@ -9,3 +9,5 @@
 /releases/*/*
 !/releases/*/manifest.json
 !/releases/*/*.zip
+!/releases/*/*.tar.gz
+!/releases/*/*.deb

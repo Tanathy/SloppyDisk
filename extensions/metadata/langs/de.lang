@@ -48,3 +48,4 @@ md_g_message = Nachricht
 md_g_calendar = Kalender
 md_g_program = Programm
 md_g_file = Datei
+md_desc_linux = Angaben aus den Dateien für die Spalten der Liste: Fotos (EXIF), Audio, Header von Programmen, Rechte (Rechtsklick auf den Spaltenkopf).

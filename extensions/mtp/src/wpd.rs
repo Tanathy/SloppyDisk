@@ -1,7 +1,8 @@
 //! Windows Portable Devices on one COM thread: WPD interface pointers are not `Send`,
 //! so every call is a job run there, and open streams are kept there by handle.
 
-use sc_api::{tr, RStat};
+use crate::{clean, join, names, split};
+use sc_api::{tr, RStat, RemoteWriter};
 use std::collections::HashMap;
 use std::io;
 use std::sync::mpsc::{channel, Sender};
@@ -86,35 +87,14 @@ fn create<T: windows::core::Interface>(clsid: &GUID) -> io::Result<T> {
     unsafe { CoCreateInstance(clsid, None, CLSCTX_INPROC_SERVER) }.map_err(err)
 }
 
+/// WPD is part of Windows.
+pub fn available() -> bool {
+    true
+}
+
 /// Mass-storage volumes are also WPD devices; they already have drive letters.
-pub fn is_storage(pnp: &str) -> bool {
+fn is_storage(pnp: &str) -> bool {
     pnp.to_ascii_lowercase().contains("wpdbusenum")
-}
-
-/// A name usable as one path segment; device names may hold anything.
-pub fn clean(name: &str) -> String {
-    let s: String = name.trim().chars().map(|c| if matches!(c, '/' | '\\' | ':') || c.is_control() { '_' } else { c }).collect();
-    if s.is_empty() || s == "." || s == ".." {
-        "_".into()
-    } else {
-        s
-    }
-}
-
-/// Unique, path-safe names for (pnp id, friendly name) pairs, in order.
-pub fn names(list: &[(String, String)]) -> Vec<(String, String)> {
-    let mut out: Vec<(String, String)> = Vec::new();
-    for (pnp, friendly) in list {
-        let base = clean(friendly);
-        let mut name = base.clone();
-        let mut n = 2;
-        while out.iter().any(|(_, x)| x.eq_ignore_ascii_case(&name)) {
-            name = format!("{base} ({n})");
-            n += 1;
-        }
-        out.push((pnp.clone(), name));
-    }
-    out
 }
 
 /// Re-reads the connected devices; open ones that are still there stay open.
@@ -227,22 +207,6 @@ fn children(c: &IPortableDeviceContent, parent: &str) -> io::Result<Vec<Obj>> {
     }
 }
 
-pub fn split(path: &str) -> (&str, &str) {
-    match path.rfind('/') {
-        Some(0) => ("/", &path[1..]),
-        Some(i) => (&path[..i], &path[i + 1..]),
-        None => ("/", path),
-    }
-}
-
-pub fn join(dir: &str, name: &str) -> String {
-    if dir.ends_with('/') {
-        format!("{dir}{name}")
-    } else {
-        format!("{dir}/{name}")
-    }
-}
-
 /// The children of `dir`; `fresh` lists again instead of using the last listing.
 fn list_in(st: &mut State, dev: &str, dir: &str, fresh: bool) -> io::Result<Vec<Obj>> {
     if !fresh {
@@ -311,7 +275,7 @@ pub fn stat(dev: &str, path: &str) -> io::Result<Option<RStat>> {
     call(move |st| Ok(find(st, &dev, &path, true)?.map(|o| o.stat)))
 }
 
-pub fn open(dev: &str, path: &str) -> io::Result<u64> {
+pub fn open(dev: &str, path: &str) -> io::Result<Box<dyn io::Read + Send>> {
     let (dev, path) = (dev.to_string(), path.to_string());
     call(move |st| {
         let id = id_of(st, &dev, &path)?;
@@ -327,9 +291,10 @@ pub fn open(dev: &str, path: &str) -> io::Result<u64> {
         st.streams.insert(st.next, stream.ok_or_else(not_found)?);
         Ok(st.next)
     })
+    .map(|h| Box::new(Reader { h }) as _)
 }
 
-pub fn read(h: u64, max: usize) -> io::Result<Vec<u8>> {
+fn read(h: u64, max: usize) -> io::Result<Vec<u8>> {
     call(move |st| {
         let s = st.streams.get(&h).ok_or_else(not_found)?;
         let mut buf = vec![0u8; max];
@@ -341,10 +306,58 @@ pub fn read(h: u64, max: usize) -> io::Result<Vec<u8>> {
     })
 }
 
-pub fn close(h: u64) {
+fn close(h: u64) {
     call(move |st| {
         st.streams.remove(&h);
     })
+}
+
+struct Reader {
+    h: u64,
+}
+
+impl io::Read for Reader {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        let got = read(self.h, buf.len().min(1 << 20))?;
+        buf[..got.len()].copy_from_slice(&got);
+        Ok(got.len())
+    }
+}
+
+impl Drop for Reader {
+    fn drop(&mut self) {
+        close(self.h);
+    }
+}
+
+struct Writer {
+    h: u64,
+    done: bool,
+}
+
+impl io::Write for Writer {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        write(self.h, buf.to_vec())?;
+        Ok(buf.len())
+    }
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+impl RemoteWriter for Writer {
+    fn finish(mut self: Box<Self>) -> io::Result<()> {
+        self.done = true;
+        finish(self.h, true)
+    }
+}
+
+impl Drop for Writer {
+    fn drop(&mut self) {
+        if !self.done {
+            let _ = finish(self.h, false);
+        }
+    }
 }
 
 fn values(parent: &str, name: &str) -> io::Result<IPortableDeviceValues> {
@@ -359,7 +372,7 @@ fn values(parent: &str, name: &str) -> io::Result<IPortableDeviceValues> {
     Ok(v)
 }
 
-pub fn create_file(dev: &str, path: &str, size: u64) -> io::Result<u64> {
+pub fn create_file(dev: &str, path: &str, size: u64) -> io::Result<Box<dyn RemoteWriter>> {
     let (dev, path) = (dev.to_string(), path.to_string());
     call(move |st| {
         let (dir, name) = split(&path);
@@ -385,9 +398,10 @@ pub fn create_file(dev: &str, path: &str, size: u64) -> io::Result<u64> {
         st.uploads.insert(st.next, (stream.ok_or_else(not_found)?, dev, dir, old));
         Ok(st.next)
     })
+    .map(|h| Box::new(Writer { h, done: false }) as _)
 }
 
-pub fn write(h: u64, data: Vec<u8>) -> io::Result<()> {
+fn write(h: u64, data: Vec<u8>) -> io::Result<()> {
     call(move |st| {
         let s = &st.uploads.get(&h).ok_or_else(not_found)?.0;
         let mut at = 0;
@@ -405,7 +419,7 @@ pub fn write(h: u64, data: Vec<u8>) -> io::Result<()> {
 }
 
 /// Commits an upload (`keep`) or drops it; a committed file replaces its namesake.
-pub fn finish(h: u64, keep: bool) -> io::Result<()> {
+fn finish(h: u64, keep: bool) -> io::Result<()> {
     call(move |st| {
         let (s, dev, dir, old) = st.uploads.remove(&h).ok_or_else(not_found)?;
         if !keep {
@@ -525,18 +539,6 @@ mod tests {
     fn device_names() {
         assert!(is_storage(r"\\?\SWD#WPDBUSENUM#_??_USBSTOR#DISK&VEN_SANDISK#{53f56307-b6bf-11d0-94f2-00a0c91efb8b}"));
         assert!(!is_storage(r"\\?\usb#vid_18d1&pid_4ee1#abc#{6ac27878-a6fa-4155-ba85-f98f491d4f33}"));
-        let n = names(&[("a".into(), "Pixel 8".into()), ("b".into(), "pixel 8".into()), ("c".into(), "A/B: C".into()), ("d".into(), " ".into())]);
-        let n: Vec<_> = n.into_iter().map(|x| x.1).collect();
-        assert_eq!(n, ["Pixel 8", "pixel 8 (2)", "A_B_ C", "_"]);
-    }
-
-    #[test]
-    fn paths() {
-        assert_eq!(split("/"), ("/", ""));
-        assert_eq!(split("/a"), ("/", "a"));
-        assert_eq!(split("/a/b"), ("/a", "b"));
-        assert_eq!(join("/", "a"), "/a");
-        assert_eq!(join("/a", "b"), "/a/b");
     }
 
     /// Lists every connected MTP device's top level; a no-op without one.

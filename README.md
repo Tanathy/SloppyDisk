@@ -1,6 +1,6 @@
 # Sloppy Disk
 
-Sloppy Disk is a two-panel file manager for Windows. Not exactly lightweight, just runs well, packed with genuinely useful features. Written in Rust.
+Sloppy Disk is a two-panel file manager for Windows and Linux. Not exactly lightweight, just runs well, packed with genuinely useful features. Written in Rust.
 
 Still experimental. The UI toolkit is developed alongside it, so the look will keep changing.
 
@@ -60,7 +60,16 @@ Developed and vibed by Tanathy, with Roxxy and Claude.
 
 ## Download
 
-Download [sloppydisk-win-x64.zip](releases/win-x64/sloppydisk-win-x64.zip), unpack it anywhere and run `sloppydisk.exe`. Requires Windows 10 or 11, 64-bit.
+**Windows** 10 or 11, 64-bit: [sloppydisk-win-x64.zip](releases/win-x64/sloppydisk-win-x64.zip). Unpack it anywhere, run `sloppydisk.exe`.
+
+**Linux**, glibc 2.31 or newer (Ubuntu 20.04, Debian 11), X11 or Wayland:
+
+| | x86-64 | ARM64 |
+| --- | --- | --- |
+| Portable, updates itself | [tar.gz](releases/linux-x64/sloppydisk-linux-x64.tar.gz) | [tar.gz](releases/linux-arm64/sloppydisk-linux-arm64.tar.gz) |
+| Debian, Ubuntu | [deb](releases/linux-x64/sloppydisk_0.90b_amd64.deb) | [deb](releases/linux-arm64/sloppydisk_0.90b_arm64.deb) |
+
+The portable one needs `curl` and `libxkbcommon-x11`. Saved passwords need a master password on Linux, files cannot be dragged out of the window there yet, and other programs get copied files as a list of paths.
 
 ## Donation
 

@@ -62,20 +62,8 @@ pub struct Recovery;
 
 sc_api::export!(Recovery);
 
-/// "C:\" → 'C'.
-fn drive_of(p: &Path) -> Option<char> {
-    let s = p.to_str()?;
-    let mut ch = s.chars();
-    let c = ch.next()?.to_ascii_uppercase();
-    (c.is_ascii_alphabetic() && ch.next() == Some(':')).then_some(c)
-}
-
 fn is_image(p: &Path) -> bool {
     p.extension().and_then(|e| e.to_str()).is_some_and(|e| disk::IMAGE_EXTS.contains(&e.to_ascii_lowercase().as_str())) && p.is_file()
-}
-
-fn is_root(p: &Path) -> bool {
-    drive_of(p).is_some() && p.to_str().is_some_and(|s| s.len() <= 3)
 }
 
 impl Plugin for Recovery {
@@ -92,10 +80,10 @@ impl Plugin for Recovery {
         vec![Command { id: "open", label: "rec_open", keys: "" }]
     }
     fn context_items(&self, targets: &[PathBuf]) -> Vec<usize> {
-        if targets.len() == 1 && (is_root(&targets[0]) || is_image(&targets[0])) { vec![0] } else { Vec::new() }
+        if targets.len() == 1 && (disk::is_root(&targets[0]) || is_image(&targets[0])) { vec![0] } else { Vec::new() }
     }
     fn run(&self, _cmd: &str, ctx: &Ctx) -> Outcome {
-        // Every physical disk is offered: a damaged one often has no letter left.
+        // Every physical disk is offered: a damaged one often has no drive left.
         let mut disks = disk::list_disks();
         // An image file under the cursor is read as a disk, first of all.
         let image = ctx.file.or(ctx.selected.first().map(PathBuf::as_path)).filter(|p| is_image(p));
@@ -107,9 +95,9 @@ impl Plugin for Recovery {
         }
         let Some(first) = disks.first().map(|d| d.n) else { return Outcome::Message(tr("rec_no_disk").into()) };
         // A drive clicked (or open) only picks the disk to start with.
-        let letter = ctx.selected.first().and_then(|p| drive_of(p)).or_else(|| drive_of(ctx.dir));
-        let n = if image.is_some() { first } else { letter.and_then(disk::disk_of).filter(|n| disks.iter().any(|d| d.n == *n)).unwrap_or(first) };
-        let mut v = View::new(disks, letter, drive_of(ctx.other), disk::letters());
+        let drive = ctx.selected.first().and_then(|p| disk::drive_of(p)).or_else(|| disk::drive_of(ctx.dir));
+        let n = if image.is_some() { first } else { drive.as_deref().and_then(disk::disk_of).filter(|n| disks.iter().any(|d| d.n == *n)).unwrap_or(first) };
+        let mut v = View::new(disks, drive, disk::drive_of(ctx.other), disk::drives());
         v.load(n);
         Outcome::Window(Box::new(v))
     }
@@ -126,7 +114,7 @@ impl Plugin for Recovery {
 
 /// Access denied on a raw device: the app needs administrator rights.
 fn denied(e: &io::Error) -> String {
-    if e.raw_os_error() == Some(5) { tr("rec_admin").into() } else { e.to_string() }
+    if disk::denied(e) { tr("rec_admin").into() } else { e.to_string() }
 }
 
 /// A part of the disk to scan: offsets on the physical disk.
@@ -142,27 +130,27 @@ struct DiskInfo {
     n: u32,
     size: u64,
     scheme: &'static str,
-    parts: Vec<(disk::Part, Option<char>)>,
-    /// Letters on this disk: never a target.
-    letters: Vec<char>,
+    parts: Vec<(disk::Part, Option<String>)>,
+    /// Drives on this disk: never a target.
+    drives: Vec<String>,
     facts: info::Facts,
 }
 
 impl DiskInfo {
     fn read(n: u32) -> io::Result<DiskInfo> {
         let (size, t) = disk::disk_table(n)?;
-        let on = disk::letters_on(n);
+        let on = disk::drives_on(n);
         let (scheme, parts) = match t {
             disk::Table::Mbr(v) => ("MBR", v),
             disk::Table::Gpt(v) => ("GPT", v),
             disk::Table::None => ("", Vec::new()),
         };
         let parts = parts.into_iter().map(|p| {
-            let l = on.iter().find(|o| o.1 == p.start).map(|o| o.0);
+            let l = on.iter().find(|o| o.1 == p.start).map(|o| o.0.clone());
             (p, l)
         });
         let facts = disk::open(n).ok().and_then(|d| info::disk(&mut disk::Src::new(d)).ok()).unwrap_or_default();
-        Ok(DiskInfo { n, size, scheme, parts: parts.collect(), letters: on.iter().map(|o| o.0).collect(), facts })
+        Ok(DiskInfo { n, size, scheme, parts: parts.collect(), drives: on.iter().map(|o| o.0.clone()).collect(), facts })
     }
 }
 
@@ -194,10 +182,10 @@ pub struct View {
     /// The disk shown (its number), and what reading its table gave.
     n: u32,
     disk: Result<DiskInfo, String>,
-    /// The drive the window was opened on, the other panel's, and every letter.
-    letter: Option<char>,
-    other: Option<char>,
-    all: Vec<char>,
+    /// The drive the window was opened on, the other panel's, and every one.
+    drive: Option<String>,
+    other: Option<String>,
+    all: Vec<String>,
     tab: usize,
     /// The disk's surface as far as read, and the pass running over it.
     surface: Arc<passes::Surface>,
@@ -211,8 +199,8 @@ pub struct View {
     /// A remembered fragment of a lost text, for the deep scan.
     text: String,
     /// Drives a find may be saved to (not on the scanned disk).
-    targets: Vec<char>,
-    target: Option<char>,
+    targets: Vec<String>,
+    target: Option<String>,
     folder: String,
     /// What is read from the disk also goes into this image file (`disk::Copy`).
     copy_on: bool,
@@ -292,17 +280,17 @@ struct PartRow {
     kind: String,
     start: u64,
     size: u64,
-    letter: Option<char>,
+    drive: Option<String>,
 }
 
 impl View {
-    fn new(disks: Vec<disk::DiskDesc>, letter: Option<char>, other: Option<char>, all: Vec<char>) -> View {
+    fn new(disks: Vec<disk::DiskDesc>, drive: Option<String>, other: Option<String>, all: Vec<String>) -> View {
         let now = Instant::now();
         View {
             disks,
             n: 0,
             disk: Err(String::new()),
-            letter,
+            drive,
             other,
             all,
             tab: 0,
@@ -368,12 +356,13 @@ impl View {
         if let Some(s) = self.search.take() {
             s.stop.store(true, Ordering::Relaxed);
         }
-        let mine: Vec<char> = self.disks.iter().find(|d| d.n == n).map(|d| d.letters.clone()).or_else(|| disk.as_ref().ok().map(|d| d.letters.clone())).unwrap_or_default();
-        self.targets = self.all.iter().copied().filter(|c| !mine.contains(c)).collect();
-        self.target = self.other.filter(|c| self.targets.contains(c)).or_else(|| self.targets.first().copied());
+        let listed = self.disks.iter().find(|d| d.n == n).map(|d| d.drives.clone());
+        let mine = listed.or_else(|| disk.as_ref().ok().map(|d| d.drives.clone())).unwrap_or_default();
+        self.targets = self.all.iter().filter(|c| !mine.contains(c)).cloned().collect();
+        self.target = self.other.clone().filter(|c| self.targets.contains(c)).or_else(|| self.targets.first().cloned());
         // The clicked drive's partition is the first choice of source.
-        self.source = disk.as_ref().ok().and_then(|d| d.parts.iter().position(|p| p.1.is_some() && p.1 == self.letter).map(|i| i + 1)).unwrap_or(0);
-        self.folder = match self.letter.filter(|c| mine.contains(c)) {
+        self.source = disk.as_ref().ok().and_then(|d| d.parts.iter().position(|p| p.1.is_some() && p.1 == self.drive).map(|i| i + 1)).unwrap_or(0);
+        self.folder = match self.drive.as_ref().filter(|c| mine.contains(c)).map(|c| c.rsplit('/').next().unwrap_or_default().trim_end_matches(':')).filter(|c| !c.is_empty()) {
             Some(c) => format!("Recovered_{c}"),
             None if n >= disk::IMAGE => format!("Recovered_{}", self.disks.iter().find(|d| d.n == n).map_or("Image", |d| d.model.split('.').next().unwrap_or("Image"))),
             None => format!("Recovered_Disk{n}"),
@@ -399,6 +388,12 @@ impl View {
         self.msg.clear();
     }
 
+    /// The drives on the disk shown: nothing is written there.
+    fn drives_here(&self) -> Vec<String> {
+        let listed = self.disks.iter().find(|d| d.n == self.n).map(|d| d.drives.clone()).unwrap_or_default();
+        listed.into_iter().chain(self.disk.iter().flat_map(|d| d.drives.clone())).collect()
+    }
+
     /// Partitions found on the disk that are not in its table: by the partition
     /// search and by a deep scan.
     fn lost(&self) -> Vec<Vol> {
@@ -418,8 +413,8 @@ impl View {
 
     fn part_rows(&self) -> Vec<PartRow> {
         let Ok(d) = &self.disk else { return Vec::new() };
-        let mut v: Vec<PartRow> = d.parts.iter().map(|(p, l)| PartRow { origin: Origin::Table, fs: p.fs, kind: p.kind.clone(), start: p.start, size: p.size, letter: *l }).collect();
-        v.extend(self.lost().into_iter().map(|f| PartRow { origin: f.origin, fs: f.fs, kind: String::new(), start: f.start, size: f.size, letter: None }));
+        let mut v: Vec<PartRow> = d.parts.iter().map(|(p, l)| PartRow { origin: Origin::Table, fs: p.fs, kind: p.kind.clone(), start: p.start, size: p.size, drive: l.clone() }).collect();
+        v.extend(self.lost().into_iter().map(|f| PartRow { origin: f.origin, fs: f.fs, kind: String::new(), start: f.start, size: f.size, drive: None }));
         v.sort_by_key(|r| r.start);
         v
     }
@@ -430,7 +425,7 @@ impl View {
         let mut v = vec![Source { name: trf("rec_whole_disk", &[&d.n.to_string()]), kind: d.scheme.into(), base: 0, len: d.size }];
         for (i, (p, l)) in d.parts.iter().enumerate() {
             let name = match l {
-                Some(c) => trf("rec_part_letter", &[&(i + 1).to_string(), &format!("{c}:")]),
+                Some(c) => trf("rec_part_letter", &[&(i + 1).to_string(), c]),
                 None => trf("rec_part_n", &[&(i + 1).to_string()]),
             };
             let kind = if p.fs.is_empty() { p.kind.clone() } else { format!("{} · {}", p.fs, p.kind) };
@@ -702,8 +697,9 @@ impl View {
     }
 
     fn target_dir(&self) -> Option<PathBuf> {
-        let c = self.target?;
-        Some(PathBuf::from(format!("{c}:\\")).join(self.folder.trim()))
+        // Always below the chosen drive: a path of its own could lead to the disk being read.
+        let below = Path::new(self.folder.trim()).components().filter(|c| matches!(c, std::path::Component::Normal(_)));
+        Some(disk::root_dir(self.target.as_ref()?).join(below.collect::<PathBuf>()))
     }
 
     /// The selection as files to save: (path under the target, data, size, time);
@@ -772,7 +768,7 @@ impl View {
         }
     }
 
-    /// The physical disks: recovery works on a disk, not on a drive letter.
+    /// The physical disks: recovery works on a disk, not on a drive.
     fn disk_picker(&mut self, ui: &mut Ui) {
         let fmt = sc_api::host().fmt_size;
         look::heading(ui, tr("rec_disk"), |_| {});
@@ -781,14 +777,14 @@ impl View {
         let across = ((ui.available_width() / DISK_W) as usize).clamp(1, 4).min(disks.len().max(1));
         let pick = look::tile_grid(ui, &disks, across, |d| d.n == cur, |ui, d| {
             let n = trf("rec_whole_disk", &[&d.n.to_string()]);
-            let letters = d.letters.iter().map(|c| format!("{c}:")).collect::<Vec<_>>().join(" ");
+            let drives = d.drives.join(" ");
             let bus = if d.trim { format!("{}, {}", d.bus, tr("rec_trim")) } else { d.bus.to_string() };
-            look::tile_title(ui, if letters.is_empty() { &n } else { &letters }, &bus, |_| {});
+            look::tile_title(ui, if drives.is_empty() { &n } else { &drives }, &bus, |_| {});
             ui.label_wrapped_color(&d.model, sc_api::palette().text_dim);
             ui.horizontal(|ui| {
                 let size = (ui.style().font_size * 1.2).round();
                 ui.label(RichText::new(fmt(d.size)).size(size).strong());
-                if !letters.is_empty() {
+                if !drives.is_empty() {
                     ui.label_dim(&n);
                 }
             });
@@ -1029,8 +1025,7 @@ impl View {
             });
             ui.set_enabled(true);
             let path = self.copy_path.trim().trim_matches('"');
-            let letter = path.chars().next().filter(|_| path.get(1..2) == Some(":")).map(|c| c.to_ascii_uppercase());
-            if letter.is_some_and(|c| !self.targets.contains(&c)) {
+            if disk::drive_of(Path::new(path)).is_some_and(|c| self.drives_here().contains(&c)) {
                 look::full(ui, |ui| look::value_color(ui, tr("rec_copy_on_source"), sc_api::palette().error));
                 disk::set_copy(self.n, None);
                 return;
@@ -1408,12 +1403,12 @@ impl View {
                 look::full(ui, |ui| look::value(ui, tr("rec_no_target")));
                 return;
             }
-            let shown = self.target.map(|c| format!("{c}:")).unwrap_or_default();
+            let shown = self.target.clone().unwrap_or_default();
             field(ui, tr("rec_target_drive"), |ui| {
                 let w = ui.available_width();
                 ui.combo_box("rec_target", &shown, w, |ui| {
-                    for &c in &self.targets {
-                        ui.selectable_value(&mut self.target, Some(c), format!("{c}:"));
+                    for c in &self.targets {
+                        ui.selectable_value(&mut self.target, Some(c.clone()), c.as_str());
                     }
                 });
             });
@@ -1564,7 +1559,7 @@ impl View {
                         let r = &rows[i];
                         let (t, c) = origin_text(r.origin, &pal);
                         let n = counts.get(&r.start).map(|c| trf("rec_files_short", &[&c.0.to_string(), &c.1.to_string()])).unwrap_or_default();
-                        vec![RichText::new(t).color(c).into(), r.fs.into(), label(r.start).into(), r.kind.clone().into(), r.letter.map(|c| format!("{c}:")).unwrap_or_default().into(), fmt(r.start).into(), fmt(r.size).into(), n.into()]
+                        vec![RichText::new(t).color(c).into(), r.fs.into(), label(r.start).into(), r.kind.clone().into(), r.drive.clone().unwrap_or_default().into(), fmt(r.start).into(), fmt(r.size).into(), n.into()]
                     })
                     .clicked;
             });
@@ -2039,9 +2034,10 @@ mod tests {
     #[test]
     fn offered_on_drive_roots_only() {
         let r = Recovery;
-        assert_eq!(r.context_items(&[PathBuf::from("E:\\")]), [0]);
-        assert!(r.context_items(&[PathBuf::from("E:\\x.txt")]).is_empty());
-        assert!(r.context_items(&[PathBuf::from("E:\\"), PathBuf::from("F:\\")]).is_empty());
+        let root = PathBuf::from(if cfg!(windows) { "E:\\" } else { "/" });
+        assert_eq!(r.context_items(std::slice::from_ref(&root)), [0]);
+        assert!(r.context_items(&[root.join("x.txt")]).is_empty());
+        assert!(r.context_items(&[root, PathBuf::from("F:\\")]).is_empty());
     }
 
     struct App<'a>(&'a mut View);
@@ -2051,14 +2047,23 @@ mod tests {
         }
     }
 
+    /// Three drives as this system names them; the last is the one read, and the first there.
+    const D: [&str; 3] = if cfg!(windows) { ["C:", "D:", "E:"] } else { ["/dev/shm", "/data/D", "/"] };
+    /// The folder offered for what is found on it.
+    const FOLDER: &str = if cfg!(windows) { "Recovered_E" } else { "Recovered_Disk1" };
+
+    fn strings(v: &[&str]) -> Vec<String> {
+        v.iter().map(|s| s.to_string()).collect()
+    }
+
     fn view() -> View {
         let part = disk::Part { kind: "Data (Basic data)".into(), fs: "NTFS", start: 1 << 20, size: 499 << 30 };
-        let info = DiskInfo { n: 1, size: 500 << 30, scheme: "GPT", parts: vec![(part, Some('E'))], letters: vec!['E'], facts: vec![("rec_f_disk_guid", "12345678-9ABC-DEF0-0102-030405060708".into())] };
+        let info = DiskInfo { n: 1, size: 500 << 30, scheme: "GPT", parts: vec![(part, Some(D[2].into()))], drives: strings(&D[2..]), facts: vec![("rec_f_disk_guid", "12345678-9ABC-DEF0-0102-030405060708".into())] };
         let disks = vec![
-            disk::DiskDesc { n: 0, size: 1 << 40, model: "NVMe SSD".into(), bus: "NVMe", letters: vec!['C', 'D'], trim: true },
-            disk::DiskDesc { n: 1, size: 500 << 30, model: "USB HDD".into(), bus: "USB", letters: vec!['E'], trim: false },
+            disk::DiskDesc { n: 0, size: 1 << 40, model: "NVMe SSD".into(), bus: "NVMe", drives: strings(&D[..2]), trim: true },
+            disk::DiskDesc { n: 1, size: 500 << 30, model: "USB HDD".into(), bus: "USB", drives: strings(&D[2..]), trim: false },
         ];
-        let mut v = View::new(disks, Some('E'), Some('D'), vec!['C', 'D', 'E']);
+        let mut v = View::new(disks, Some(D[2].into()), Some(D[1].into()), strings(&D));
         v.set_disk(1, Ok(info));
         v
     }
@@ -2066,19 +2071,21 @@ mod tests {
     #[test]
     fn sources_and_targets() {
         sc_net::testing::host();
-        let v = view();
+        let mut v = view();
         let s = v.sources();
         assert_eq!(s.len(), 2, "whole disk + partition");
         assert_eq!((s[1].base, s[1].len), (1 << 20, 499 << 30));
         assert_eq!(v.source, 1, "the clicked drive's partition is chosen");
-        assert_eq!(v.targets, ['C', 'D'], "the scanned disk is no target");
-        assert_eq!(v.target, Some('D'), "the other panel's drive first");
-        assert_eq!(v.folder, "Recovered_E");
-        // Another disk, e.g. one with no letter: its own targets, nothing carried over.
-        let mut v = v;
-        v.disks.push(disk::DiskDesc { n: 2, size: 64 << 30, model: String::new(), bus: "SD", letters: Vec::new(), trim: false });
+        assert_eq!(v.targets, D[..2], "the scanned disk is no target");
+        assert_eq!(v.target.as_deref(), Some(D[1]), "the other panel's drive first");
+        assert_eq!(v.folder, FOLDER);
+        // Never out of the chosen drive.
+        v.folder = format!("{}/x/../y", D[2]);
+        assert!(v.target_dir().unwrap().starts_with(D[1]) && v.target_dir().unwrap().ends_with("x/y"));
+        // Another disk, e.g. one with no drive: its own targets, nothing carried over.
+        v.disks.push(disk::DiskDesc { n: 2, size: 64 << 30, model: String::new(), bus: "SD", drives: Vec::new(), trim: false });
         v.set_disk(2, Err("damaged".into()));
-        assert_eq!((v.n, v.targets.as_slice(), v.folder.as_str(), v.source), (2, &['C', 'D', 'E'][..], "Recovered_Disk2", 0));
+        assert_eq!((v.n, v.targets.as_slice(), v.folder.as_str(), v.source), (2, &strings(&D)[..], "Recovered_Disk2", 0));
     }
 
     /// A finished deep scan with a volume tree and signature finds, as the view gets it.
@@ -2494,18 +2501,19 @@ mod tests {
         let info = std::mem::replace(&mut v.disk, Err(String::new()));
         v.set_disk(7, info);
         v.tab = 3;
-        assert_eq!(v.copy_path, "D:\\Recovered_E\\Recovered_E.img");
+        let name = FOLDER.replace("Disk1", "Disk7");
+        assert_eq!(Path::new(&v.copy_path), disk::root_dir(D[1]).join(&name).join(format!("{name}.img")));
         let mut h = guirust::testing::Harness::new(App(&mut v), (1100.0, 1500.0));
         h.step();
         press(&mut h, "rec_copy_on");
         assert!(h.app.0.copy_on);
         h.step();
-        h.app.0.copy_path = "E:\\copy.img".into();
+        h.app.0.copy_path = format!("{}/copy.img", D[2]);
         h.step();
         assert!(!lock(&disk::COPIES).iter().any(|x| x.0 == 7), "not on the disk read");
-        h.app.0.copy_path = "C:\\copy.img".into();
+        h.app.0.copy_path = format!("{}/copy.img", D[0]);
         h.step();
-        assert!(lock(&disk::COPIES).iter().any(|x| x.0 == 7 && x.1 == Path::new("C:\\copy.img")));
+        assert!(lock(&disk::COPIES).iter().any(|x| x.0 == 7 && x.1 == Path::new(&format!("{}/copy.img", D[0]))));
         disk::set_copy(7, None);
     }
 

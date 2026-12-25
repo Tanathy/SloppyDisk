@@ -48,3 +48,4 @@ md_g_message = Message
 md_g_calendar = Calendar
 md_g_program = Program
 md_g_file = File
+md_desc_linux = What is written inside files, for the list's columns: photos (EXIF), sound, header of programs, rights (right-click the column header).

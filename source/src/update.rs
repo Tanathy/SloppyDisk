@@ -1,6 +1,6 @@
-//! Release manifest (`releases/win-x64/manifest.json` in the repo) and the packages listed
-//! in it (zips in the repo, by their path): the exe, data/ and each extension, one zip each.
-//! Windows' own curl.exe and tar.exe do the transfer and the unzip; every package is
+//! Release manifest (`releases/<platform>/manifest.json` in the repo) and the packages listed
+//! in it (archives in the repo, by their path): the exe, data/ and each extension, one each.
+//! The system's own curl and tar do the transfer and the unpacking; every package is
 //! checked against its SHA-256. The manifest an installation is at is kept beside it
 //! (`data/manifest.json`): an update fetches the packages whose hash differs in the repo's.
 
@@ -10,7 +10,13 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 const REPO: &str = "Tanathy/SloppyDisk";
-const PLATFORM: &str = "win-x64";
+const PLATFORM: &str = if cfg!(windows) {
+    "win-x64"
+} else if cfg!(target_arch = "aarch64") {
+    "linux-arm64"
+} else {
+    "linux-x64"
+};
 /// Installed with an exe that came alone; the others are switched on by the user.
 const DEFAULT_EXTS: [&str; 5] = ["archive", "metadata", "mtp", "network", "remote"];
 
@@ -78,7 +84,7 @@ fn source() -> Source {
         // Assets are paths in the repo (releases/, data/releases/, extensions/<id>/releases/).
         assets: format!("https://raw.githubusercontent.com/{REPO}/main/"),
         app: crate::util::app_dir(),
-        exe: std::env::current_exe().unwrap_or_default(),
+        exe: crate::util::exe().to_path_buf(),
     })
 }
 
@@ -273,7 +279,7 @@ pub fn restart() {
 fn install_exe(src: &Source, p: &Package) -> Result<(), String> {
     let tmp = src.app.join("cache").join("exe.part");
     fetch_zip(src, p, &tmp)?;
-    let new = tmp.join("sloppydisk.exe");
+    let new = tmp.join(format!("sloppydisk{}", std::env::consts::EXE_SUFFIX));
     // A running exe cannot be overwritten, but it can be renamed.
     let old = old_exe(&src.exe);
     let _ = std::fs::remove_file(&old);
@@ -309,7 +315,9 @@ fn copy_over(from: &Path, to: &Path) -> std::io::Result<()> {
 }
 
 fn old_exe(exe: &Path) -> PathBuf {
-    exe.with_extension("exe.old")
+    let mut name = exe.file_name().unwrap_or_default().to_os_string();
+    name.push(".old");
+    exe.with_file_name(name)
 }
 
 /// Downloads an extension that is not here yet, then loads it.
@@ -376,16 +384,23 @@ fn download(url: &str, to: &Path) -> Result<(), String> {
     run("curl", &["-fsSL".as_ref(), "--max-time".as_ref(), "600".as_ref(), "-o".as_ref(), to.as_os_str(), url.as_ref()])
 }
 
-/// A Windows tool from System32 (not one earlier in PATH), without a console window.
+/// The system's own tool: on Windows from System32 (not one earlier in PATH), without a console window.
+fn command(tool: &str) -> std::process::Command {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        let sys = std::env::var_os("SystemRoot").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("C:\\Windows"));
+        let mut c = std::process::Command::new(sys.join("System32").join(format!("{tool}.exe")));
+        c.creation_flags(CREATE_NO_WINDOW);
+        c
+    }
+    #[cfg(not(windows))]
+    std::process::Command::new(tool)
+}
+
 fn run(tool: &str, args: &[&std::ffi::OsStr]) -> Result<(), String> {
-    use std::os::windows::process::CommandExt;
-    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-    let sys = std::env::var_os("SystemRoot").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("C:\\Windows"));
-    let out = std::process::Command::new(sys.join("System32").join(format!("{tool}.exe")))
-        .args(args)
-        .creation_flags(CREATE_NO_WINDOW)
-        .output()
-        .map_err(|e| format!("{tool}: {e}"))?;
+    let out = command(tool).args(args).output().map_err(|e| format!("{tool}: {e}"))?;
     if out.status.success() {
         Ok(())
     } else {
@@ -432,11 +447,12 @@ mod tests {
     /// data/ and a changed extension (staged, moved into place at the next start).
     #[test]
     fn check_install_and_update() {
+        const NAME: &str = if cfg!(windows) { "sloppydisk.exe" } else { "sloppydisk" };
         let root = std::env::temp_dir().join(format!("sd_update_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         let ext = files(&root, "pkg_ext", &[("extension.ini", "name = Demo\ndescription = Test\ntype = tool\ncommand = cmd /c echo %F\n"), ("langs/en.lang", "sddemo_text = Hello\n")]);
         let data = files(&root, "pkg_data", &[("langs/en/core.lang", "x = y\n"), ("config/discover.json", "[]")]);
-        let exe = files(&root, "pkg_exe", &[("sloppydisk.exe", "new exe")]);
+        let exe = files(&root, "pkg_exe", &[(NAME, "new exe")]);
         let up = root.join("up");
         std::fs::create_dir_all(&up).unwrap();
         let (he, hd, hx) = (zip(&ext, &up.join("sddemo.zip")), zip(&data, &up.join("data.zip")), zip(&exe, &up.join("app.zip")));
@@ -452,7 +468,7 @@ mod tests {
         .unwrap();
         let url = format!("file:///{}/", up.to_string_lossy().replace('\\', "/"));
         let app = root.join("app").join("data");
-        let my_exe = root.join("app").join("sloppydisk.exe");
+        let my_exe = root.join("app").join(NAME);
         std::fs::create_dir_all(app.join("config")).unwrap();
         std::fs::write(&my_exe, "old exe").unwrap();
         std::fs::write(app.join("config").join("mine.ini"), "keep").unwrap();

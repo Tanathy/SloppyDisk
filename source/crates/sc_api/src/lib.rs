@@ -471,6 +471,8 @@ pub struct Host {
     /// The installed players that can start a file in the quick view the way asked for
     /// ("first": paused on its first frame, "play", "muted"). Searches the disk: call it on a thread.
     pub players: fn(&str) -> Vec<Player>,
+    /// A file or folder to the recycle bin, whole. Blocks: call it on a thread.
+    pub trash: fn(&Path) -> io::Result<()>,
 }
 
 static HOST: OnceLock<&'static Host> = OnceLock::new();

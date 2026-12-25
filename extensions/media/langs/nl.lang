@@ -6,3 +6,4 @@ media_play = Speelt af
 media_muted = Speelt gedempt af
 media_no_codec = Geen codec voor dit bestand
 media_no_video = Geen codec voor het beeld
+media_no_gstreamer = GStreamer of de plug-ins ervan (base, good, libav) ontbreken

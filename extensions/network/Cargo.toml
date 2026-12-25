@@ -11,3 +11,10 @@ crate-type = ["cdylib"]
 
 [dependencies]
 sc_api = { path = "../../source/crates/sc_api" }
+
+[target.'cfg(not(windows))'.dependencies]
+guirust = { path = "../../../../GUI Systems/RUST GUI" }
+sc_gio = { path = "../../source/crates/sc_gio" }
+
+[target.'cfg(not(windows))'.dev-dependencies]
+sc_net = { path = "../../source/crates/sc_net" }

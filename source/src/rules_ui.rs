@@ -72,13 +72,12 @@ fn grid_ui(ui: &mut Ui, salt: &str, g: &mut Grid) -> bool {
         ui.end_row();
         for (r, row) in rows.iter().enumerate() {
             side(ui, row, side_w);
-            for c in 0..3 {
+            for (c, cell) in g.cells[r].iter_mut().enumerate() {
                 if r == 2 && c == 2 {
                     // Same date and size: content is compared; equal files are skipped.
                     ui.label_dim(tr("rule_compare"));
                     continue;
                 }
-                let cell = &mut g.cells[r][c];
                 let id = format!("{salt}_{r}_{c}");
                 ui.combo_box(&id, do_label(*cell), CELL_W, |ui| {
                     for d in [Do::Ask, Do::Overwrite, Do::Skip, Do::Rename] {

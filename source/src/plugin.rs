@@ -26,6 +26,7 @@ static HOST: sc_api::Host = sc_api::Host {
     mapped_drives: crate::util::mapped_drives,
     config_file: crate::util::config_file,
     players: crate::discover::players,
+    trash: crate::ops::trash_item,
 };
 
 static LOAD_ERRORS: Mutex<Vec<String>> = Mutex::new(Vec::new());
@@ -86,8 +87,11 @@ pub fn load_errors() -> Vec<String> {
 /// development build, from next to the exe, where cargo puts it).
 fn load_native(dir: &Path, library: &str, id: &str) -> Result<Box<dyn Plugin>, String> {
     let file = libloading::library_filename(library);
-    let path = [dir.join(&file), crate::util::exe_dir().join(&file)]
-        .into_iter()
+    let exe = crate::util::exe_dir();
+    // A test runs somewhere below that folder.
+    let path = std::iter::once(dir)
+        .chain(exe.ancestors().take(if cfg!(test) { 5 } else { 1 }))
+        .map(|d| d.join(&file))
         .find(|p| p.is_file())
         .ok_or_else(|| format!("{} not found", file.to_string_lossy()))?;
     // SAFETY: the library is one of ours (extensions/ next to the exe); its ABI string

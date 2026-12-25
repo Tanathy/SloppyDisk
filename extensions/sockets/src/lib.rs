@@ -516,6 +516,7 @@ mod tests {
             notify: || {},
             request_repaint: || {},
             mapped_drives: Vec::new,
+            trash: |_| Ok(()),
             config_file: |n| std::env::temp_dir().join(n),
             players: |_| Vec::new(),
         };

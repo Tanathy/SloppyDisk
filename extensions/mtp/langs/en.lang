@@ -3,3 +3,4 @@ mtp_desc = Phones, cameras and players connected over MTP, in the panels
 mtp_gone = The device is no longer connected
 mtp_not_found = Not found on the device
 mtp_move = Moving between folders is not supported on this device
+mtp_no_gvfs = GVfs with MTP is missing (gvfs, gvfs-backends)

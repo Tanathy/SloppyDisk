@@ -155,6 +155,7 @@ mod master {
     }
 }
 
+#[cfg(windows)]
 mod dpapi {
     use std::io;
     use windows_sys::Win32::Foundation::LocalFree;
@@ -186,6 +187,20 @@ mod dpapi {
 
     pub fn unprotect(data: &[u8]) -> io::Result<Vec<u8>> {
         run(data, false)
+    }
+}
+
+/// Never written here (`DPAPI`); a file from Windows cannot be opened.
+#[cfg(not(windows))]
+mod dpapi {
+    use std::io;
+
+    pub fn protect(_: &[u8]) -> io::Result<Vec<u8>> {
+        Err(super::Fail::NeedMaster.io())
+    }
+
+    pub fn unprotect(_: &[u8]) -> io::Result<Vec<u8>> {
+        Err(io::ErrorKind::Unsupported.into())
     }
 }
 

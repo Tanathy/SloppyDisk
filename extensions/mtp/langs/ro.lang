@@ -3,3 +3,4 @@ mtp_desc = Telefoane, aparate foto și playere conectate prin MTP, în panouri
 mtp_gone = Dispozitivul nu mai e conectat
 mtp_not_found = Negăsit pe dispozitiv
 mtp_move = Mutarea între dosare nu e acceptată pe acest dispozitiv
+mtp_no_gvfs = Lipsește GVfs cu MTP (gvfs, gvfs-backends)

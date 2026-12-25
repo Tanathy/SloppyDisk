@@ -801,6 +801,7 @@ name = "ext_media"
 version = "0.1.0"
 dependencies = [
  "guirust",
+ "libloading",
  "sc_api",
  "sc_net",
  "windows 0.58.0",
@@ -811,6 +812,7 @@ dependencies = [
 name = "ext_metadata"
 version = "0.1.0"
 dependencies = [
+ "libc",
  "sc_api",
  "windows 0.58.0",
 ]
@@ -833,6 +835,7 @@ name = "ext_mtp"
 version = "0.1.0"
 dependencies = [
  "sc_api",
+ "sc_gio",
  "windows 0.58.0",
 ]
 
@@ -841,6 +844,7 @@ name = "ext_netscan"
 version = "0.1.0"
 dependencies = [
  "guirust",
+ "libc",
  "rustls",
  "sc_api",
  "sc_net",
@@ -850,7 +854,10 @@ dependencies = [
 name = "ext_network"
 version = "0.1.0"
 dependencies = [
+ "guirust",
  "sc_api",
+ "sc_gio",
+ "sc_net",
 ]
 
 [[package]]
@@ -858,6 +865,7 @@ name = "ext_recovery"
 version = "0.1.0"
 dependencies = [
  "guirust",
+ "libc",
  "sc_api",
  "sc_net",
 ]
@@ -2829,6 +2837,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "sc_gio"
+version = "0.1.0"
+dependencies = [
+ "libloading",
+]
+
+[[package]]
 name = "sc_net"
 version = "0.1.0"
 dependencies = [
@@ -3058,6 +3073,7 @@ dependencies = [
  "fs2",
  "guirust",
  "image",
+ "libc",
  "libloading",
  "memchr",
  "raw-window-handle",

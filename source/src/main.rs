@@ -5,6 +5,8 @@ mod cache;
 mod chrome;
 mod clip;
 mod columns;
+#[cfg_attr(windows, path = "shellmenu_windows.rs")]
+#[cfg_attr(not(windows), path = "shellmenu_linux.rs")]
 mod shellmenu;
 mod speedtest;
 mod copy;
@@ -94,7 +96,17 @@ fn main() -> Result<(), guirust::Error> {
         confirm_close: true,
         ..Default::default()
     };
-    guirust::run(opts, |_| App::new())
+    // A folder or file to start at, as the desktop passes it.
+    let start = std::env::args().nth(1);
+    guirust::run(opts, move |_| {
+        let mut app = App::new();
+        if let Some(s) = start {
+            #[cfg(not(windows))]
+            let s = util::path_of(&s).map_or(s, |p| p.to_string_lossy().into_owned());
+            app.go_to(&std::env::current_dir().unwrap_or_default().join(s).to_string_lossy());
+        }
+        app
+    })
 }
 
 /// The main window, plus each open dialog's own window as "<name>_<id>.png".
@@ -182,7 +194,7 @@ fn shots(dir: &std::path::Path) {
     h.app.shell_menu = Some(vec![std::env::current_exe().unwrap()]);
     h.step();
     h.step();
-    assert!(h.app.ctx.as_ref().and_then(|m| m.shell.as_ref()).is_some_and(|s| !s.items.is_empty()), "shell menu entries");
+    assert!(h.app.ctx.as_ref().and_then(|m| m.shell.as_ref()).is_some_and(|s| s.items.is_empty() != cfg!(windows)), "shell menu entries");
     save_shot(&mut h, &dir.join("s5b_context_menu.png"));
     h.named(NamedKey::Escape);
     assert!(h.app.ctx.is_none(), "Esc closes the context menu");
@@ -898,8 +910,10 @@ enum BarHit {
 }
 
 /// The window files are dragged out of, as the `drag` crate wants it.
+#[cfg(windows)]
 struct DragOwner(std::num::NonZeroIsize);
 
+#[cfg(windows)]
 impl raw_window_handle::HasWindowHandle for DragOwner {
     fn window_handle(&self) -> Result<raw_window_handle::WindowHandle<'_>, raw_window_handle::HandleError> {
         let h = raw_window_handle::Win32WindowHandle::new(self.0);
@@ -1876,7 +1890,7 @@ impl App {
             p.cursor = i;
         }
         // Windows, real folder: Explorer's own menu; archives get ours.
-        if p.arc.is_none() {
+        if cfg!(windows) && p.arc.is_none() {
             let t = p.targets();
             if !t.is_empty() {
                 self.shell_menu = Some(t);
@@ -1894,8 +1908,16 @@ impl App {
             }
         };
         // Entries by command name, like the menu and the button bar.
-        let ids = ["open", "view", "edit", "clip_cut", "clip_copy", "clip_paste", "copy", "move", "copy_same", "rename", "delete", "pack", "calc_space"];
-        let items = ids.iter().filter_map(|id| App::command(id)).map(|(_, c)| Some((label(c), PickAct::Run(c)))).collect();
+        let ids = ["open", "view", "edit", "clip_cut", "clip_copy", "clip_paste", "copy", "move", "copy_same", "rename", "delete", "pack", "calc_space", "properties"];
+        let ids = if p.arc.is_none() { &ids[..] } else { &ids[..ids.len() - 1] };
+        let mut items: Vec<_> = ids.iter().filter_map(|id| App::command(id)).map(|(_, c)| Some((label(c), PickAct::Run(c)))).collect();
+        if p.arc.is_none() {
+            let t = p.targets();
+            for (pi, x) in plugin::all().iter().enumerate().filter(|(_, x)| plugin::enabled().any(|e| e.id() == x.id())) {
+                let cmds = x.commands();
+                items.extend(x.context_items(&t).into_iter().filter_map(|ci| cmds.get(ci).map(|c| Some((tr(c.label).to_string(), PickAct::Run(Cmd::Plugin(pi, ci)))))));
+            }
+        }
         self.pop = Some(PopMenu { items, open_at: at });
     }
 
@@ -2017,7 +2039,9 @@ impl App {
         let inp = f.input();
         let (at, down, shift) = (inp.pointer, inp.down[0], inp.mods.shift);
         // Another program's window may also lie over this one.
+        #[cfg(windows)]
         let outside = at.is_none_or(|p| !f.screen().contains(p)) || (f.window.is_some() && util::pointer_on_other_app());
+        #[cfg(windows)]
         if down && outside && self.panels[from].arc.is_none() {
             let paths = self.drag.take().map(|d| d.1).unwrap_or_default();
             self.drag_out(f, paths);
@@ -2048,6 +2072,7 @@ impl App {
         self.open_modal(Modal::Transfer { kind, sources: not_there(&paths, &dest), dest: dest.to_string_lossy().into_owned(), opts: copy::Opts::default() });
     }
 
+    #[cfg(windows)]
     fn drag_out(&mut self, f: &Frame, paths: Vec<PathBuf>) {
         let Some(owner) = f.window.and_then(|w| w.native_handle()).and_then(std::num::NonZeroIsize::new).map(DragOwner) else { return };
         let icon = util::data_dir("styles").join(".default").join("icons").join("file.png");
@@ -2251,7 +2276,7 @@ impl App {
         let mut p = if s.len() == 2 && s.ends_with(':') { PathBuf::from(format!("{s}\\")) } else { self.resolve(s) };
         // ".." and "/" out of the way; an extension's path ("remote:...") stays as typed.
         if p.is_absolute() {
-            p = std::path::absolute(&p).unwrap_or(p);
+            p = util::absolute(&p);
         }
         if self.act().load(&p, None).is_err() && p.is_file() {
             if let (Some(dir), Some(name)) = (p.parent(), p.file_name()) {
@@ -2808,7 +2833,7 @@ impl App {
                                 });
                             });
                             if program {
-                                line(ui, tr("bar_path"), &mut b.path, "path", "C:\\Program Files\\app.exe");
+                                line(ui, tr("bar_path"), &mut b.path, "path", if cfg!(windows) { "C:\\Program Files\\app.exe" } else { "/usr/bin/app" });
                                 line(ui, tr("bar_args"), &mut b.args, "args", "%P %N %T %S");
                                 line(ui, tr("bar_dir"), &mut b.dir, "dir", "%P");
                             } else {
@@ -3577,7 +3602,7 @@ impl App {
                             ui.label(e.as_str());
                         }
                         look::heading(ui, tr("pref_extensions"), |ui| {
-                            if ui.button(tr("ext_check")).clicked {
+                            if !util::packaged() && ui.button(tr("ext_check")).clicked {
                                 update::check();
                             }
                             if let update::Check::Running = update::state() {
@@ -3641,7 +3666,7 @@ impl App {
                                         update::Check::Running => {
                                             ui.label_dim(tr("ext_checking"));
                                         }
-                                        update::Check::Done(m) if update::pending(&m).is_empty() => {
+                                        update::Check::Done(m) if if util::packaged() { m.version == util::VERSION } else { update::pending(&m).is_empty() } => {
                                             ui.label_dim(tr("about_latest"));
                                         }
                                         update::Check::Done(m) => {
@@ -3649,6 +3674,7 @@ impl App {
                                                 ui.label_wrapped_color(&trf("about_new", &[&m.version]), c.accent_text());
                                             }
                                             match update::applying() {
+                                                _ if util::packaged() => {}
                                                 update::Apply::Running => {
                                                     ui.label_dim(tr("about_updating"));
                                                 }
@@ -4635,7 +4661,7 @@ mod interaction_tests {
     fn a_font_from_a_foreign_folder_is_refused() {
         INLINE.store(true, std::sync::atomic::Ordering::Relaxed);
         let file = std::env::temp_dir().join(format!("sd_foreign_{}.ttf", std::process::id()));
-        std::fs::copy(util::find_font("consola").unwrap(), &file).unwrap();
+        std::fs::copy(util::find_font(&util::list_fonts()[0]).unwrap(), &file).unwrap();
         let mut h = guirust::testing::Harness::new(App::new(), (1280.0, 820.0));
         h.app.settings.term_font = file.to_string_lossy().into_owned();
         h.step();
@@ -4743,7 +4769,7 @@ mod interaction_tests {
         INLINE.store(true, std::sync::atomic::Ordering::Relaxed);
         let files = ["secrets.vault", "remote.vault", "apitest.vault"].map(util::config_file);
         files.iter().for_each(|f| drop(std::fs::remove_file(f)));
-        sc_vault::write(&files[1], "R", None).unwrap();
+        sc_vault::write(&files[1], "R", if sc_vault::DPAPI { None } else { Some("pw") }).unwrap();
         sc_vault::write(&files[2], "A", Some("pw")).unwrap();
         vault::reset();
         vault::PROMPTS.with(|p| p.set(true));
@@ -4774,9 +4800,13 @@ mod interaction_tests {
         assert_eq!(vault::state(), (true, false), "locked, the password not known yet");
         vault::unlock("pw").unwrap();
         assert_eq!(other.read().unwrap().as_deref(), Some("X"));
-        vault::set_master(None).unwrap();
+        // Without a password only where the system keeps one.
+        assert_eq!(vault::set_master(None).is_ok(), sc_vault::DPAPI);
         vault::reset();
-        assert!(!vault::state().0);
+        assert_eq!(vault::state().0, !sc_vault::DPAPI);
+        if !sc_vault::DPAPI {
+            vault::unlock("pw").unwrap();
+        }
         assert_eq!(remote.read().unwrap().as_deref(), Some("R"));
         files.iter().for_each(|f| drop(std::fs::remove_file(f)));
         vault::reset();
@@ -4845,6 +4875,7 @@ mod interaction_tests {
 
     /// A delete leaves the file in use and shows it with the program's name; once free,
     /// "Retry failed" deletes the rest.
+    #[cfg(windows)]
     #[test]
     fn a_file_in_use_is_shown_and_retried() {
         let dir = std::env::temp_dir().join(format!("sc_usedel_{}", std::process::id()));
@@ -4968,7 +4999,7 @@ mod interaction_tests {
         let mut h = guirust::testing::Harness::new(App::new(), (1280.0, 820.0));
         h.app.panels[0].set_fields(Vec::new());
         for _ in 0..200 {
-            if columns::get().1.is_some_and(|c| c.fields.len() > 100) {
+            if columns::get().1.is_some_and(|c| c.fields.iter().any(|f| f.key == "md_camera")) {
                 break;
             }
             std::thread::sleep(std::time::Duration::from_millis(25));
@@ -4983,17 +5014,17 @@ mod interaction_tests {
             }
         };
         shot(&h, "columns_all.png");
-        let label = tr("md_signer");
+        let label = tr("md_camera");
         let mut typed: Vec<char> = label.chars().collect();
         typed.remove(2);
         h.type_text(&typed.into_iter().collect::<String>());
         h.step();
         h.step();
         let Modal::Columns { rows, .. } = &h.app.modal else { panic!("closed") };
-        assert!(matches!(&rows[0], ColRow::Field(f) if f.key == "md_signer"), "{:?}", &rows[..rows.len().min(3)]);
+        assert!(matches!(&rows[0], ColRow::Field(f) if f.key == "md_camera"), "{:?}", &rows[..rows.len().min(3)]);
         h.named(NamedKey::Enter);
         h.step();
-        assert_eq!(h.app.panels[0].fields, ["md_signer"]);
+        assert_eq!(h.app.panels[0].fields, ["md_camera"]);
         h.step();
         shot(&h, "columns_found.png");
         h.named(NamedKey::Enter);

@@ -1,0 +1,9 @@
+[package]
+name = "sc_gio"
+version = "0.1.0"
+edition = "2021"
+description = "GVfs over the system's GIO library (Linux), loaded at run time: phones and network shares"
+
+[target.'cfg(not(windows))'.dependencies]
+# dlopen: the program starts on systems without GLib.
+libloading = "0.8"
