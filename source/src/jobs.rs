@@ -1205,7 +1205,7 @@ mod tests {
     fn route_shows_the_drive() {
         if cfg!(windows) {
             assert_eq!(root(r"C:\a\b"), r"C:\");
-            assert_eq!(root(r"\\10.0.0.150\DEV\x\y"), r"\\10.0.0.150\DEV\");
+            assert_eq!(root(r"\\192.0.2.10\DEV\x\y"), r"\\192.0.2.10\DEV\");
         } else {
             assert_eq!(root("/proc/self/x"), "/proc");
         }

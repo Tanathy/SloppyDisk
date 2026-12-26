@@ -1,0 +1,12 @@
+net_name = Ağ
+net_desc = Eşlenmiş sürücülere, ağ konumlarına, bilgisayarlara ve paylaşımlarına göz atar.
+net_open = Ağ komşuları
+net_root_label = Ağ
+net_login_title = Oturum aç: {0}
+net_user = Kullanıcı
+net_password = Parola
+net_remember = Anahtarlıkta hatırla
+net_connect = Bağlan
+net_no_gvfs = GVfs eksik (gvfs, gvfs-backends)
+net_no_fuse = gvfs-fuse eksik: paylaşım klasör olarak açılamaz
+net_refused = Kullanıcı veya parola yanlış

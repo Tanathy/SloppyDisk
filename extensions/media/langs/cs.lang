@@ -1,0 +1,9 @@
+media = Přehrávač médií
+media_desc = Video a zvuk v rychlém náhledu (Ctrl+Q)
+media_start = Otevřený soubor
+media_first = První snímek, pozastaveno
+media_play = Přehraje se
+media_muted = Přehraje se bez zvuku
+media_no_codec = Pro tento soubor chybí kodek
+media_no_video = Pro obraz chybí kodek
+media_no_gstreamer = Chybí GStreamer nebo jeho moduly (base, good, libav)

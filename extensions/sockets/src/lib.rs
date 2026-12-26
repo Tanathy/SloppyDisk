@@ -37,8 +37,8 @@ impl Plugin for SocketsExt {
 /// Width of a number field (port, seconds).
 const NUM_W: f32 = 90.0;
 const DATA_H: f32 = 80.0;
-/// Room beside the MQTT topic for its QoS and "Retain".
-const QOS_W: f32 = 250.0;
+/// Room beside the MQTT topic for its QoS and the box of "Retain", without its text.
+const QOS_W: f32 = 190.0;
 
 fn field(ui: &mut Ui, label: &str, text: &mut String, hint: &str) {
     look::row(ui, label, |ui| {
@@ -409,7 +409,8 @@ impl Bench {
         look::card(ui, |ui| {
             look::row(ui, tr("sk_mqtt_topic_name"), |ui| {
                 ui.horizontal(|ui| {
-                    let w = (ui.available_width() - QOS_W).max(NUM_W * 2.0);
+                    let used = QOS_W + ui.text_size(&tr("sk_mqtt_retain").into()).0;
+                    let w = (ui.available_width() - used).max(NUM_W * 2.0);
                     TextEdit::new(&mut m.topic).hint("sensors/+/temp").width(w).show(ui);
                     ui.label("QoS");
                     for q in 0..3 {

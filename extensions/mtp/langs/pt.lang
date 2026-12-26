@@ -1,0 +1,6 @@
+mtp_name = Telemóveis (MTP)
+mtp_desc = Telemóveis, câmaras e leitores ligados por MTP, nos painéis
+mtp_gone = O dispositivo já não está ligado
+mtp_not_found = Não encontrado no dispositivo
+mtp_move = Este dispositivo não permite mover entre pastas
+mtp_no_gvfs = Falta o GVfs com MTP (gvfs, gvfs-backends)

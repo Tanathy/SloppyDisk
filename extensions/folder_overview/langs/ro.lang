@@ -1,0 +1,13 @@
+folder_overview = Privire în dosar
+folder_overview_desc = Fișierele unui dosar după tip, în vizualizarea rapidă (Ctrl+Q)
+fo_document = Documente
+fo_text = Text
+fo_image = Imagini
+fo_video = Video
+fo_audio = Audio
+fo_code = Scripturi, cod
+fo_program = Programe, pachete
+fo_other = Altele
+fo_files = Fișiere: {}
+fo_folders = dosare: {}
+fo_unreadable = dosare necitibile: {}

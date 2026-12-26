@@ -1,0 +1,9 @@
+media = Reproductor multimedia
+media_desc = Vídeo y audio en la vista rápida (Ctrl+Q)
+media_start = Archivo abierto
+media_first = Primer fotograma, en pausa
+media_play = Se reproduce
+media_muted = Se reproduce sin sonido
+media_no_codec = No hay códec para este archivo
+media_no_video = No hay códec para la imagen
+media_no_gstreamer = Faltan GStreamer o sus complementos (base, good, libav)

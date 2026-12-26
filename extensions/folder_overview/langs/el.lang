@@ -1,0 +1,13 @@
+folder_overview = Επισκόπηση φακέλου
+folder_overview_desc = Τα αρχεία ενός φακέλου ανά είδος, στη γρήγορη προβολή (Ctrl+Q)
+fo_document = Έγγραφα
+fo_text = Κείμενο
+fo_image = Εικόνες
+fo_video = Βίντεο
+fo_audio = Ήχος
+fo_code = Σενάρια, κώδικας
+fo_program = Προγράμματα, πακέτα
+fo_other = Άλλα
+fo_files = Αρχεία: {}
+fo_folders = φάκελοι: {}
+fo_unreadable = μη αναγνώσιμοι φάκελοι: {}

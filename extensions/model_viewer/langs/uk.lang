@@ -1,0 +1,8 @@
+model_viewer = Перегляд 3D-моделей
+model_viewer_desc = 3D-моделі у швидкому перегляді (F3, Ctrl+Q)
+model_bad = Пошкоджено або не 3D-модель
+model_empty = У моделі нічого показувати
+model_too_large = Модель завелика для швидкого перегляду
+model_variant = Цей варіант формату не підтримується
+model_triangles = Трикутників: {}
+model_skipped = Непрочитаних частин: {}

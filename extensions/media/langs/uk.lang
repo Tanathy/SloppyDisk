@@ -1,0 +1,9 @@
+media = Медіаплеєр
+media_desc = Відео та звук у швидкому перегляді (Ctrl+Q)
+media_start = Відкритий файл
+media_first = Перший кадр, на паузі
+media_play = Відтворюється
+media_muted = Відтворюється без звуку
+media_no_codec = Немає кодека для цього файлу
+media_no_video = Немає кодека для зображення
+media_no_gstreamer = Немає GStreamer або його плагінів (base, good, libav)

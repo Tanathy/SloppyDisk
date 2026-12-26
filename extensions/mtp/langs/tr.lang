@@ -1,0 +1,6 @@
+mtp_name = Telefonlar (MTP)
+mtp_desc = MTP ile bağlı telefonlar, kameralar ve oynatıcılar, panellerde
+mtp_gone = Aygıt artık bağlı değil
+mtp_not_found = Aygıtta bulunamadı
+mtp_move = Bu aygıt klasörler arasında taşımayı desteklemiyor
+mtp_no_gvfs = MTP destekli GVfs eksik (gvfs, gvfs-backends)

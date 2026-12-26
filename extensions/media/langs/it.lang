@@ -1,0 +1,9 @@
+media = Lettore multimediale
+media_desc = Video e audio nella vista rapida (Ctrl+Q)
+media_start = File aperto
+media_first = Primo fotogramma, in pausa
+media_play = Viene riprodotto
+media_muted = Viene riprodotto senza audio
+media_no_codec = Nessun codec per questo file
+media_no_video = Nessun codec per l'immagine
+media_no_gstreamer = Mancano GStreamer o i suoi plugin (base, good, libav)

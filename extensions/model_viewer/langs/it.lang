@@ -1,0 +1,8 @@
+model_viewer = Visualizzatore di modelli 3D
+model_viewer_desc = Modelli 3D nella vista rapida (F3, Ctrl+Q)
+model_bad = Danneggiato o non è un modello 3D
+model_empty = Nel modello non c'è nulla da mostrare
+model_too_large = Il modello è troppo grande per la vista rapida
+model_variant = Questa variante del formato non è supportata
+model_triangles = {} triangoli
+model_skipped = {} parti non lette

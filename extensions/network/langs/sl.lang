@@ -1,0 +1,12 @@
+net_name = Omrežje
+net_desc = Brska po preslikanih pogonih, omrežnih mestih, računalnikih in njihovih mapah v skupni rabi.
+net_open = Omrežna soseščina
+net_root_label = Omrežje
+net_login_title = Prijava: {0}
+net_user = Uporabnik
+net_password = Geslo
+net_remember = Zapomni si v zbirki ključev
+net_connect = Poveži
+net_no_gvfs = Manjka GVfs (gvfs, gvfs-backends)
+net_no_fuse = Manjka gvfs-fuse: vira v skupni rabi ni mogoče odpreti kot mapo
+net_refused = Napačen uporabnik ali geslo

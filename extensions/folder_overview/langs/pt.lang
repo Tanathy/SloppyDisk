@@ -1,0 +1,13 @@
+folder_overview = Visão geral da pasta
+folder_overview_desc = Os ficheiros de uma pasta por tipo, na vista rápida (Ctrl+Q)
+fo_document = Documentos
+fo_text = Texto
+fo_image = Imagens
+fo_video = Vídeo
+fo_audio = Áudio
+fo_code = Scripts, código
+fo_program = Programas, pacotes
+fo_other = Outros
+fo_files = Ficheiros: {}
+fo_folders = pastas: {}
+fo_unreadable = pastas ilegíveis: {}

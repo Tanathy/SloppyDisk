@@ -30,9 +30,12 @@ pub fn ui<T: Clone>(ui: &mut Ui, salt: &str, title: &str, items: &mut Vec<(Strin
         act = Act::Changed;
     }
     let hint = if items.is_empty() { title } else { tr("name") };
-    TextEdit::new(name).id(Id::new((salt, "preset_name"))).hint(hint).width(150.0).show(ui);
+    // Room for the hint: one that does not fit is left out.
+    let w = (crate::gfx::width(ui.painter(), hint) + ui.style().input_padding.x * 2.0 + 4.0).ceil().max(150.0);
+    TextEdit::new(name).id(Id::new((salt, "preset_name"))).hint(hint).width(w).show(ui);
     if !items.is_empty() {
-        ui.combo_box(&format!("{salt}_preset"), title, 160.0, |ui| {
+        let w = sc_api::look::combo_width(ui, &[title], 160.0);
+        ui.combo_box(&format!("{salt}_preset"), title, w, |ui| {
             for (n, v) in items.iter() {
                 if ui.selectable(n == name, n.as_str()).clicked {
                     act = Act::Load(v.clone());

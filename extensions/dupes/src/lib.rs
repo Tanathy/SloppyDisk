@@ -418,7 +418,8 @@ impl View {
             }
             beside(ui, |ui| {
                 let names = ["dup_act_trash", "dup_act_move"];
-                ui.combo_box("dup_action", tr(names[self.action]), 200.0, |ui| {
+                let w = look::combo_width(ui, &names.map(tr), 200.0);
+                ui.combo_box("dup_action", tr(names[self.action]), w, |ui| {
                     for (i, k) in names.iter().enumerate() {
                         ui.selectable_value(&mut self.action, i, tr(k));
                     }

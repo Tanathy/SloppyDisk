@@ -1,5 +1,5 @@
 //! Pictures of extension panes without a window (tests only): a host with the real
-//! translations (Hungarian, the longest texts: the app's and every extension's) and a dark palette, and a renderer
+//! translations (the app's and every extension's; `SC_LANG` picks the language, Hungarian by default) and a dark palette, and a renderer
 //! that saves a PNG at a given width. Used to check that nothing sticks out.
 
 use guirust::geom::Color;
@@ -11,8 +11,9 @@ fn texts() -> &'static HashMap<&'static str, &'static str> {
     static T: OnceLock<HashMap<&'static str, &'static str>> = OnceLock::new();
     T.get_or_init(|| {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-        let mut files = vec![root.join("../data/langs/hu/core.lang")];
-        files.extend(std::fs::read_dir(root.join("../extensions")).into_iter().flatten().flatten().map(|e| e.path().join("langs/hu.lang")));
+        let lang = std::env::var("SC_LANG").unwrap_or_else(|_| "hu".into());
+        let mut files = vec![root.join(format!("../data/langs/{lang}/core.lang"))];
+        files.extend(std::fs::read_dir(root.join("../extensions")).into_iter().flatten().flatten().map(|e| e.path().join(format!("langs/{lang}.lang"))));
         let text: String = files.iter().filter_map(|f| std::fs::read_to_string(f).ok()).collect::<Vec<_>>().join("\n");
         text.lines()
             .filter(|l| !l.trim_start().starts_with('#'))
@@ -105,6 +106,24 @@ impl guirust::App for App<'_> {
     fn update(&mut self, fr: &mut guirust::Frame) {
         fr.central_panel(4.0, |ui| (self.0)(ui));
     }
+}
+
+/// Every language of the extension in folder `ext`: its code, and key → text.
+pub fn langs(ext: &str) -> Vec<(String, std::collections::HashMap<String, String>)> {
+    std::fs::read_dir(Path::new(ext).join("langs"))
+        .unwrap()
+        .flatten()
+        .map(|e| {
+            let text = std::fs::read_to_string(e.path()).unwrap();
+            let pairs = text.lines().filter_map(|l| l.split_once('=')).map(|(k, v)| (k.trim().to_string(), v.trim().to_string()));
+            (e.path().file_stem().unwrap().to_string_lossy().into_owned(), pairs.collect())
+        })
+        .collect()
+}
+
+/// Runs `ui` for one frame at `w` × `h`.
+pub fn draw(size: (f32, f32), ui: &mut dyn FnMut(&mut guirust::ui::Ui)) {
+    guirust::testing::Harness::new(App(ui), size).step();
 }
 
 /// Renders `ui` at `w` × `h` into `dir/name.png`.

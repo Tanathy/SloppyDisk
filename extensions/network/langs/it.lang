@@ -1,0 +1,12 @@
+net_name = Rete
+net_desc = Sfoglia unità mappate, percorsi di rete, computer e le loro condivisioni.
+net_open = Risorse di rete
+net_root_label = Rete
+net_login_title = Accesso: {0}
+net_user = Utente
+net_password = Password
+net_remember = Ricorda nel portachiavi
+net_connect = Connetti
+net_no_gvfs = Manca GVfs (gvfs, gvfs-backends)
+net_no_fuse = Manca gvfs-fuse: la condivisione non può essere aperta come cartella
+net_refused = Utente o password errati

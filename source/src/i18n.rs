@@ -155,9 +155,24 @@ pub fn load_extension(dir: &std::path::Path) {
     }
 }
 
-/// The user's Windows language as a two-letter code ("hu-HU" → "hu").
-#[cfg(windows)]
+/// The language to start with: the user's own where there is one, else English.
 pub fn system_lang() -> String {
+    closest(&system_locale(), &available())
+}
+
+/// The language of `have` for a locale like "pt-BR" or "hu_HU.UTF-8".
+fn closest(locale: &str, have: &[String]) -> String {
+    let full = locale.split(['.', '@']).next().unwrap_or_default().replace('_', "-").to_lowercase();
+    let short = match full.split('-').next().unwrap_or_default() {
+        "no" | "nn" => "nb",
+        s => s,
+    };
+    let code = [full.as_str(), short].into_iter().find(|c| have.iter().any(|h| h == c));
+    code.unwrap_or("en").to_string()
+}
+
+#[cfg(windows)]
+fn system_locale() -> String {
     #[link(name = "kernel32")]
     extern "system" {
         fn GetUserDefaultLocaleName(name: *mut u16, len: i32) -> i32;
@@ -165,18 +180,12 @@ pub fn system_lang() -> String {
     let mut buf = [0u16; 85];
     // SAFETY: the buffer is as long as the length passed.
     let n = unsafe { GetUserDefaultLocaleName(buf.as_mut_ptr(), buf.len() as i32) };
-    let name = String::from_utf16_lossy(&buf[..(n.max(1) - 1) as usize]);
-    name.split('-').next().unwrap_or("en").to_lowercase()
+    String::from_utf16_lossy(&buf[..(n.max(1) - 1) as usize])
 }
 
-/// The user's language as a two-letter code ("hu_HU.UTF-8" → "hu").
 #[cfg(not(windows))]
-pub fn system_lang() -> String {
-    let set = ["LC_ALL", "LC_MESSAGES", "LANG"].iter().filter_map(|k| std::env::var(k).ok()).find(|v| !v.is_empty());
-    match set.as_deref().and_then(|v| v.split(['_', '.', '@']).next()) {
-        None | Some("" | "C" | "POSIX") => "en".into(),
-        Some(l) => l.to_lowercase(),
-    }
+fn system_locale() -> String {
+    ["LC_ALL", "LC_MESSAGES", "LANG"].iter().filter_map(|k| std::env::var(k).ok()).find(|v| !v.is_empty()).unwrap_or_default()
 }
 
 #[cfg(test)]
@@ -204,6 +213,14 @@ mod tests {
         assert!(missing.is_empty() && extra.is_empty(), "{name}: missing {missing:?}, extra {extra:?}");
         for (k, holes) in &en {
             assert_eq!(holes, &o[k], "{name}: placeholders of {k}");
+        }
+    }
+
+    #[test]
+    fn the_language_of_a_locale() {
+        let have = ["en", "hu", "nb", "pt", "pt-br"].map(String::from);
+        for (locale, want) in [("hu-HU", "hu"), ("hu_HU.UTF-8", "hu"), ("pt-BR", "pt-br"), ("pt_BR.UTF-8", "pt-br"), ("pt-PT", "pt"), ("nb-NO", "nb"), ("nn_NO@x", "nb"), ("no", "nb"), ("ja-JP", "en"), ("C", "en"), ("C.UTF-8", "en"), ("", "en")] {
+            assert_eq!(super::closest(locale, &have), want, "{locale}");
         }
     }
 

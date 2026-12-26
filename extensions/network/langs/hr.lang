@@ -1,0 +1,12 @@
+net_name = Mreža
+net_desc = Pregledava mapirane pogone, mrežne lokacije, računala i njihova dijeljenja.
+net_open = Mrežno okruženje
+net_root_label = Mreža
+net_login_title = Prijava: {0}
+net_user = Korisnik
+net_password = Lozinka
+net_remember = Zapamti u privjesku ključeva
+net_connect = Poveži
+net_no_gvfs = Nedostaje GVfs (gvfs, gvfs-backends)
+net_no_fuse = Nedostaje gvfs-fuse: dijeljenje se ne može otvoriti kao mapa
+net_refused = Pogrešan korisnik ili lozinka

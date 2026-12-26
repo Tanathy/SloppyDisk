@@ -597,6 +597,12 @@ impl Jobs {
         }
     }
 
+    /// Width of the operation column.
+    fn act_w(&self, ui: &Ui) -> f32 {
+        let w = |s: &str| (gfx::width(ui.painter(), s) + 12.0).ceil();
+        self.tasks.iter().map(|t| w(t.title())).fold(w(tr("queue_col_op")).max(82.0), f32::max)
+    }
+
     /// Title of the table with its counts and buttons, then the column names. Returns
     /// the columns; None: folded.
     fn queue_head(&mut self, ui: &mut Ui, todo: &mut Vec<Todo>) -> Option<Cols> {
@@ -642,7 +648,7 @@ impl Jobs {
         if self.folded {
             return None;
         }
-        let cols = Cols::new(left, right, limit_w(ui), w < STACK_W);
+        let cols = Cols::new(left, right, self.act_w(ui), limit_w(ui), w < STACK_W);
         if !cols.stacked {
             let r = ui.allocate(vec2(w, lh + 6.0));
             let p = ui.painter();
@@ -966,20 +972,19 @@ struct Cols {
 }
 
 impl Cols {
-    const ACT: f32 = 82.0;
     const BTN: f32 = 60.0;
 
-    fn new(left: f32, right: f32, limit: f32, stacked: bool) -> Cols {
+    fn new(left: f32, right: f32, act_w: f32, limit: f32, stacked: bool) -> Cols {
         let (act, btn) = (left + PAD, right - PAD - Self::BTN);
         if stacked {
-            let mid = ((act + Self::ACT + right - PAD) * 0.5).round();
-            let size = act + Self::ACT + 70.0;
-            return Cols { stacked, act, from: (act + Self::ACT, mid - 6.0), to: (mid + 6.0, right - PAD), size, max: (size + 12.0, size + 12.0 + limit), status: (size + 24.0 + limit, btn - 8.0), btn };
+            let mid = ((act + act_w + right - PAD) * 0.5).round();
+            let size = act + act_w + 70.0;
+            return Cols { stacked, act, from: (act + act_w, mid - 6.0), to: (mid + 6.0, right - PAD), size, max: (size + 12.0, size + 12.0 + limit), status: (size + 24.0 + limit, btn - 8.0), btn };
         }
         let status = (btn - 150.0, btn - 8.0);
         let max = (status.0 - 12.0 - limit, status.0 - 12.0);
         let size = max.0 - 12.0;
-        let flex = (act + Self::ACT, size - 84.0);
+        let flex = (act + act_w, size - 84.0);
         let mid = ((flex.0 + flex.1) * 0.5).round();
         Cols { stacked, act, from: (flex.0, mid - 6.0), to: (mid + 6.0, flex.1), size, max, status, btn }
     }
@@ -1160,6 +1165,7 @@ fn conflicts_ui(ui: &mut Ui, t: &mut Task) {
         });
         out
     };
+    let choice_w = ACTS.iter().fold(sc_api::look::combo_width(ui, &[tr("conf_choose")], 190.0), |w, a| sc_api::look::combo_width(ui, &[tr(a.1)], w));
     let box_top = ui.cursor().y;
     let mut set: Vec<(u64, Act)> = Vec::new();
     let mut apply = false;
@@ -1167,7 +1173,7 @@ fn conflicts_ui(ui: &mut Ui, t: &mut Task) {
     ui.horizontal(|ui| {
         ui.label(RichText::new(trf("conflicts_exist", &[&ids.len().to_string()])).strong().color(c.warn));
         ui.label_dim(tr("conf_all"));
-        if let Some(a) = choose(ui, &format!("conf_all{}", t.id), all, 190.0) {
+        if let Some(a) = choose(ui, &format!("conf_all{}", t.id), all, choice_w) {
             set.extend(ids.iter().map(|id| (*id, a)));
         }
         ui.checkbox(&mut t.later, tr("conf_later"));
@@ -1181,7 +1187,7 @@ fn conflicts_ui(ui: &mut Ui, t: &mut Task) {
     let date = |t: Option<SystemTime>| util::fmt_date(t, &theme::date_format());
     // Name, new, existing, answer; in a narrow window the answer goes under them.
     let stacked = right - left < 560.0;
-    let pick_w = if stacked { (right - left).min(240.0) } else { 190.0 };
+    let pick_w = if stacked { (right - left).min(choice_w.max(240.0)) } else { choice_w };
     let text_x1 = if stacked { right } else { right - pick_w - 12.0 };
     let third = (text_x1 - left) / 3.0;
     let (new_x, old_x) = (left + third * 1.2, left + third * 2.1);

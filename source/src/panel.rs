@@ -979,7 +979,8 @@ impl Panel {
             self.scroll_top = Some(top);
             self.top_idx = top;
         }
-        self.scroll_to_cursor = moved || !away || self.entries.get(self.cursor).map(|e| &e.name) != at.as_ref();
+        // One asked for and not drawn yet stays.
+        self.scroll_to_cursor |= moved || !away || self.entries.get(self.cursor).map(|e| &e.name) != at.as_ref();
     }
 
     /// Password given in the prompt: remembered for this archive, listing retried.
@@ -2809,6 +2810,9 @@ mod touch_tests {
         h.app.panels[0].set_view(View::Full);
         h.step();
         h.app.panels[0].scroll_top = Some(100);
+        h.app.panels[0].top_idx = 100;
+        // The folder watch may reread before the next frame.
+        h.app.panels[0].refresh();
         h.step();
         h.step();
         let at = h.app.panels[0].scroll_y;
@@ -2821,6 +2825,8 @@ mod touch_tests {
         assert_eq!(h.app.panels[0].scroll_y, at);
         // A focus asked for is still scrolled to.
         h.app.panels[0].load(&dir, Some("005.txt")).unwrap();
+        // Another reread before it is drawn does not drop it.
+        h.app.panels[0].refresh();
         h.step();
         h.step();
         assert!(h.app.panels[0].scroll_y < at);

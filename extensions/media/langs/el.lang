@@ -1,0 +1,9 @@
+media = Αναπαραγωγή πολυμέσων
+media_desc = Βίντεο και ήχος στη γρήγορη προβολή (Ctrl+Q)
+media_start = Ανοιγμένο αρχείο
+media_first = Πρώτο καρέ, σε παύση
+media_play = Αναπαράγεται
+media_muted = Αναπαράγεται χωρίς ήχο
+media_no_codec = Δεν υπάρχει κωδικοποιητής για το αρχείο
+media_no_video = Δεν υπάρχει κωδικοποιητής για την εικόνα
+media_no_gstreamer = Λείπει το GStreamer ή τα πρόσθετά του (base, good, libav)

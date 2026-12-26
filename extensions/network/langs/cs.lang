@@ -1,0 +1,12 @@
+net_name = Síť
+net_desc = Prochází připojené jednotky, síťová umístění, počítače a jejich sdílené složky.
+net_open = Okolní síť
+net_root_label = Síť
+net_login_title = Přihlášení: {0}
+net_user = Uživatel
+net_password = Heslo
+net_remember = Zapamatovat v klíčence
+net_connect = Připojit
+net_no_gvfs = Chybí GVfs (gvfs, gvfs-backends)
+net_no_fuse = Chybí gvfs-fuse: sdílení nelze otevřít jako složku
+net_refused = Špatný uživatel nebo heslo

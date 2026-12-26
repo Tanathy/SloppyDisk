@@ -1,0 +1,10 @@
+err_password = Pogrešna lozinka ili je nema
+err_not_archive = Arhiva nije podržana
+err_readonly_archive = Ovaj format sadrži jednu datoteku i ne može se mijenjati
+err_single_file = Ovaj format može sadržavati samo jednu datoteku (za mape koristi tar.*)
+archive_name = Arhive
+archive_desc = zip, 7z, tar, gz, bz2, xz, zst kao mape: pregledavanje, raspakiravanje, pakiranje, izmjene
+archive_default_format = Zadani format pakiranja
+err_split_readonly = Podijeljena arhiva ne može se mijenjati
+err_volume_fit = {0} ne stane u ograničenje veličine: {1} komprimirano, ograničenje {2}
+err_volume_many = Previše dijelova: veličina dijela je premala

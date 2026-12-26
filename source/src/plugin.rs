@@ -177,12 +177,7 @@ pub fn preview(file: &Path, dir: &Path) -> Option<(String, PreviewJob)> {
     enabled().find_map(|p| p.preview(file, dir).map(|j| (p.name(), j)))
 }
 
-/// An enabled extension's quick view shows files with this extension (any case).
-pub fn viewable(ext: &str) -> bool {
-    viewer_of(ext).is_some()
-}
-
-/// The same for pictures only: they have thumbnails.
+/// Files with this extension (any case) are pictures an enabled extension shows: they have thumbnails.
 pub fn picture(ext: &str) -> bool {
     viewer_of(ext).is_some_and(|p| !p.plays())
 }
@@ -206,8 +201,16 @@ pub fn thumbnail(file: &Path, side: u32) -> Option<(Vec<u8>, u32, u32)> {
 /// The id of the extension whose quick view shows files with this extension, and a new
 /// view unless `now` is its own already.
 pub fn viewer_for(ext: &str, now: Option<&str>) -> Option<(&'static str, Option<Box<dyn Viewer>>)> {
-    let p = viewer_of(ext)?;
-    Some((p.id(), if now == Some(p.id()) { None } else { p.viewer() }))
+    Some(view_of(viewer_of(ext)?, now))
+}
+
+/// The same for a folder of the file system.
+pub fn folder_viewer(now: Option<&str>) -> Option<(&'static str, Option<Box<dyn Viewer>>)> {
+    Some(view_of(enabled().find(|p| p.views_folders())?, now))
+}
+
+fn view_of(p: &'static dyn Plugin, now: Option<&str>) -> (&'static str, Option<Box<dyn Viewer>>) {
+    (p.id(), if now == Some(p.id()) { None } else { p.viewer() })
 }
 
 pub fn roots() -> Vec<(String, PathBuf)> {

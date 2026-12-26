@@ -1,0 +1,8 @@
+model_viewer = Pregledovalnik 3D-modelov
+model_viewer_desc = 3D-modeli v hitrem predogledu (F3, Ctrl+Q)
+model_bad = Poškodovano ali ni 3D-model
+model_empty = V modelu ni ničesar za prikaz
+model_too_large = Model je prevelik za hitri predogled
+model_variant = Ta različica oblike ni podprta
+model_triangles = Trikotniki: {}
+model_skipped = Neprebrani deli: {}

@@ -1,0 +1,13 @@
+folder_overview = Klasöre genel bakış
+folder_overview_desc = Bir klasörün dosyaları türlerine göre, hızlı görünümde (Ctrl+Q)
+fo_document = Belgeler
+fo_text = Metin
+fo_image = Resimler
+fo_video = Video
+fo_audio = Ses
+fo_code = Betikler, kod
+fo_program = Programlar, paketler
+fo_other = Diğer
+fo_files = Dosyalar: {}
+fo_folders = klasörler: {}
+fo_unreadable = okunamayan klasörler: {}

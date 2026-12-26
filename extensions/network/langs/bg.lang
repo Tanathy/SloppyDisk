@@ -1,0 +1,12 @@
+net_name = Мрежа
+net_desc = Разглежда свързани устройства, мрежови местоположения, компютри и споделените им папки.
+net_open = Мрежово обкръжение
+net_root_label = Мрежа
+net_login_title = Вход: {0}
+net_user = Потребител
+net_password = Парола
+net_remember = Запомняне в ключодържателя
+net_connect = Свързване
+net_no_gvfs = Липсва GVfs (gvfs, gvfs-backends)
+net_no_fuse = Липсва gvfs-fuse: споделеният ресурс не може да се отвори като папка
+net_refused = Грешен потребител или парола

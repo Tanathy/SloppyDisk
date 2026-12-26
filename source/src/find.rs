@@ -909,10 +909,11 @@ impl Find {
                     });
                     ui.form_row(tr("find_attrs"), LABEL_W, |ui| {
                         let states = [tr("find_any"), tr("find_yes"), tr("find_no")];
+                        let w = look::combo_width(ui, &states, 100.0);
                         ui.grid("find_attrs", |ui| {
                             for (i, a) in ATTRS.iter().enumerate() {
                                 ui.label_dim(tr(a));
-                                ui.combo_box(&format!("find_attr_{i}"), states[f.attrs[i]], 100.0, |ui| {
+                                ui.combo_box(&format!("find_attr_{i}"), states[f.attrs[i]], w, |ui| {
                                     for (k, s) in states.iter().enumerate() {
                                         ui.selectable_value(&mut f.attrs[i], k, *s);
                                     }

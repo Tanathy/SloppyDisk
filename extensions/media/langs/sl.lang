@@ -1,0 +1,9 @@
+media = Predvajalnik predstavnosti
+media_desc = Video in zvok v hitrem predogledu (Ctrl+Q)
+media_start = Odprta datoteka
+media_first = Prva sličica, na premoru
+media_play = Predvaja se
+media_muted = Predvaja se brez zvoka
+media_no_codec = Za to datoteko ni kodeka
+media_no_video = Za sliko ni kodeka
+media_no_gstreamer = Manjka GStreamer ali njegovi vtičniki (base, good, libav)

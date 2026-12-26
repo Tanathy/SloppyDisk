@@ -1,0 +1,12 @@
+net_name = Verkko
+net_desc = Selaa yhdistettyjä asemia, verkkosijainteja, tietokoneita ja niiden jakoja.
+net_open = Verkkoympäristö
+net_root_label = Verkko
+net_login_title = Kirjaudu: {0}
+net_user = Käyttäjä
+net_password = Salasana
+net_remember = Muista avainnipussa
+net_connect = Yhdistä
+net_no_gvfs = GVfs puuttuu (gvfs, gvfs-backends)
+net_no_fuse = gvfs-fuse puuttuu: jakoa ei voi avata kansiona
+net_refused = Väärä käyttäjä tai salasana

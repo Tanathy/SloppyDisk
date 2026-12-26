@@ -14,7 +14,7 @@ Developed and vibed by Tanathy, with Roxxy and Claude.
 * Extensions for everything beyond file management (see below).
 * Portable: all data lives in a `data/` folder next to the executable.
 * Automatic updates: only the packages whose hash changed are downloaded.
-* Languages: English, Hungarian, German, French, Dutch, Slovak, Polish, Romanian.
+* Languages: English, Bulgarian, Croatian, Czech, Danish, Dutch, Finnish, French, German, Greek, Hungarian, Italian, Norwegian, Polish, Portuguese (also Brazilian), Romanian, Russian, Slovak, Slovenian, Spanish, Swedish, Turkish, Ukrainian.
 
 ## Gallery
 
@@ -52,10 +52,12 @@ Developed and vibed by Tanathy, with Roxxy and Claude.
 | Image viewer | F3 preview for images |
 | 3D model viewer | 3D models in the quick view |
 | HEX editor | Binary editor in the third column |
+| Folder overview | Files of a folder and its subfolders by kind, in the quick view (Ctrl+Q) |
 | Media player | Video and audio in the quick view (Ctrl+Q) |
 | File metadata | EXIF, audio, video, document, program signature and rights fields as list columns, with search |
 | Duplicate images | Duplicate and near-duplicate pictures |
 | Recovery | Deleted files and lost partitions |
+| Disk cloning | Whole disks and partitions onto disks or into VHD, VHDX and VMDK files, and back |
 | API tester, Sockets, WebSocket | HTTP and network testing |
 
 ## Download
@@ -67,7 +69,7 @@ Developed and vibed by Tanathy, with Roxxy and Claude.
 | | x86-64 | ARM64 |
 | --- | --- | --- |
 | Portable, updates itself | [tar.gz](releases/linux-x64/sloppydisk-linux-x64.tar.gz) | [tar.gz](releases/linux-arm64/sloppydisk-linux-arm64.tar.gz) |
-| Debian, Ubuntu | [deb](releases/linux-x64/sloppydisk_0.90b_amd64.deb) | [deb](releases/linux-arm64/sloppydisk_0.90b_arm64.deb) |
+| Debian, Ubuntu | [deb](releases/linux-x64/sloppydisk_0.90c_amd64.deb) | [deb](releases/linux-arm64/sloppydisk_0.90c_arm64.deb) |
 
 The portable one needs `curl` and `libxkbcommon-x11`. Saved passwords need a master password on Linux, files cannot be dragged out of the window there yet, and other programs get copied files as a list of paths.
 

@@ -1,0 +1,6 @@
+mtp_name = Telefony (MTP)
+mtp_desc = Telefony, fotoaparáty a přehrávače připojené přes MTP, v panelech
+mtp_gone = Zařízení už není připojeno
+mtp_not_found = V zařízení nenalezeno
+mtp_move = Toto zařízení nepodporuje přesouvání mezi složkami
+mtp_no_gvfs = Chybí GVfs s MTP (gvfs, gvfs-backends)

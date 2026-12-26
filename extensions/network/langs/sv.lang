@@ -1,0 +1,12 @@
+net_name = Nätverk
+net_desc = Bläddrar bland anslutna enheter, nätverksplatser, datorer och deras resurser.
+net_open = Nätverksomgivning
+net_root_label = Nätverk
+net_login_title = Logga in: {0}
+net_user = Användare
+net_password = Lösenord
+net_remember = Kom ihåg i nyckelringen
+net_connect = Anslut
+net_no_gvfs = GVfs saknas (gvfs, gvfs-backends)
+net_no_fuse = gvfs-fuse saknas: resursen kan inte öppnas som mapp
+net_refused = Fel användare eller lösenord

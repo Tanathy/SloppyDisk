@@ -1,0 +1,12 @@
+net_name = Сеть
+net_desc = Просматривает подключённые диски, сетевые расположения, компьютеры и их общие папки.
+net_open = Сетевое окружение
+net_root_label = Сеть
+net_login_title = Вход: {0}
+net_user = Пользователь
+net_password = Пароль
+net_remember = Запомнить в связке ключей
+net_connect = Подключиться
+net_no_gvfs = Нет GVfs (gvfs, gvfs-backends)
+net_no_fuse = Нет gvfs-fuse: общий ресурс нельзя открыть как папку
+net_refused = Неверный пользователь или пароль

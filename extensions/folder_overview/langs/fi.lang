@@ -1,0 +1,13 @@
+folder_overview = Kansion yleiskuva
+folder_overview_desc = Kansion tiedostot lajeittain pikakatselussa (Ctrl+Q)
+fo_document = Asiakirjat
+fo_text = Teksti
+fo_image = Kuvat
+fo_video = Video
+fo_audio = Ääni
+fo_code = Skriptit, koodi
+fo_program = Ohjelmat, paketit
+fo_other = Muut
+fo_files = Tiedostoja: {}
+fo_folders = kansioita: {}
+fo_unreadable = lukukelvottomia kansioita: {}

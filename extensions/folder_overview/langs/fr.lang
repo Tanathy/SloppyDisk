@@ -1,0 +1,13 @@
+folder_overview = Aperçu de dossier
+folder_overview_desc = Fichiers d’un dossier par type, dans l’aperçu rapide (Ctrl+Q)
+fo_document = Documents
+fo_text = Texte
+fo_image = Images
+fo_video = Vidéo
+fo_audio = Audio
+fo_code = Scripts, code
+fo_program = Programmes, paquets
+fo_other = Autres
+fo_files = Fichiers : {}
+fo_folders = dossiers : {}
+fo_unreadable = dossiers illisibles : {}

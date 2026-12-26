@@ -1,0 +1,13 @@
+folder_overview = Mappaáttekintő
+folder_overview_desc = Egy mappa fájljai típusonként, a gyorsnézetben (Ctrl+Q)
+fo_document = Dokumentum
+fo_text = Szöveg
+fo_image = Kép
+fo_video = Videó
+fo_audio = Hang
+fo_code = Script, kód
+fo_program = Program, csomag
+fo_other = Egyéb
+fo_files = {} fájl
+fo_folders = {} mappa
+fo_unreadable = {} nem olvasható mappa

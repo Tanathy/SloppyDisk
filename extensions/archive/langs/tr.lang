@@ -1,0 +1,10 @@
+err_password = Parola yanlış veya eksik
+err_not_archive = Desteklenen bir arşiv değil
+err_readonly_archive = Bu biçim tek dosya içerir ve değiştirilemez
+err_single_file = Bu biçim yalnızca bir dosya içerebilir (klasörler için tar.* kullan)
+archive_name = Arşivler
+archive_desc = zip, 7z, tar, gz, bz2, xz, zst klasör olarak: gezinme, çıkarma, paketleme, değiştirme
+archive_default_format = Varsayılan paketleme biçimi
+err_split_readonly = Bölünmüş arşiv değiştirilemez
+err_volume_fit = {0} boyut sınırına sığmıyor: sıkıştırılmış {1}, sınır {2}
+err_volume_many = Çok fazla parça: parça boyutu çok küçük

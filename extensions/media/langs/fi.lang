@@ -1,0 +1,9 @@
+media = Mediasoitin
+media_desc = Video ja ääni pikakatselussa (Ctrl+Q)
+media_start = Avattu tiedosto
+media_first = Ensimmäinen kuva, pysäytettynä
+media_play = Toistuu
+media_muted = Toistuu äänettömänä
+media_no_codec = Tiedostolle ei ole koodekkia
+media_no_video = Kuvalle ei ole koodekkia
+media_no_gstreamer = GStreamer tai sen liitännäiset (base, good, libav) puuttuvat

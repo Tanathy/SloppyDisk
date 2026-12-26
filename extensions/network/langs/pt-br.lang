@@ -1,0 +1,12 @@
+net_name = Rede
+net_desc = Navega por unidades mapeadas, locais de rede, computadores e seus compartilhamentos.
+net_open = Ambiente de rede
+net_root_label = Rede
+net_login_title = Entrar: {0}
+net_user = Usuário
+net_password = Senha
+net_remember = Lembrar no chaveiro
+net_connect = Conectar
+net_no_gvfs = Falta o GVfs (gvfs, gvfs-backends)
+net_no_fuse = Falta o gvfs-fuse: o compartilhamento não pode ser aberto como pasta
+net_refused = Usuário ou senha errados

@@ -1,0 +1,13 @@
+folder_overview = Přehled složky
+folder_overview_desc = Soubory složky podle druhu v rychlém náhledu (Ctrl+Q)
+fo_document = Dokumenty
+fo_text = Text
+fo_image = Obrázky
+fo_video = Video
+fo_audio = Zvuk
+fo_code = Skripty, kód
+fo_program = Programy, balíčky
+fo_other = Ostatní
+fo_files = Soubory: {}
+fo_folders = složky: {}
+fo_unreadable = nečitelné složky: {}

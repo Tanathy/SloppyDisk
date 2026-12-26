@@ -189,6 +189,20 @@ fn tab_row(ui: &mut Ui, salt: &str, selected: &mut usize, titles: &[&str], pad: 
     changed
 }
 
+/// Width of a combo box that shows any of `texts` whole: at least `least`, at most what is left of the line.
+pub fn combo_width(ui: &Ui, texts: &[&str], least: f32) -> f32 {
+    // The arrow takes 22.
+    let around = ui.style().input_padding.x + 22.0 + 2.0;
+    texts.iter().map(|t| (ui.text_size(&(*t).into()).0 + around).ceil()).fold(least, f32::max).min(ui.available_width().max(least))
+}
+
+/// Width of a table column that shows any of `texts` whole: at least `least`.
+pub fn column_width(ui: &Ui, texts: &[&str], least: f32) -> f32 {
+    let pad = ui.style().input_padding.x;
+    let around = pad + pad.max(INSET) + 2.0;
+    texts.iter().map(|t| (ui.text_size(&(*t).into()).0 + around).ceil()).fold(least, f32::max)
+}
+
 /// The one main action of a view or dialog: lighter than the other buttons.
 pub fn main_button(ui: &mut Ui, text: &str, enabled: bool) -> Response {
     Button::new(text).primary().enabled(enabled).show(ui)

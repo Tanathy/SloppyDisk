@@ -40,7 +40,18 @@ pub fn set_combo(ui: &mut Ui, book: &mut RuleBook, width: f32) -> bool {
 
 /// Label column of the settings rows; the grid's row labels use the same one.
 const LABEL_W: f32 = 230.0;
-const CELL_W: f32 = 92.0;
+const ANSWERS: [Do; 4] = [Do::Ask, Do::Overwrite, Do::Skip, Do::Rename];
+
+/// Widths of the label column and of the three others of a grid in `room`: the labels
+/// line up with the settings rows while the answers have room, then they give way.
+fn widths(ui: &Ui, room: f32, rows: &[&str], cols: &[&str], answers: &[&str]) -> (f32, f32) {
+    let (sp, pad) = (ui.style().spacing.x, ui.style().padding.x);
+    let w = |s: &&str| crate::gfx::width(ui.painter(), s).ceil();
+    let cell = cols.iter().map(w).fold(look::combo_width(ui, answers, 92.0), f32::max);
+    let least = rows.iter().map(w).fold(60.0, f32::max) + pad;
+    let cell = cell.min((room - least) / 3.0 - sp).max(40.0);
+    ((LABEL_W + pad - sp).min(room - 3.0 * (cell + sp)).max(60.0), cell)
+}
 
 /// A grid cell as wide as the settings label column, so the controls right of it
 /// line up with the controls of the rows above and below.
@@ -61,9 +72,8 @@ fn grid_ui(ui: &mut Ui, salt: &str, g: &mut Grid) -> bool {
     });
     let cols = [tr("larger"), tr("smaller"), tr("same_size")];
     let rows = [tr("newer"), tr("older"), tr("same_date")];
-    let sp = ui.style().spacing.x;
-    // Narrow window (progress window): the label column gives way, nothing sticks out.
-    let side_w = (LABEL_W + ui.style().padding.x - sp).min(ui.available_width() - 3.0 * (CELL_W + sp)).max(60.0);
+    let room = ui.available_width() - ui.style().padding.x;
+    let (side_w, cell_w) = widths(ui, room, &rows, &[cols[0], cols[1], cols[2], tr("rule_compare")], &ANSWERS.map(do_label));
     ui.grid(&format!("{salt}_grid"), |ui| {
         side(ui, "", side_w);
         for c in cols {
@@ -79,8 +89,8 @@ fn grid_ui(ui: &mut Ui, salt: &str, g: &mut Grid) -> bool {
                     continue;
                 }
                 let id = format!("{salt}_{r}_{c}");
-                ui.combo_box(&id, do_label(*cell), CELL_W, |ui| {
-                    for d in [Do::Ask, Do::Overwrite, Do::Skip, Do::Rename] {
+                ui.combo_box(&id, do_label(*cell), cell_w, |ui| {
+                    for d in ANSWERS {
                         changed |= ui.selectable_value(cell, d, do_label(d)).changed;
                     }
                 });
@@ -289,4 +299,43 @@ pub fn tuning_ui(ui: &mut Ui, t: &mut Tuning) -> bool {
         changed |= ui.form_row(tr("verify_max"), LABEL_W, |ui| pick(ui, "copy_verify_max", &mut t.verify_max_mb, &[0, 10, 100, 1000, 10000], size));
     });
     changed
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::HashMap;
+
+    struct Page(Vec<(String, HashMap<String, String>)>);
+
+    impl guirust::App for Page {
+        fn update(&mut self, fr: &mut guirust::Frame) {
+            crate::theme::apply(&mut fr.style());
+            fr.central_panel(0.0, |ui| {
+                for (code, t) in &self.0 {
+                    let of = |keys: &[&str]| -> Vec<&str> { keys.iter().map(|k| t[*k].as_str()).collect() };
+                    let (r, c, a) = (of(&["newer", "older", "same_date"]), of(&["larger", "smaller", "same_size", "rule_compare"]), of(&["rule_ask", "overwrite", "skip", "rename_new"]));
+                    // The card in the settings window at its first size.
+                    let (side, cell) = widths(ui, 525.0, &r, &c, &a);
+                    let w = |s: &&str| crate::gfx::width(ui.painter(), s);
+                    assert!(look::combo_width(ui, &a, 0.0) <= cell + 0.5, "{code}: an answer is cut");
+                    assert!(c.iter().all(|s| w(s) <= cell + 0.5), "{code}: a column name sticks out");
+                    assert!(r.iter().all(|s| w(s) + ui.style().padding.x <= side + 0.5), "{code}: a row name sticks out");
+                }
+            });
+        }
+    }
+
+    #[test]
+    fn the_grid_fits_in_every_language() {
+        crate::theme::load("dark");
+        let langs = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../data/langs");
+        let read = |d: std::fs::DirEntry| {
+            let text = std::fs::read_to_string(d.path().join("core.lang")).unwrap();
+            (d.file_name().to_string_lossy().into_owned(), text.lines().filter_map(|l| l.split_once('=')).map(|(k, v)| (k.trim().to_string(), v.trim().to_string())).collect())
+        };
+        let all: Vec<_> = std::fs::read_dir(langs).unwrap().flatten().map(read).collect();
+        assert!(all.len() > 1);
+        guirust::testing::Harness::new(Page(all), (760.0, 600.0)).step();
+    }
 }

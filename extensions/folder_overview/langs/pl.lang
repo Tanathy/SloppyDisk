@@ -1,0 +1,13 @@
+folder_overview = Przegląd folderu
+folder_overview_desc = Pliki folderu według rodzaju, w szybkim podglądzie (Ctrl+Q)
+fo_document = Dokumenty
+fo_text = Tekst
+fo_image = Obrazy
+fo_video = Wideo
+fo_audio = Dźwięk
+fo_code = Skrypty, kod
+fo_program = Programy, pakiety
+fo_other = Inne
+fo_files = Pliki: {}
+fo_folders = foldery: {}
+fo_unreadable = nieczytelne foldery: {}

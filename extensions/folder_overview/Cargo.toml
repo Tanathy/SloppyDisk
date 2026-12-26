@@ -1,0 +1,17 @@
+[package]
+workspace = "../../source"
+name = "ext_folder_overview"
+version = "0.1.0"
+edition = "2021"
+description = "Sloppy Disk extension: what a folder holds, as a ring chart in the quick view"
+
+[lib]
+name = "folder_overview"
+crate-type = ["cdylib"]
+
+[dependencies]
+sc_api = { path = "../../source/crates/sc_api" }
+guirust = { path = "../../../../GUI Systems/RUST GUI" }
+
+[dev-dependencies]
+sc_net = { path = "../../source/crates/sc_net" }

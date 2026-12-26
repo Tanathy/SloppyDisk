@@ -176,7 +176,14 @@ fn counted(title: &str, n: usize) -> String {
 }
 
 /// A dropdown over `items`; returns the picked index.
-fn pick(ui: &mut Ui, salt: &str, cur: usize, items: &[&str], w: f32) -> Option<usize> {
+fn pick(ui: &mut Ui, salt: &str, cur: usize, items: &[&str], least: f32) -> Option<usize> {
+    let w = look::combo_width(ui, items, least);
+    pick_wide(ui, salt, cur, items, w)
+}
+
+/// `pick` at a given width: in a line that wraps the width is taken before the line starts,
+/// so the end of a full line does not cut it.
+fn pick_wide(ui: &mut Ui, salt: &str, cur: usize, items: &[&str], w: f32) -> Option<usize> {
     let mut out = None;
     ui.combo_box(salt, items.get(cur).copied().unwrap_or(""), w, |ui| {
         for (i, it) in items.iter().enumerate() {
@@ -556,7 +563,7 @@ impl Bench {
 
     /// Name, and where the request is or can be saved; true: close it.
     fn save_line(&mut self, ui: &mut Ui, ws: &mut Workspace, i: usize) -> bool {
-        const TO_W: f32 = 180.0;
+        let to_w = look::combo_width(ui, &[tr("at_save_to")], 180.0);
         let several = self.open.len() > 1;
         let o = &mut self.open[i];
         let mut close = false;
@@ -565,7 +572,7 @@ impl Bench {
             let gap = ui.style().spacing.x;
             let mut used = match &where_ {
                 Some(n) => button_w(ui, tr("at_save")) + ui.text_size(&n.as_str().into()).0 + gap,
-                None => TO_W + gap,
+                None => to_w + gap,
             };
             if several {
                 used += button_w(ui, "×");
@@ -587,7 +594,7 @@ impl Bench {
                 _ => {
                     let names: Vec<String> = ws.collections.iter().map(|c| c.name.clone()).chain(std::iter::once(tr("at_new_collection").to_string())).collect();
                     let mut target = None;
-                    ui.combo_box("at-save-to", tr("at_save_to"), TO_W, |ui| {
+                    ui.combo_box("at-save-to", tr("at_save_to"), to_w, |ui| {
                         for (n, name) in names.iter().enumerate() {
                             if ui.selectable(false, name).clicked {
                                 target = Some(n);
@@ -1196,18 +1203,19 @@ fn auth_ui(ui: &mut Ui, a: &mut Auth, fetching: bool, get_token: &mut dyn FnMut(
 fn checks_ui(ui: &mut Ui, list: &mut Vec<Check>) {
     let kinds: Vec<&str> = CHECK_KINDS.iter().map(|k| tr(k.1)).collect();
     let ops: Vec<&str> = OP_LABELS.iter().map(|k| tr(k)).collect();
+    let (kinds_w, ops_w) = (look::combo_width(ui, &kinds, 150.0), look::combo_width(ui, &ops, 120.0));
     let mut del = None;
     for (i, c) in list.iter_mut().enumerate() {
         ui.horizontal(|ui| {
             ui.checkbox(&mut c.on, "");
             let cur = CHECK_KINDS.iter().position(|k| k.0 == c.kind).unwrap_or(0);
-            if let Some(n) = pick(ui, &format!("at-ck-{i}"), cur, &kinds, 150.0) {
+            if let Some(n) = pick_wide(ui, &format!("at-ck-{i}"), cur, &kinds, kinds_w) {
                 c.kind = CHECK_KINDS[n].0;
             }
             if matches!(c.kind, CheckKind::Header | CheckKind::Json) {
                 TextEdit::new(&mut c.target).id(ui.make_id(("at-ckt", i))).hint(if c.kind == CheckKind::Json { "$.data[0].id" } else { "Content-Type" }).width(140.0).show(ui);
             }
-            if let Some(n) = pick(ui, &format!("at-cko-{i}"), c.op, &ops, 120.0) {
+            if let Some(n) = pick_wide(ui, &format!("at-cko-{i}"), c.op, &ops, ops_w) {
                 c.op = n;
             }
             let w = (ui.available_width() - 30.0).max(60.0);
@@ -1229,13 +1237,14 @@ fn extract_ui(ui: &mut Ui, list: &mut Vec<Extract>) {
     ui.label_dim(tr("at_extract_note"));
     let froms: Vec<&str> = FROMS.iter().map(|k| tr(k.1)).collect();
     let scopes = [tr("at_scope_env"), tr("at_scope_coll"), tr("at_scope_global")];
+    let (froms_w, scopes_w) = (look::combo_width(ui, &froms, 120.0), look::combo_width(ui, &scopes, 110.0));
     let mut del = None;
     for (i, e) in list.iter_mut().enumerate() {
         ui.horizontal(|ui| {
             ui.checkbox(&mut e.on, "");
             TextEdit::new(&mut e.var).id(ui.make_id(("at-exv", i))).hint(tr("at_var_name")).width(120.0).show(ui);
             let cur = FROMS.iter().position(|k| k.0 == e.from).unwrap_or(0);
-            if let Some(n) = pick(ui, &format!("at-exf-{i}"), cur, &froms, 120.0) {
+            if let Some(n) = pick_wide(ui, &format!("at-exf-{i}"), cur, &froms, froms_w) {
                 e.from = FROMS[n].0;
             }
             if matches!(e.from, From::Json | From::Header | From::Cookie) {
@@ -1246,7 +1255,7 @@ fn extract_ui(ui: &mut Ui, list: &mut Vec<Extract>) {
                 Scope::Collection => 1,
                 Scope::Global => 2,
             };
-            if let Some(n) = pick(ui, &format!("at-exs-{i}"), sc, &scopes, 110.0) {
+            if let Some(n) = pick_wide(ui, &format!("at-exs-{i}"), sc, &scopes, scopes_w) {
                 e.scope = [Scope::Environment, Scope::Collection, Scope::Global][n];
             }
             if ui.button("×").clicked {
@@ -1636,5 +1645,22 @@ fn pictures() {
                 sc_net::testing::shoot(&dir, &format!("at_{tab}_{w}"), (w, 900.0), &mut |ui| b.ui(ui));
             }
         }
+    }
+}
+
+/// The rows of checks and variables stay on the page in the longest words, too.
+#[test]
+fn the_rows_with_dropdowns_fit_in_every_language() {
+    sc_net::testing::host();
+    for (code, t) in sc_net::testing::langs(env!("CARGO_MANIFEST_DIR")) {
+        sc_net::testing::draw((700.0, 200.0), &mut |ui| {
+            let widest = |ui: &Ui, keys: &[&str], least: f32| look::combo_width(ui, &keys.iter().map(|k| t[*k].as_str()).collect::<Vec<_>>(), least);
+            let (gap, room) = (ui.style().spacing.x, ui.available_width() - ui.style().padding.x * 2.0);
+            let kinds: Vec<&str> = CHECK_KINDS.iter().map(|k| k.1).collect();
+            let check = 24.0 + widest(ui, &kinds, 150.0) + 140.0 + widest(ui, &OP_LABELS, 120.0) + 60.0 + 30.0 + gap * 5.0;
+            let froms: Vec<&str> = FROMS.iter().map(|k| k.1).collect();
+            let var = 24.0 + 120.0 + widest(ui, &froms, 120.0) + 140.0 + widest(ui, &["at_scope_env", "at_scope_coll", "at_scope_global"], 110.0) + 30.0 + gap * 5.0;
+            assert!(check <= room && var <= room, "{code}: {check} and {var} in {room}");
+        });
     }
 }

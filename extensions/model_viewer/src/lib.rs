@@ -17,7 +17,7 @@ use guirust::text::Family;
 use guirust::ui::{Sense, Ui};
 use guirust::RepaintHandle;
 use render::{render, Look, View};
-use sc_api::{tr, Plugin, Viewer};
+use sc_api::{grouped, tr, Plugin, Viewer};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::mpsc::{channel, Receiver, Sender};
@@ -325,9 +325,9 @@ impl Viewer for QuickView {
             None if self.path.is_some() => return centre("…"),
             None => return,
         };
-        let mut s = tr("model_triangles").replace("{}", &grouped(i.tris));
+        let mut s = tr("model_triangles").replace("{}", &grouped(i.tris as u64));
         if i.skipped > 0 {
-            s = format!("{s}, {}", tr("model_skipped").replace("{}", &grouped(i.skipped)));
+            s = format!("{s}, {}", tr("model_skipped").replace("{}", &grouped(i.skipped as u64)));
         }
         text(pos(status.left() + 8.0, status.center().y), &s);
 
@@ -360,19 +360,6 @@ impl Viewer for QuickView {
             p.with_clip(body).image(Rect::from_min_max(min, min + size), img, 255);
         }
     }
-}
-
-/// 1234567 → "1 234 567".
-fn grouped(n: usize) -> String {
-    let s = n.to_string();
-    let mut out = String::new();
-    for (i, c) in s.chars().enumerate() {
-        if i > 0 && (s.len() - i).is_multiple_of(3) {
-            out.push('\u{a0}');
-        }
-        out.push(c);
-    }
-    out
 }
 
 #[cfg(test)]
@@ -514,10 +501,5 @@ mod tests {
         std::fs::File::create(&big).unwrap().set_len((64 << 20) + 1).unwrap();
         assert!(ModelViewer.thumbnail(&big, 96).is_none());
         std::fs::remove_file(&big).unwrap();
-    }
-
-    #[test]
-    fn grouping() {
-        assert_eq!([0, 999, 1000, 1234567].map(grouped), ["0", "999", "1\u{a0}000", "1\u{a0}234\u{a0}567"]);
     }
 }

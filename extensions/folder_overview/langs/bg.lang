@@ -1,0 +1,13 @@
+folder_overview = Обзор на папка
+folder_overview_desc = Файловете в папка по вид, в бързия преглед (Ctrl+Q)
+fo_document = Документи
+fo_text = Текст
+fo_image = Изображения
+fo_video = Видео
+fo_audio = Звук
+fo_code = Скриптове, код
+fo_program = Програми, пакети
+fo_other = Други
+fo_files = Файлове: {}
+fo_folders = папки: {}
+fo_unreadable = нечетими папки: {}

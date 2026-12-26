@@ -1,0 +1,13 @@
+folder_overview = Resumen de carpeta
+folder_overview_desc = Los archivos de una carpeta por tipo, en la vista rápida (Ctrl+Q)
+fo_document = Documentos
+fo_text = Texto
+fo_image = Imágenes
+fo_video = Vídeo
+fo_audio = Audio
+fo_code = Scripts, código
+fo_program = Programas, paquetes
+fo_other = Otros
+fo_files = Archivos: {}
+fo_folders = carpetas: {}
+fo_unreadable = carpetas ilegibles: {}

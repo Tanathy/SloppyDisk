@@ -1,0 +1,3 @@
+image_viewer_desc = Forhåndsvisning af billeder i det andet panels område (F3, Ctrl+Q)
+image_too_large = Billedet er for stort til hurtig visning
+image_bad = Beskadiget eller ikke-understøttet billede

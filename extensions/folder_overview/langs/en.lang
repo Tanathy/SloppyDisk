@@ -1,0 +1,13 @@
+folder_overview = Folder overview
+folder_overview_desc = Files of a folder by kind, in the quick view (Ctrl+Q)
+fo_document = Documents
+fo_text = Text
+fo_image = Pictures
+fo_video = Video
+fo_audio = Audio
+fo_code = Scripts, code
+fo_program = Programs, packages
+fo_other = Other
+fo_files = Files: {}
+fo_folders = folders: {}
+fo_unreadable = unreadable folders: {}

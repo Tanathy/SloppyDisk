@@ -1,0 +1,13 @@
+folder_overview = Ordnerübersicht
+folder_overview_desc = Dateien eines Ordners nach Art, in der Schnellansicht (Strg+Q)
+fo_document = Dokumente
+fo_text = Text
+fo_image = Bilder
+fo_video = Video
+fo_audio = Audio
+fo_code = Skripte, Code
+fo_program = Programme, Pakete
+fo_other = Andere
+fo_files = Dateien: {}
+fo_folders = Ordner: {}
+fo_unreadable = nicht lesbare Ordner: {}

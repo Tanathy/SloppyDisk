@@ -1,0 +1,12 @@
+net_name = Red
+net_desc = Explora unidades asignadas, ubicaciones de red, equipos y sus recursos compartidos.
+net_open = Entorno de red
+net_root_label = Red
+net_login_title = Iniciar sesión: {0}
+net_user = Usuario
+net_password = Contraseña
+net_remember = Recordar en el depósito de claves
+net_connect = Conectar
+net_no_gvfs = Falta GVfs (gvfs, gvfs-backends)
+net_no_fuse = Falta gvfs-fuse: el recurso compartido no se puede abrir como carpeta
+net_refused = Usuario o contraseña incorrectos

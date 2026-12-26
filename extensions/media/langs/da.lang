@@ -1,0 +1,9 @@
+media = Medieafspiller
+media_desc = Video og lyd i hurtig visning (Ctrl+Q)
+media_start = Åbnet fil
+media_first = Første billede, på pause
+media_play = Afspilles
+media_muted = Afspilles uden lyd
+media_no_codec = Ingen codec til filen
+media_no_video = Ingen codec til billedet
+media_no_gstreamer = GStreamer eller dets plugins (base, good, libav) mangler

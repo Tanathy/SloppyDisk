@@ -7,7 +7,7 @@ description = "Fast, energy-efficient two-panel file manager for Windows and Lin
 
 [workspace]
 # Native extensions: each in ../extensions/<id>/ (sources + extension.ini), loaded at run time, built with the app.
-members = ["crates/sc_api", "crates/sc_vault", "crates/sc_net", "crates/sc_gio", "../extensions/hex", "../extensions/network", "../extensions/image_viewer", "../extensions/archive", "../extensions/remote", "../extensions/apitest", "../extensions/websocket", "../extensions/sockets", "../extensions/recovery", "../extensions/mtp", "../extensions/dupes", "../extensions/media", "../extensions/metadata", "../extensions/netscan", "../extensions/model_viewer"]
+members = ["crates/sc_api", "crates/sc_vault", "crates/sc_net", "crates/sc_gio", "../extensions/hex", "../extensions/network", "../extensions/image_viewer", "../extensions/archive", "../extensions/remote", "../extensions/apitest", "../extensions/websocket", "../extensions/sockets", "../extensions/recovery", "../extensions/mtp", "../extensions/dupes", "../extensions/media", "../extensions/metadata", "../extensions/netscan", "../extensions/model_viewer", "../extensions/folder_overview", "../extensions/disk_clone"]
 
 [dependencies]
 # Interface for native extensions (shared with the libraries in extensions/).

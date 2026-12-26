@@ -260,8 +260,8 @@ mod imp {
         #[test]
         fn unc_from_link_bytes() {
             let mut b = vec![0u8, 1, 2];
-            b.extend_from_slice(b"\\\\10.0.0.150\\DEV\0rest");
-            assert_eq!(super::unc_in(&b).as_deref(), Some(r"\\10.0.0.150\DEV"));
+            b.extend_from_slice(b"\\\\192.0.2.10\\DEV\0rest");
+            assert_eq!(super::unc_in(&b).as_deref(), Some(r"\\192.0.2.10\DEV"));
         }
     }
 }

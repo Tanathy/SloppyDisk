@@ -1,0 +1,9 @@
+media = Medya oynatıcı
+media_desc = Hızlı görünümde video ve ses (Ctrl+Q)
+media_start = Açılan dosya
+media_first = İlk kare, duraklatılmış
+media_play = Oynatılır
+media_muted = Sessiz oynatılır
+media_no_codec = Bu dosya için kodek yok
+media_no_video = Görüntü için kodek yok
+media_no_gstreamer = GStreamer veya eklentileri (base, good, libav) eksik

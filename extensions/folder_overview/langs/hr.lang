@@ -1,0 +1,13 @@
+folder_overview = Pregled mape
+folder_overview_desc = Datoteke mape po vrsti, u brzom pregledu (Ctrl+Q)
+fo_document = Dokumenti
+fo_text = Tekst
+fo_image = Slike
+fo_video = Video
+fo_audio = Zvuk
+fo_code = Skripte, kod
+fo_program = Programi, paketi
+fo_other = Ostalo
+fo_files = Datoteke: {}
+fo_folders = mape: {}
+fo_unreadable = nečitljive mape: {}

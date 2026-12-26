@@ -1,0 +1,12 @@
+net_name = Δίκτυο
+net_desc = Περιήγηση σε αντιστοιχισμένες μονάδες, θέσεις δικτύου, υπολογιστές και τους κοινόχρηστους πόρους τους.
+net_open = Γειτονιά δικτύου
+net_root_label = Δίκτυο
+net_login_title = Σύνδεση: {0}
+net_user = Χρήστης
+net_password = Κωδικός
+net_remember = Αποθήκευση στην κλειδοθήκη
+net_connect = Σύνδεση
+net_no_gvfs = Λείπει το GVfs (gvfs, gvfs-backends)
+net_no_fuse = Λείπει το gvfs-fuse: ο κοινόχρηστος πόρος δεν ανοίγει ως φάκελος
+net_refused = Λάθος χρήστης ή κωδικός

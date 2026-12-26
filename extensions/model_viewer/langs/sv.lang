@@ -1,0 +1,8 @@
+model_viewer = 3D-modellvisare
+model_viewer_desc = 3D-modeller i snabbvisningen (F3, Ctrl+Q)
+model_bad = Skadad eller ingen 3D-modell
+model_empty = Det finns inget att visa i modellen
+model_too_large = Modellen är för stor för snabbvisning
+model_variant = Den här varianten av formatet stöds inte
+model_triangles = {} trianglar
+model_skipped = {} delar inte lästa

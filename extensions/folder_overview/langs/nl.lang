@@ -1,0 +1,13 @@
+folder_overview = Mapoverzicht
+folder_overview_desc = Bestanden van een map per soort, in de snelle weergave (Ctrl+Q)
+fo_document = Documenten
+fo_text = Tekst
+fo_image = Afbeeldingen
+fo_video = Video
+fo_audio = Audio
+fo_code = Scripts, code
+fo_program = Programma’s, pakketten
+fo_other = Overig
+fo_files = Bestanden: {}
+fo_folders = mappen: {}
+fo_unreadable = onleesbare mappen: {}

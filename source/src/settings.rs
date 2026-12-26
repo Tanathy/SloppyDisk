@@ -197,8 +197,7 @@ impl Settings {
             }
         }
         if s.lang.is_empty() {
-            let sys = crate::i18n::system_lang();
-            s.lang = if crate::i18n::available().contains(&sys) { sys } else { "en".into() };
+            s.lang = crate::i18n::system_lang();
         }
         s
     }

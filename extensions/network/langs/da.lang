@@ -1,0 +1,12 @@
+net_name = Netværk
+net_desc = Gennemser tilknyttede drev, netværksplaceringer, computere og deres delinger.
+net_open = Netværksomgivelser
+net_root_label = Netværk
+net_login_title = Log ind: {0}
+net_user = Bruger
+net_password = Adgangskode
+net_remember = Husk i nøgleringen
+net_connect = Forbind
+net_no_gvfs = GVfs mangler (gvfs, gvfs-backends)
+net_no_fuse = gvfs-fuse mangler: delingen kan ikke åbnes som mappe
+net_refused = Forkert bruger eller adgangskode

@@ -1,0 +1,6 @@
+mtp_name = Puhelimet (MTP)
+mtp_desc = MTP:llä liitetyt puhelimet, kamerat ja soittimet paneeleissa
+mtp_gone = Laite ei ole enää liitettynä
+mtp_not_found = Ei löydy laitteesta
+mtp_move = Laite ei tue siirtämistä kansioiden välillä
+mtp_no_gvfs = MTP-tuellinen GVfs puuttuu (gvfs, gvfs-backends)

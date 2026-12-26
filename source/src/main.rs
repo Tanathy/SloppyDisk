@@ -161,6 +161,12 @@ fn shots(dir: &std::path::Path) {
     h.named(NamedKey::F9);
     h.step();
     h.save_viewport_png("prefs", (760.0, 600.0), &dir.join("s4_prefs.png"));
+    let lang = i18n::display_name(&h.app.settings.lang);
+    let at = h.viewport_text_rects("prefs", (760.0, 600.0), &lang)[0].center();
+    h.viewport_click("prefs", (760.0, 600.0), at);
+    let shown = h.viewport_text_rects("prefs", (760.0, 600.0), &lang);
+    assert!(shown.len() > 1 && shown.iter().all(|r| r.bottom() <= 600.0), "the list of languages is open and inside: {shown:?}");
+    h.viewport_click("prefs", (760.0, 600.0), at);
     // The drives of the IO page arrive from a thread.
     speedtest::rows();
     std::thread::sleep(std::time::Duration::from_secs(1));
@@ -4270,13 +4276,20 @@ impl guirust::App for App {
         let mut qv_shows = false;
         if let Some((side, viewer)) = &mut self.qv {
             *side = self.active ^ 1;
-            let file = self.panels[self.active].current().filter(|e| !e.is_dir && plugin::viewable(&e.ext));
-            if let Some((id, Some(v))) = file.and_then(|e| plugin::viewer_for(&e.ext, viewer.as_ref().map(|v| v.0))) {
+            let (panel, now) = (&self.panels[self.active], viewer.as_ref().map(|v| v.0));
+            let item = panel.current().filter(|e| !e.is_parent);
+            let found = item.and_then(|e| match e.is_dir {
+                false => plugin::viewer_for(&e.ext, now),
+                // Not in archives, nor in what extensions list: those are no folders of the file system.
+                true if panel.arc.is_none() && e.path.is_absolute() && !remote::is_remote(&e.path) => plugin::folder_viewer(now),
+                true => None,
+            });
+            qv_shows = found.is_some();
+            if let Some((id, Some(v))) = found {
                 *viewer = Some((id, v));
             }
             if let Some((_, v)) = viewer {
-                v.set(file.map(|e| e.path.as_path()), &f.repaint_handle());
-                qv_shows = file.is_some();
+                v.set(item.filter(|_| qv_shows).map(|e| e.path.as_path()), &f.repaint_handle());
             }
         }
         // No bottom margin: the gap above the command line is cmdline_gap alone.
@@ -5387,12 +5400,42 @@ mod find_and_bar_tests {
         h.app.panels[0].load(&dir, Some("p.png")).unwrap();
         h.step();
         h.step();
-        assert_eq!(empty(&h), !plugin::viewable("PNG"), "a picture is shown when an extension can");
-        assert_eq!(plugin::thumbnail(&png, 96).map(|t| (t.0.len(), t.1, t.2)), plugin::viewable("png").then_some((96 * 96 * 4, 96, 96)));
+        assert_eq!(empty(&h), !plugin::viewer_for("PNG", None).is_some(), "a picture is shown when an extension can");
+        assert_eq!(plugin::thumbnail(&png, 96).map(|t| (t.0.len(), t.1, t.2)), plugin::viewer_for("png", None).is_some().then_some((96 * 96 * 4, 96, 96)));
         assert!(plugin::thumbnail(&dir.join("a.txt"), 96).is_none());
         h.key(Key::Character("q".into()), Mods { ctrl: true, ..Default::default() });
         h.step();
         assert!(!empty(&h) && h.app.qv.is_none(), "Ctrl+Q closes it");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Ctrl+Q on a folder shows what an extension tells of it, but not on `..`.
+    #[test]
+    fn quick_view_of_a_folder() {
+        INLINE.store(true, std::sync::atomic::Ordering::Relaxed);
+        if plugin::folder_viewer(None).is_none() {
+            eprintln!("no extension shows folders");
+            return;
+        }
+        let dir = tree("quickfolder");
+        let mut h = guirust::testing::Harness::new(App::new(), (1280.0, 820.0));
+        h.app.active = 0;
+        h.app.panels[0].load(&dir, Some("sub")).unwrap();
+        h.key(Key::Character("q".into()), Mods { ctrl: true, ..Default::default() });
+        let empty = |h: &guirust::testing::Harness<App>| h.texts().iter().any(|t| t == tr("nothing_to_show"));
+        let shows = |h: &guirust::testing::Harness<App>| h.texts().iter().any(|t| t == "100%");
+        for _ in 0..200 {
+            h.step();
+            if shows(&h) {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        assert!(shows(&h) && !empty(&h), "{:?}", h.texts());
+        h.app.panels[0].cursor = 0;
+        assert!(h.app.panels[0].current().unwrap().is_parent);
+        h.step();
+        assert!(empty(&h) && !shows(&h));
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -5406,7 +5449,7 @@ mod find_and_bar_tests {
         // Not there: the failed start is what tells that it was meant to run.
         h.app.settings.viewer_path = dir.join("no_such_viewer.exe").to_string_lossy().into_owned();
         for (name, external) in [("p.png", true), ("m.stl", false), ("m.GLB", false)] {
-            if !plugin::viewable(name.rsplit('.').next().unwrap()) {
+            if !plugin::viewer_for(name.rsplit('.').next().unwrap(), None).is_some() {
                 eprintln!("no extension shows {name}");
                 continue;
             }

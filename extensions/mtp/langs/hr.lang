@@ -1,0 +1,6 @@
+mtp_name = Telefoni (MTP)
+mtp_desc = Telefoni, fotoaparati i playeri povezani preko MTP-a, u pločama
+mtp_gone = Uređaj više nije povezan
+mtp_not_found = Nije pronađeno na uređaju
+mtp_move = Ovaj uređaj ne podržava premještanje između mapa
+mtp_no_gvfs = Nedostaje GVfs s MTP-om (gvfs, gvfs-backends)

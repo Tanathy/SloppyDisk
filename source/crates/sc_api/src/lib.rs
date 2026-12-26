@@ -218,6 +218,10 @@ pub trait Plugin: Send + Sync {
     fn view_formats(&self) -> &'static [&'static str] {
         &[]
     }
+    /// Its `viewer` shows folders of the file system, too (Ctrl+Q).
+    fn views_folders(&self) -> bool {
+        false
+    }
     /// A picture of `view_formats` scaled to fit `side` × `side`: straight RGBA, width,
     /// height. Run on a thread.
     fn thumbnail(&self, _file: &Path, _side: u32) -> Option<(Vec<u8>, u32, u32)> {
@@ -332,7 +336,7 @@ pub trait Archiver: Send + Sync {
 /// Quick view (Ctrl+Q, F3 on a viewable file): fills the other panel's area and
 /// follows the cursor of the active one.
 pub trait Viewer {
-    /// Points the view at `file`, one of `view_formats`, or at nothing. Heavy work
+    /// Points the view at `file`, one of `view_formats` (or a folder, see `views_folders`), or at nothing. Heavy work
     /// (decoding) belongs on a thread that asks for a frame with `repaint` when done.
     fn set(&mut self, file: Option<&Path>, repaint: &RepaintHandle);
     fn ui(&mut self, ui: &mut Ui);
@@ -540,6 +544,19 @@ pub fn fmt_size(n: u64) -> String {
     (host().fmt_size)(n)
 }
 
+/// 12 345 678, with spaces that do not break.
+pub fn grouped(n: u64) -> String {
+    let s = n.to_string();
+    let mut out = String::new();
+    for (i, c) in s.chars().enumerate() {
+        if i > 0 && (s.len() - i).is_multiple_of(3) {
+            out.push('\u{a0}');
+        }
+        out.push(c);
+    }
+    out
+}
+
 /// Symbols a library exports; the app looks them up by these names.
 pub const SYM_ABI: &[u8] = b"sc_extension_abi";
 pub const SYM_CREATE: &[u8] = b"sc_extension_create";
@@ -567,6 +584,11 @@ macro_rules! export {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn thousands_are_grouped() {
+        assert_eq!([0, 999, 1000, 1234567].map(super::grouped), ["0", "999", "1\u{a0}000", "1\u{a0}234\u{a0}567"]);
+    }
+
     #[test]
     fn abi_names_every_part_it_depends_on() {
         let parts: Vec<&str> = super::ABI.split(" | ").collect();

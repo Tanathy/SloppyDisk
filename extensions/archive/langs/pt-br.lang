@@ -1,0 +1,10 @@
+err_password = Senha errada ou ausente
+err_not_archive = Não é um arquivo compactado suportado
+err_readonly_archive = Este formato contém um único arquivo e não pode ser alterado
+err_single_file = Este formato só pode conter um arquivo (use tar.* para pastas)
+archive_name = Arquivos compactados
+archive_desc = zip, 7z, tar, gz, bz2, xz, zst como pastas: navegar, extrair, compactar, modificar
+archive_default_format = Formato de compactação padrão
+err_split_readonly = Um arquivo compactado dividido não pode ser alterado
+err_volume_fit = {0} não cabe no limite de tamanho: {1} compactado, limite {2}
+err_volume_many = Volumes demais: o tamanho do volume é muito pequeno

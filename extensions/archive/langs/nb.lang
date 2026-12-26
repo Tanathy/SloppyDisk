@@ -1,0 +1,10 @@
+err_password = Feil eller manglende passord
+err_not_archive = Arkivet støttes ikke
+err_readonly_archive = Formatet inneholder én enkelt fil og kan ikke endres
+err_single_file = Formatet kan bare inneholde én fil (bruk tar.* for mapper)
+archive_name = Arkiver
+archive_desc = zip, 7z, tar, gz, bz2, xz, zst som mapper: bla, pakk ut, pakk, endre
+archive_default_format = Standardformat for pakking
+err_split_readonly = Et delt arkiv kan ikke endres
+err_volume_fit = {0} får ikke plass innenfor størrelsesgrensen: {1} komprimert, grense {2}
+err_volume_many = For mange deler: delstørrelsen er for liten

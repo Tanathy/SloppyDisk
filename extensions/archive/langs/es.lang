@@ -1,0 +1,10 @@
+err_password = Contraseña incorrecta o ausente
+err_not_archive = No es un archivo comprimido compatible
+err_readonly_archive = Este formato contiene un solo archivo y no se puede modificar
+err_single_file = Este formato solo admite un archivo (usa tar.* para carpetas)
+archive_name = Archivos comprimidos
+archive_desc = zip, 7z, tar, gz, bz2, xz, zst como carpetas: explorar, extraer, comprimir, modificar
+archive_default_format = Formato de compresión predeterminado
+err_split_readonly = Un archivo comprimido dividido no se puede modificar
+err_volume_fit = {0} no cabe en el límite de tamaño: {1} comprimido, límite {2}
+err_volume_many = Demasiados volúmenes: el tamaño de volumen es muy pequeño

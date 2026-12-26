@@ -1,0 +1,13 @@
+folder_overview = Mappeoversigt
+folder_overview_desc = En mappes filer efter type, i hurtig visning (Ctrl+Q)
+fo_document = Dokumenter
+fo_text = Tekst
+fo_image = Billeder
+fo_video = Video
+fo_audio = Lyd
+fo_code = Scripts, kode
+fo_program = Programmer, pakker
+fo_other = Andet
+fo_files = Filer: {}
+fo_folders = mapper: {}
+fo_unreadable = ulæselige mapper: {}

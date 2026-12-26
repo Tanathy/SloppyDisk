@@ -1,0 +1,6 @@
+mtp_name = Telefoner (MTP)
+mtp_desc = Telefoner, kameror och spelare anslutna via MTP, i panelerna
+mtp_gone = Enheten är inte längre ansluten
+mtp_not_found = Finns inte på enheten
+mtp_move = Enheten stöder inte flytt mellan mappar
+mtp_no_gvfs = GVfs med MTP saknas (gvfs, gvfs-backends)

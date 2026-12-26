@@ -1,0 +1,13 @@
+folder_overview = Panoramica della cartella
+folder_overview_desc = I file di una cartella per tipo, nella vista rapida (Ctrl+Q)
+fo_document = Documenti
+fo_text = Testo
+fo_image = Immagini
+fo_video = Video
+fo_audio = Audio
+fo_code = Script, codice
+fo_program = Programmi, pacchetti
+fo_other = Altro
+fo_files = File: {}
+fo_folders = cartelle: {}
+fo_unreadable = cartelle illeggibili: {}

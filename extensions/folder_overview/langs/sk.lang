@@ -1,0 +1,13 @@
+folder_overview = Prehľad priečinka
+folder_overview_desc = Súbory priečinka podľa druhu, v rýchlom náhľade (Ctrl+Q)
+fo_document = Dokumenty
+fo_text = Text
+fo_image = Obrázky
+fo_video = Video
+fo_audio = Zvuk
+fo_code = Skripty, kód
+fo_program = Programy, balíky
+fo_other = Ostatné
+fo_files = Súbory: {}
+fo_folders = priečinky: {}
+fo_unreadable = nečitateľné priečinky: {}

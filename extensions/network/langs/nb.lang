@@ -1,0 +1,12 @@
+net_name = Nettverk
+net_desc = Blar i tilordnede stasjoner, nettverksplasseringer, datamaskiner og delingene deres.
+net_open = Nettverksomgivelser
+net_root_label = Nettverk
+net_login_title = Logg inn: {0}
+net_user = Bruker
+net_password = Passord
+net_remember = Husk i nøkkelringen
+net_connect = Koble til
+net_no_gvfs = GVfs mangler (gvfs, gvfs-backends)
+net_no_fuse = gvfs-fuse mangler: delingen kan ikke åpnes som mappe
+net_refused = Feil bruker eller passord

@@ -1267,29 +1267,36 @@ impl View {
                 TextEdit::new(&mut self.filter).width(w).show(ui);
             });
             look::full(ui, |ui| {
-                ui.horizontal(|ui| {
-                    let w = ((ui.available_width() - ui.style().spacing.x * 2.0) / 3.0).floor();
-                    ui.combo_box("rec_kind", self.kind.map_or(tr("rec_all_kinds"), |g| tr(g.key())), w, |ui| {
-                        ui.selectable_value(&mut self.kind, None, tr("rec_all_kinds"));
+                const SIZES: [u64; 5] = [10 << 10, 100 << 10, 1 << 20, 10 << 20, 100 << 20];
+                const DAYS: [u64; 4] = [1, 7, 30, 365];
+                let size = |b: u64| if b == 0 { tr("rec_any_size").to_string() } else { trf("rec_at_least", &[&fmt(b)]) };
+                let days = |d: u64| if d == 0 { tr("rec_any_time").to_string() } else { trf("rec_last_days", &[&d.to_string()]) };
+                let kind = |g: Option<Group>| g.map_or(tr("rec_all_kinds"), |g| tr(g.key()));
+                let texts: Vec<String> = SIZES.map(size).into_iter().chain(DAYS.map(days)).chain([size(0), days(0), kind(None).into()]).chain(Group::ALL.iter().map(|g| kind(Some(*g)).into())).collect();
+                let (w, beside) = thirds(ui, &texts);
+                let mut boxes = |ui: &mut Ui| {
+                    ui.combo_box("rec_kind", kind(self.kind), w, |ui| {
+                        ui.selectable_value(&mut self.kind, None, kind(None));
                         for g in Group::ALL {
-                            ui.selectable_value(&mut self.kind, Some(g), tr(g.key()));
+                            ui.selectable_value(&mut self.kind, Some(g), kind(Some(g)));
                         }
                     });
-                    let least = if self.min_size == 0 { tr("rec_any_size").to_string() } else { trf("rec_at_least", &[&fmt(self.min_size)]) };
-                    ui.combo_box("rec_min_size", &least, w, |ui| {
-                        ui.selectable_value(&mut self.min_size, 0, tr("rec_any_size"));
-                        for b in [10u64 << 10, 100 << 10, 1 << 20, 10 << 20, 100 << 20] {
-                            ui.selectable_value(&mut self.min_size, b, trf("rec_at_least", &[&fmt(b)]));
+                    ui.combo_box("rec_min_size", &size(self.min_size), w, |ui| {
+                        for b in std::iter::once(0).chain(SIZES) {
+                            ui.selectable_value(&mut self.min_size, b, size(b));
                         }
                     });
-                    let days = if self.days == 0 { tr("rec_any_time").to_string() } else { trf("rec_last_days", &[&self.days.to_string()]) };
-                    ui.combo_box("rec_days", &days, w, |ui| {
-                        ui.selectable_value(&mut self.days, 0, tr("rec_any_time"));
-                        for d in [1u64, 7, 30, 365] {
-                            ui.selectable_value(&mut self.days, d, trf("rec_last_days", &[&d.to_string()]));
+                    ui.combo_box("rec_days", &days(self.days), w, |ui| {
+                        for d in std::iter::once(0).chain(DAYS) {
+                            ui.selectable_value(&mut self.days, d, days(d));
                         }
                     });
-                });
+                };
+                if beside {
+                    ui.horizontal(boxes);
+                } else {
+                    boxes(ui);
+                }
             });
             look::full(ui, |ui| {
                 ui.horizontal(|ui| {
@@ -1300,7 +1307,10 @@ impl View {
         });
         self.rows(&s, busy);
         let up = !flat && self.cwd != 0;
-        let mut cols = vec![Column::new(tr("rec_col_name"), 240.0), Column::new(tr("rec_col_state"), 170.0), Column::new(tr("rec_part_size"), 90.0).right(), Column::new(tr("rec_col_modified"), 130.0)];
+        let damaged = trf("rec_st_damaged", &["100.0"]);
+        let states = ["rec_st_live", "rec_st_good", "rec_st_partial", "rec_st_overwritten", "rec_st_carved", "rec_st_broken", "rec_st_checked", "rec_st_deleted_dir"].map(tr);
+        let state_w = look::column_width(ui, &states, look::column_width(ui, &[&damaged], 170.0));
+        let mut cols = vec![Column::new(tr("rec_col_name"), 240.0), Column::new(tr("rec_col_state"), state_w).min(state_w), Column::new(tr("rec_part_size"), 90.0).right(), Column::new(tr("rec_col_modified"), 130.0)];
         if flat {
             cols.push(Column::new(tr("rec_folder"), 300.0));
         }
@@ -1540,8 +1550,10 @@ impl View {
         });
         let label = |start: u64| facts.get(&start).and_then(|f| f.iter().find(|x| x.0 == "rec_f_label")).map(|x| x.1.clone()).unwrap_or_default();
         if !rows.is_empty() {
+            let states: Vec<&str> = rows.iter().map(|r| origin_text(r.origin, &sc_api::palette()).0).collect();
+            let state_w = look::column_width(ui, &states, 230.0);
             let cols = [
-                Column::new(tr("rec_col_state"), 230.0),
+                Column::new(tr("rec_col_state"), state_w).min(state_w),
                 Column::new(tr("rec_col_fs"), 100.0),
                 Column::new(tr("rec_col_label"), 120.0),
                 Column::new(tr("rec_part_type"), 170.0),
@@ -1584,11 +1596,21 @@ impl View {
         let scanning = self.scanning();
         if let Some(r) = self.part_sel.and_then(|i| rows.get(i)) {
             let pal = sc_api::palette();
-            let (quick, deep) = look::heading(ui, &trf("rec_part_at", &[&fmt(r.start)]), |ui| {
+            let title = trf("rec_part_at", &[&fmt(r.start)]);
+            let actions = |ui: &mut Ui| {
                 ui.set_enabled(!scanning);
                 let deep = ui.button(tr("rec_deep")).clicked;
                 (ui.button(tr("rec_quick")).clicked, deep)
-            });
+            };
+            let buttons = [tr("rec_deep"), tr("rec_quick")].iter().map(|t| ui.text_size(&(*t).into()).0 + ui.style().padding.x * 2.0 + ui.style().spacing.x).sum::<f32>();
+            // Strong and larger than the texts of the page.
+            let title_w = ui.text_size(&RichText::new(title.as_str()).size((ui.style().font_size * 1.2).round()).strong()).0;
+            let (quick, deep) = if title_w + buttons <= ui.available_width() {
+                look::heading(ui, &title, actions)
+            } else {
+                look::heading(ui, &title, |_| {});
+                look::on_page(ui, |ui| ui.horizontal(actions))
+            };
             let mut open = None;
             look::card(ui, |ui| {
                 let (o, c) = origin_text(r.origin, &pal);
@@ -1942,6 +1964,15 @@ fn sector_map(ui: &mut Ui, job: &Job, done: u64) {
     }
 }
 
+/// Width of each of three combo boxes that show any of `texts` whole, and whether the three
+/// fit beside each other; if not, each takes a line.
+fn thirds(ui: &Ui, texts: &[String]) -> (f32, bool) {
+    let (room, gap) = (ui.available_width(), ui.style().spacing.x);
+    let third = ((room - gap * 2.0) / 3.0).floor();
+    let texts: Vec<&str> = texts.iter().map(String::as_str).collect();
+    if look::combo_width(ui, &texts, 0.0) <= third { (third, true) } else { (room, false) }
+}
+
 /// Label and value or control on a card, every label in the same column.
 fn field<R>(ui: &mut Ui, label: &str, f: impl FnOnce(&mut Ui) -> R) -> R {
     let inner = ui.available_width() - ui.style().padding.x * 2.0;
@@ -2285,6 +2316,17 @@ mod tests {
         v.part_sel = Some(0);
         shoot(&mut v, "rec_parts", 1300.0);
         assert_eq!(v.counts().get(&(1 << 20)).map(|c| (c.0, c.1)), Some((31, 24)), "files and deleted files under the volume");
+        // The scan buttons beside the partition's name, or under it where they would cover it.
+        for w in [420.0, 900.0] {
+            let mut h = guirust::testing::Harness::new(App(&mut v), (w, 1300.0));
+            h.step();
+            let title = h.text_rects(&trf("rec_part_at", &[&sc_api::fmt_size(1 << 20)]))[0];
+            for key in ["rec_deep", "rec_quick"] {
+                let r = *h.text_rects(tr(key)).last().expect("a scan button");
+                assert!(r.left() >= 0.0 && r.right() <= w && r.top() - title.top() < 60.0, "{key} at {w}: {r:?}");
+                assert!(r.left() >= title.right() || r.top() >= title.bottom(), "{key} at {w} covers the name");
+            }
+        }
         // "Show in Results" opens the volume's folder.
         {
             let mut h = guirust::testing::Harness::new(App(&mut v), (900.0, 1300.0));
@@ -2572,5 +2614,24 @@ mod tests {
         assert!(lock(&k.store).files >= files);
         let _ = std::fs::remove_file(snapshot::file(&h.app.0.key()));
         std::fs::remove_file(&p).unwrap();
+    }
+
+    #[test]
+    fn the_result_filters_fit_in_every_language() {
+        sc_net::testing::host();
+        for (code, t) in sc_net::testing::langs(env!("CARGO_MANIFEST_DIR")) {
+            let mut texts: Vec<String> = Group::ALL.iter().map(|g| t[g.key()].clone()).chain(["rec_all_kinds", "rec_any_size", "rec_any_time"].map(|k| t[k].clone())).collect();
+            texts.push(t["rec_at_least"].replace("{0}", "100.0 MB"));
+            texts.push(t["rec_last_days"].replace("{0}", "365"));
+            for room in [300.0, 700.0, 1400.0] {
+                sc_net::testing::draw((room, 200.0), &mut |ui| {
+                    let (w, beside) = thirds(ui, &texts);
+                    let all: Vec<&str> = texts.iter().map(String::as_str).collect();
+                    let need = look::combo_width(ui, &all, 0.0);
+                    assert!(need <= w && (!beside || w * 3.0 <= ui.available_width()), "{code} {room}: {need} in {w}");
+                    assert!(need < ui.available_width(), "{code} {room}: cut");
+                });
+            }
+        }
     }
 }
