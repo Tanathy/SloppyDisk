@@ -1,6 +1,6 @@
 [package]
 name = "sloppydisk"
-version = "0.90.0"
+version = "0.92.0"
 authors = ["Tanathy"]
 edition = "2021"
 description = "Fast, energy-efficient two-panel file manager for Windows and Linux"
@@ -31,11 +31,6 @@ flate2 = { version = "1", default-features = false, features = ["rust_backend"] 
 sha2 = "0.10"
 # CRC of the files the Smart Cache holds in memory (already in the build through flate2).
 crc32fast = "1.5"
-
-# Dragging files out of the window (OLE DoDragDrop).
-[target.'cfg(windows)'.dependencies]
-drag = "2.2"
-raw-window-handle = "0.6"
 
 # File clones, attributes, signals: what std has no call for.
 [target.'cfg(not(windows))'.dependencies]

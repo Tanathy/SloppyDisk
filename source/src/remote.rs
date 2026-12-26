@@ -14,7 +14,7 @@ use std::fs;
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime};
 
 /// A local or remote place.
@@ -492,7 +492,7 @@ pub fn rename_job(from: PathBuf, to: PathBuf) -> impl FnOnce(&Progress) -> io::R
 /// Where `fetch` puts a remote file to open it.
 pub fn temp_path(src: &Path) -> PathBuf {
     let s = src.to_string_lossy().replace(['\\', ':'], "/");
-    let mut dir = std::env::temp_dir().join("sloppydisk").join("remote");
+    let mut dir = crate::util::temp_root().join("remote");
     // Only plain parts: the temp copy stays inside its folder.
     for part in s.split('/').filter(|x| plain_name(x)) {
         dir.push(part);
@@ -502,7 +502,8 @@ pub fn temp_path(src: &Path) -> PathBuf {
 
 /// F4 on a remote file: the fetched copy is uploaded again each time it is saved
 /// (checked every 2 s on a thread of its own; ends after a day, or when the copy is gone).
-pub fn watch_upload(src: PathBuf) {
+/// What goes wrong is put into `msg`.
+pub fn watch_upload(src: PathBuf, msg: Arc<Mutex<Option<String>>>) {
     let tmp = temp_path(&src);
     std::thread::spawn(move || {
         let stamp = |p: &Path| fs::metadata(p).and_then(|m| m.modified()).ok();
@@ -533,7 +534,7 @@ pub fn watch_upload(src: PathBuf) {
                 w.finish()
             })();
             if let Err(e) = res {
-                eprintln!("upload {}: {e}", src.display());
+                *msg.lock().unwrap_or_else(|e| e.into_inner()) = Some(format!("{}: {e}", src.display()));
             }
             crate::plugin::notify();
         }
@@ -566,6 +567,6 @@ mod tests {
         for bad in ["", ".", "..", "a/b", r"a\b", "a:b", "x\r\ny"] {
             assert!(!plain_name(bad), "{bad:?}");
         }
-        assert!(temp_path(Path::new("remote:srv/../../x/./y")).starts_with(std::env::temp_dir().join("sloppydisk").join("remote")));
+        assert!(temp_path(Path::new("remote:srv/../../x/./y")).starts_with(crate::util::temp_root().join("remote")));
     }
 }

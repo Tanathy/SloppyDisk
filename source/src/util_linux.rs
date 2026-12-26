@@ -39,6 +39,22 @@ pub fn user_data() -> PathBuf {
     std::env::var_os("XDG_DATA_HOME").map(PathBuf::from).filter(|p| p.is_absolute()).unwrap_or_else(|| home().join(".local/share"))
 }
 
+/// For files taken out of archives and off servers. The temp folder is everyone's: this one
+/// is made for the user alone, and one that another user put there is not used.
+pub fn temp_root() -> PathBuf {
+    // SAFETY: takes nothing, cannot fail.
+    let uid = unsafe { libc::geteuid() };
+    let dir = std::env::temp_dir().join(format!("sloppydisk-{uid}"));
+    if private_dir(&dir, uid) { dir } else { super::cache_file("temp") }
+}
+
+/// Makes `dir`, or takes it when it is a folder (no link) that only `uid` can use.
+fn private_dir(dir: &Path, uid: u32) -> bool {
+    use std::os::unix::fs::{DirBuilderExt, MetadataExt};
+    let _ = std::fs::DirBuilder::new().mode(0o700).create(dir);
+    std::fs::symlink_metadata(dir).is_ok_and(|m| m.is_dir() && m.uid() == uid && m.mode() & 0o077 == 0)
+}
+
 /// Where fonts are installed.
 pub fn font_dirs() -> Vec<PathBuf> {
     vec!["/usr/share/fonts".into(), "/usr/local/share/fonts".into(), user_data().join("fonts"), home().join(".fonts")]
@@ -93,6 +109,11 @@ pub fn percent(p: &Path) -> String {
     use std::os::unix::ffi::OsStrExt;
     let plain = |b: u8| b.is_ascii_alphanumeric() || b"-_.~/".contains(&b);
     p.as_os_str().as_bytes().iter().map(|&b| if plain(b) { (b as char).to_string() } else { format!("%{b:02X}") }).collect()
+}
+
+/// The window under the mouse pointer belongs to another program: not told here.
+pub fn pointer_on_other_app() -> bool {
+    false
 }
 
 /// An absolute path, or a file address as file managers write it.
@@ -164,6 +185,22 @@ mod tests {
         std::fs::remove_file(&f).unwrap();
         assert_eq!(absolute(Path::new("/a/b/./../../../c")), Path::new("/c"));
         assert_eq!(percent(Path::new("/a b/ő%,c")), "/a%20b/%C5%91%25%2Cc");
+    }
+
+    #[test]
+    fn temp_files_are_the_users_alone() {
+        let base = std::env::temp_dir().join(format!("sc_private_{}", std::process::id()));
+        std::fs::create_dir(&base).unwrap();
+        let uid = unsafe { libc::geteuid() };
+        let own = base.join("own");
+        assert!(private_dir(&own, uid) && private_dir(&own, uid), "made, then taken again");
+        assert_eq!(std::fs::metadata(&own).unwrap().permissions().mode() & 0o777, 0o700);
+        assert!(!private_dir(&own, uid + 1), "another user's");
+        std::os::unix::fs::symlink(&own, base.join("link")).unwrap();
+        assert!(!private_dir(&base.join("link"), uid), "a link");
+        std::fs::set_permissions(&own, std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(!private_dir(&own, uid), "open to others");
+        std::fs::remove_dir_all(&base).unwrap();
     }
 
     #[test]

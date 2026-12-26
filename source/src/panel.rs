@@ -1,6 +1,7 @@
 use crate::archive::{self, ArcEntry};
 use crate::i18n::{tr, trf};
 use crate::icons::Icons;
+use crate::pics::{Kind, Pics, THUMB};
 use std::time::{Duration, Instant};
 use crate::theme;
 use crate::util::{disk_space, fmt_attr, fmt_date, fmt_grouped, fmt_kb, fmt_size};
@@ -39,16 +40,6 @@ pub enum View {
 
 /// Files whose own icon is shown (Windows; from the icon cache).
 const OWN_ICON: &[&str] = if cfg!(windows) { &["exe", "ico", "lnk", "cur", "scr"] } else { &[] };
-
-const THUMB: u32 = 96;
-
-/// A picture's thumbnail (THUMB px), from the cache or an extension.
-fn thumbnail(path: &Path) -> Option<crate::iconcache::Pic> {
-    crate::iconcache::get_or(crate::iconcache::Kind::Thumb, path, || {
-        let (rgba, w, h) = crate::plugin::thumbnail(path, THUMB)?;
-        Some(crate::iconcache::Pic { w: w as usize, h: h as usize, rgba })
-    })
-}
 
 /// Ctrl+F10 / F11 / F12: which files are listed (folders always are).
 #[derive(Clone, PartialEq)]
@@ -140,38 +131,102 @@ const HIDDEN_ALPHA: u8 = 110;
 pub struct Entry {
     pub name: String,
     lname: String,
-    pub ext: String,
-    /// Lowercase extension for icon lookup (no per-frame lowercasing).
-    lext: String,
+    /// Where the extension starts in `name` and in `lname`; 0: there is none.
+    ext_at: (u32, u32),
     pub path: PathBuf,
     pub is_dir: bool,
     pub is_parent: bool,
     pub size: u64,
     pub modified: Option<SystemTime>,
     // Display strings are built once at load; rows only paint them.
-    disp: String,
-    size_str: String,
-    date_str: String,
-    attr: String,
+    /// The name column's text where it is not simply the name without its extension.
+    shown: Option<Box<str>>,
+    size_str: Box<str>,
+    date_str: Box<str>,
+    attr: Arc<str>,
     /// An extension's column value (custom view).
-    custom: String,
+    custom: Box<str>,
     pub marked: bool,
     /// Hidden attribute or a dot name: drawn dimmed.
     pub hidden: bool,
 }
 
 impl Entry {
+    pub fn ext(&self) -> &str {
+        tail(&self.name, self.ext_at.0)
+    }
+
+    /// Lowercase, for icon lookup (no per-frame lowercasing).
+    fn lext(&self) -> &str {
+        tail(&self.lname, self.ext_at.1)
+    }
+
+    /// The name column: without the extension, which has its own.
+    fn disp(&self) -> &str {
+        self.shown.as_deref().unwrap_or(if self.ext_at.0 == 0 { &self.name } else { &self.name[..self.ext_at.0 as usize - 1] })
+    }
+
     /// The name as shown; `ext`: with the extension, where it has no column of its own.
     fn label(&self, ext: bool) -> std::borrow::Cow<'_, str> {
-        if !ext || self.is_dir || self.ext.is_empty() { (&self.disp).into() } else { format!("{}.{}", self.disp, self.ext).into() }
+        if !ext || self.ext().is_empty() {
+            self.disp().into()
+        } else if self.shown.is_none() {
+            (&self.name).into()
+        } else {
+            format!("{}.{}", self.disp(), self.ext()).into()
+        }
+    }
+}
+
+fn tail(name: &str, at: u32) -> &str {
+    if at == 0 { "" } else { &name[at as usize..] }
+}
+
+/// The status line's numbers: folders, files, their bytes, marked ones, their bytes.
+type Sums = (usize, usize, u64, usize, u64);
+
+/// The rows of a panel, and their sums until a row may have changed.
+#[derive(Default)]
+pub struct Entries {
+    v: Vec<Entry>,
+    sums: std::cell::Cell<Option<Sums>>,
+}
+
+impl Entries {
+    fn sums(&self) -> Sums {
+        let s = self.sums.get().unwrap_or_else(|| {
+            self.v.iter().filter(|e| !e.is_parent).fold((0, 0, 0, 0, 0), |(d, f, b, m, mb), e| {
+                let (dir, mark) = (usize::from(e.is_dir), usize::from(e.marked));
+                (d + dir, f + 1 - dir, b + if e.is_dir { 0 } else { e.size }, m + mark, mb + if e.marked { e.size } else { 0 })
+            })
+        });
+        self.sums.set(Some(s));
+        s
+    }
+}
+
+impl From<Vec<Entry>> for Entries {
+    fn from(v: Vec<Entry>) -> Self {
+        Entries { v, sums: Default::default() }
+    }
+}
+
+impl std::ops::Deref for Entries {
+    type Target = Vec<Entry>;
+    fn deref(&self) -> &Vec<Entry> {
+        &self.v
+    }
+}
+
+impl std::ops::DerefMut for Entries {
+    fn deref_mut(&mut self) -> &mut Vec<Entry> {
+        self.sums.set(None);
+        &mut self.v
     }
 }
 
 /// Custom column values from a thread: (folder, lowercase name → text).
 type CustomOut = Arc<Mutex<Option<(PathBuf, std::collections::HashMap<String, String>)>>>;
-
-/// Thumbnails decoded on threads, picked up by the next frame.
-type ThumbOut = Arc<Mutex<Vec<(PathBuf, Option<guirust::image::Image>)>>>;
 
 /// What a loading thread sends back.
 enum Loaded {
@@ -198,7 +253,7 @@ struct Loading {
 
 pub struct Panel {
     pub path: PathBuf,
-    pub entries: Vec<Entry>,
+    pub entries: Entries,
     pub cursor: usize,
     pub sort: SortKey,
     pub asc: bool,
@@ -270,14 +325,10 @@ pub struct Panel {
     pub view: View,
     /// Ctrl+F8: a folder tree in place of the list.
     pub tree: Option<crate::tree::Tree>,
-    thumbs: std::collections::HashMap<PathBuf, Option<Arc<guirust::image::Image>>>,
-    thumb_out: ThumbOut,
+    /// Thumbnails, and own icons of exe/ico/lnk files. RefCell: rows paint through `&self`.
+    pics: std::cell::RefCell<Pics>,
     /// Where the tree column's rows are (tests aim at it).
     tree_rect: Rect,
-    /// Own icons of exe/ico/lnk files (None = pending or none); filled by threads
-    /// through the icon cache. RefCell: rows paint through `&self`.
-    own: std::cell::RefCell<std::collections::HashMap<PathBuf, Option<Arc<guirust::image::Image>>>>,
-    own_out: ThumbOut,
     /// Custom column values from an extension's thread: (folder, lowercase name → text).
     custom_out: CustomOut,
     /// Keys of the metadata columns after the standard ones (full view), and the saved
@@ -335,7 +386,7 @@ pub struct ArcView {
     /// Folder inside the archive ('/' separated, "" = root).
     pub inner: String,
     list: Arc<Vec<ArcEntry>>,
-    stamp: (u64, Option<SystemTime>),
+    pub stamp: (u64, Option<SystemTime>),
     pub password: Option<String>,
 }
 
@@ -361,6 +412,8 @@ impl Fmt {
 fn read_listing(rd: fs::ReadDir, path: &Path, show_hidden: bool, key: (SortKey, bool, bool), count: &std::sync::atomic::AtomicUsize, stop: &AtomicBool) -> (Vec<Entry>, String) {
     let fm = Fmt::new();
     let mut v = Vec::with_capacity(64);
+    // The few different attribute texts, shared by the rows.
+    let mut attrs: Vec<Arc<str>> = Vec::new();
     if let Some(parent) = path.parent().map(Path::to_path_buf).or_else(|| crate::plugin::parent(path)) {
         v.push(parent_entry(&parent, &fm));
     }
@@ -375,6 +428,10 @@ fn read_listing(rd: fs::ReadDir, path: &Path, show_hidden: bool, key: (SortKey, 
         // Hidden flag and attributes come from the link itself (Windows hidden junctions).
         let link_hidden = md.as_ref().is_some_and(os_hidden);
         let attr = md.as_ref().map(|m| fmt_attr(m, &name)).unwrap_or_default();
+        let attr = attrs.iter().find(|a| ***a == *attr).cloned().unwrap_or_else(|| {
+            attrs.push(attr.into());
+            attrs[attrs.len() - 1].clone()
+        });
         // Symlinks are shown as what they point to.
         let md = match md {
             Some(m) if m.file_type().is_symlink() => fs::metadata(&p).ok().or(Some(m)),
@@ -401,11 +458,14 @@ fn read_listing(rd: fs::ReadDir, path: &Path, show_hidden: bool, key: (SortKey, 
         None => String::new(),
     };
     sort_slice(&mut v, key);
+    v.shrink_to_fit();
     (v, space)
 }
 
 /// Least width of the name column in the full view.
 const NAME_MIN: f32 = 120.0;
+/// The widest name the columns of the brief view make room for.
+const BRIEF_MAX: f32 = 360.0;
 /// Wheel points that turn the brief view by a column; a notch of the default three lines is more.
 const BRIEF_TURN: f32 = 40.0;
 /// The sort arrow at the right end of a column header, with the gap before it.
@@ -418,7 +478,7 @@ fn sort_slice(entries: &mut [Entry], (key, asc, dirs_first): (SortKey, bool, boo
         dirs.then_with(|| {
             let o = match key {
                 SortKey::Name => a.lname.cmp(&b.lname),
-                SortKey::Ext => a.lext.cmp(&b.lext).then(a.lname.cmp(&b.lname)),
+                SortKey::Ext => a.lext().cmp(b.lext()).then(a.lname.cmp(&b.lname)),
                 SortKey::Size => a.size.cmp(&b.size).then(a.lname.cmp(&b.lname)),
                 SortKey::Modified => a.modified.cmp(&b.modified).then(a.lname.cmp(&b.lname)),
                 // Stable sort: the read order stays.
@@ -433,61 +493,46 @@ fn parent_entry(parent: &Path, fm: &Fmt) -> Entry {
     Entry {
         name: "..".into(),
         lname: "..".into(),
-        ext: String::new(),
-        lext: String::new(),
+        ext_at: (0, 0),
         path: parent.to_path_buf(),
         is_dir: true,
         is_parent: true,
         size: 0,
         modified: None,
-        disp: fm.bracket(".."),
+        shown: Some(fm.bracket("..").into()),
         size_str: fm.dir.into(),
-        date_str: String::new(),
-        attr: String::new(),
-        custom: String::new(),
+        date_str: Default::default(),
+        attr: Default::default(),
+        custom: Default::default(),
         marked: false,
         hidden: false,
     }
 }
 
-fn make_entry(name: String, path: PathBuf, is_dir: bool, size: u64, modified: Option<SystemTime>, attr: String, fm: &Fmt) -> Entry {
-    let ext = if is_dir {
-        String::new()
-    } else {
-        match name.rfind('.') {
-            Some(i) if i > 0 => name[i + 1..].to_string(),
-            _ => String::new(),
-        }
-    };
-    // Name column shows the stem; the extension has its own column.
-    let disp = if is_dir {
-        fm.bracket(&name)
-    } else if ext.is_empty() {
-        name.clone()
-    } else {
-        name[..name.len() - ext.len() - 1].to_string()
-    };
+fn make_entry(name: String, path: PathBuf, is_dir: bool, size: u64, modified: Option<SystemTime>, attr: Arc<str>, fm: &Fmt) -> Entry {
+    let lname = name.to_lowercase();
+    // A dot at either end starts no extension.
+    let after_dot = |s: &str| s.rfind('.').filter(|&i| !is_dir && i > 0 && i + 1 < s.len()).map_or(0, |i| i as u32 + 1);
     let size_str = if is_dir {
-        fm.dir.into()
+        fm.dir.to_string()
     } else if fm.bytes {
         fmt_grouped(size)
     } else {
         fmt_size(size)
     };
     Entry {
-        lname: name.to_lowercase(),
-        lext: ext.to_lowercase(),
-        ext,
+        ext_at: (after_dot(&name), after_dot(&lname)),
+        lname,
+        shown: (is_dir && fm.brackets).then(|| fm.bracket(&name).into()),
         path,
         is_dir,
         is_parent: false,
         size,
         modified,
-        disp,
-        size_str,
-        date_str: fmt_date(modified, &fm.date),
+        size_str: size_str.into(),
+        date_str: fmt_date(modified, &fm.date).into(),
         attr,
-        custom: String::new(),
+        custom: Default::default(),
         marked: false,
         hidden: false,
         name,
@@ -518,7 +563,7 @@ impl Panel {
     pub fn new(path: PathBuf, s: &crate::settings::Settings) -> Self {
         let mut p = Panel {
             path: PathBuf::new(),
-            entries: Vec::new(),
+            entries: Default::default(),
             cursor: 0,
             sort: SortKey::Name,
             asc: true,
@@ -567,11 +612,8 @@ impl Panel {
             branch_job: None,
             view: View::Full,
             tree: None,
-            thumbs: Default::default(),
+            pics: Default::default(),
             tree_rect: Rect::NOTHING,
-            thumb_out: Default::default(),
-            own: Default::default(),
-            own_out: Default::default(),
             custom_out: Default::default(),
             fields: Vec::new(),
             views: Vec::new(),
@@ -725,9 +767,9 @@ impl Panel {
             v.push(parent_entry(&parent, &fm));
         }
         for e in list {
-            let mut en = make_entry(e.name, e.path, e.is_dir, e.size, e.modified, String::new(), &fm);
+            let mut en = make_entry(e.name, e.path, e.is_dir, e.size, e.modified, Default::default(), &fm);
             if !e.note.is_empty() {
-                en.size_str = e.note;
+                en.size_str = e.note.into();
             }
             v.push(en);
         }
@@ -798,8 +840,8 @@ impl Panel {
                 continue;
             }
             let p = file.join(e.name.replace('/', std::path::MAIN_SEPARATOR_STR));
-            let attr = if e.encrypted { "+".to_string() } else { String::new() };
-            v.push(make_entry(name.to_string(), p, e.is_dir, e.size, e.modified, attr, &fm));
+            let attr = if e.encrypted { "+" } else { "" };
+            v.push(make_entry(name.to_string(), p, e.is_dir, e.size, e.modified, attr.into(), &fm));
         }
         if password.is_none() && list.iter().any(|e| e.encrypted) && self.arc.as_ref().is_none_or(|a| a.file != file) {
             self.need_password = true;
@@ -934,8 +976,7 @@ impl Panel {
                 self.scroll_mem.clear();
             }
             self.scroll_mem.insert(self.path.clone(), self.top_idx);
-            self.thumbs.clear();
-            self.own.borrow_mut().clear();
+            self.pics.get_mut().clear();
         }
         self.path = path.to_path_buf();
         self.tabs[self.tab] = self.path.clone();
@@ -950,7 +991,7 @@ impl Panel {
             }
             self.hist = self.history.len() - 1;
         }
-        self.entries = v;
+        self.entries = v.into();
         if moved {
             self.meta.clear();
         }
@@ -1194,8 +1235,8 @@ impl Panel {
 
     /// Alt+Num+ / Alt+Num-: files with the extension of the one under the cursor.
     pub fn mark_same_ext(&mut self, on: bool) {
-        let Some(ext) = self.current().filter(|e| !e.is_dir).map(|e| e.lext.clone()) else { return };
-        for e in self.entries.iter_mut().filter(|e| !e.is_dir && e.lext == ext) {
+        let Some(ext) = self.current().filter(|e| !e.is_dir).map(|e| e.lext().to_string()) else { return };
+        for e in self.entries.iter_mut().filter(|e| !e.is_dir && e.lext() == ext) {
             e.marked = on;
         }
     }
@@ -1241,7 +1282,7 @@ impl Panel {
         for (dir, n) in done {
             if let Some(e) = self.entries.iter_mut().find(|e| e.path == dir) {
                 e.size = n;
-                e.size_str = if bytes { fmt_grouped(n) } else { fmt_size(n) };
+                e.size_str = if bytes { fmt_grouped(n) } else { fmt_size(n) }.into();
             }
         }
     }
@@ -1344,7 +1385,7 @@ impl Panel {
             let typ = e.is_dir
                 || match &self.filter {
                     Filter::All => true,
-                    Filter::Programs => PROGRAMS.contains(&e.lext.as_str()),
+                    Filter::Programs => PROGRAMS.contains(&e.lext()),
                     Filter::Mask(_) => fmask.as_ref().is_some_and(|m| m.matches(&e.lname)),
                 };
             e.is_parent || (typ && qmask.as_ref().is_none_or(|m| m.matches(&e.lname)))
@@ -1450,7 +1491,7 @@ impl Panel {
             self.branch_job = Some((out, stop));
             self.list_src = Some(ListSrc::Branch(roots));
             let fm = Fmt::new();
-            self.entries = vec![parent_entry(&self.path, &fm)];
+            self.entries = vec![parent_entry(&self.path, &fm)].into();
             self.cursor = 0;
         }
         let done = self.branch_job.as_ref().and_then(|(o, _)| o.lock().unwrap_or_else(|e| e.into_inner()).take());
@@ -1483,19 +1524,14 @@ impl Panel {
         for (p, is_dir, size, modified, attr) in found {
             let name = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
             let rel = p.strip_prefix(&self.path).map(Path::to_path_buf).unwrap_or_else(|_| p.clone());
-            let mut e = make_entry(name, p, is_dir, size, modified, attr, &fm);
+            let mut e = make_entry(name, p, is_dir, size, modified, attr.into(), &fm);
             let shown = rel.to_string_lossy().into_owned();
-            e.disp = if is_dir {
-                fm.bracket(&shown)
-            } else if e.ext.is_empty() {
-                shown
-            } else {
-                shown[..shown.len() - e.ext.len() - 1].to_string()
-            };
+            let ext = e.ext().len();
+            e.shown = Some(if is_dir { fm.bracket(&shown).into() } else { shown[..shown.len() - if ext > 0 { ext + 1 } else { 0 }].into() });
             v.push(e);
         }
         self.filter_entries(&mut v);
-        self.entries = v;
+        self.entries = v.into();
         self.list_src = Some(src);
         self.brief_w = None;
         self.meas = None;
@@ -1558,6 +1594,7 @@ impl Panel {
         self.view = v;
         self.scroll_to_cursor = true;
         if reload {
+            self.meas = None;
             self.refresh();
         }
     }
@@ -1651,7 +1688,9 @@ impl Panel {
         self.measure(ui);
         self.hoff = self.hoff.clamp(0.0, (self.content_w(rows.width()) - rows.width()).max(0.0));
         self.header(ui, head, id, out);
+        self.pics.get_mut().begin();
         ui.scope_at(list, ("list-area", id), |ui| self.list(ui, id, active, icons, out));
+        self.pics.get_mut().end(&ui.repaint_handle());
         self.status(ui, status);
         ui.allocate(full.size());
     }
@@ -1969,17 +2008,28 @@ impl Panel {
         }
         let mut m = [0.0f32; 5];
         let custom_view = matches!(self.view, View::Custom(_));
-        for e in &self.entries {
-            m[0] = m[0].max(gfx::width(p, &e.label(!self.shown(0))));
-            m[1] = m[1].max(gfx::width(p, &e.ext));
+        // Neighbours often have the same text: measured once.
+        let mut last = [""; 5];
+        let mut widen = |k: usize, s| {
+            if last[k] != s {
+                last[k] = s;
+                m[k] = m[k].max(gfx::width(p, s));
+            }
+        };
+        let mut name = 0.0f32;
+        for e in self.entries.iter() {
+            widen(1, e.ext());
             if custom_view {
-                m[2] = m[2].max(gfx::width(p, &e.custom));
+                // Only here the name column takes no more than its widest.
+                name = name.max(gfx::width(p, &e.label(!self.shown(0))));
+                widen(2, &e.custom);
             } else {
-                m[2] = m[2].max(gfx::width(p, &e.size_str));
-                m[3] = m[3].max(gfx::width(p, &e.date_str));
-                m[4] = m[4].max(gfx::width(p, &e.attr));
+                widen(2, &e.size_str);
+                widen(3, &e.date_str);
+                widen(4, &e.attr);
             }
         }
+        m[0] = name;
         m[0] += lay.icon_size + lay.icon_gap + pad;
         for v in &mut m[1..] {
             *v += pad;
@@ -2251,31 +2301,19 @@ impl Panel {
     /// Paints one entry into `r` (row of the full view or cell of the brief view).
     /// The file's own icon (exe, ico, lnk) or, for a picture, its thumbnail; from the
     /// cache or a thread, None meanwhile.
-    fn own_icon(&self, ui: &Ui, i: usize) -> Option<Arc<guirust::image::Image>> {
+    fn own_icon(&self, i: usize) -> Option<(Arc<guirust::image::Image>, Kind)> {
         let e = &self.entries[i];
-        let pic = crate::plugin::picture(&e.lext);
-        if e.is_dir || !(pic || OWN_ICON.contains(&e.lext.as_str())) || self.arc.is_some() {
+        if e.is_dir || self.arc.is_some() {
             return None;
         }
-        let mut own = self.own.borrow_mut();
-        // Results of earlier threads.
-        for (path, img) in std::mem::take(&mut *self.own_out.lock().unwrap_or_else(|e| e.into_inner())) {
-            own.insert(path, img.map(Arc::new));
-        }
-        if let Some(v) = own.get(&e.path) {
-            return v.clone();
-        }
-        own.insert(e.path.clone(), None);
-        let (path, out, rp) = (e.path.clone(), self.own_out.clone(), ui.repaint_handle());
-        std::thread::spawn(move || {
-            let img = if pic { thumbnail(&path) } else { crate::iconcache::get_or(crate::iconcache::Kind::Icon, &path, || crate::iconcache::extract_icon(&path)) };
-            let img = img.map(|p| guirust::image::Image::from_rgba(p.w, p.h, &p.rgba));
-            if img.is_some() {
-                out.lock().unwrap_or_else(|e| e.into_inner()).push((path, img));
-                rp.request();
-            }
-        });
-        None
+        let kind = if crate::plugin::picture(e.lext()) {
+            Kind::Thumb
+        } else if OWN_ICON.contains(&e.lext()) {
+            Kind::Icon
+        } else {
+            return None;
+        };
+        Some((self.pics.borrow_mut().get(&e.path, kind)?, kind))
     }
 
     fn paint_entry(&self, ui: &Ui, r: Rect, i: usize, (active, hovered, brief): (bool, bool, bool), icons: &mut Icons) {
@@ -2305,7 +2343,7 @@ impl Panel {
         let cy = r.center().y;
         let isz = lay.icon_size;
         let x0 = r.left() + lay.cell_pad_x;
-        let icon = self.own_icon(ui, i).or_else(|| icons.for_entry(e.is_dir, e.is_parent, &e.lext));
+        let icon = self.own_icon(i).map(|p| p.0).or_else(|| icons.for_entry(e.is_dir, e.is_parent, e.lext()));
         if let Some(img) = icon {
             // Thumbnails keep their aspect ratio inside the icon square.
             let k = isz / (img.w.max(img.h) as f32).max(1.0);
@@ -2323,7 +2361,7 @@ impl Panel {
         let name_clip = Rect::from_min_max(pos(tx - 2.0, r.top()), pos(cols[0].right(), r.bottom()));
         gfx::text_elided(&p.with_clip(name_clip), tx, cy, name_clip.right() - tx, &e.label(!self.shown(0)), col);
         if self.shown(0) {
-            gfx::text_elided(&p.with_clip(cols[1]), cols[1].left(), cy, cols[1].width(), &e.ext, col);
+            gfx::text_elided(&p.with_clip(cols[1]), cols[1].left(), cy, cols[1].width(), e.ext(), col);
         }
         if matches!(self.view, View::Custom(_)) {
             // The custom column takes the size, date and attribute columns.
@@ -2349,7 +2387,7 @@ impl Panel {
         if let Some((dir, map)) = self.custom_out.lock().unwrap_or_else(|e| e.into_inner()).take() {
             if dir == self.path {
                 for e in self.entries.iter_mut() {
-                    e.custom = map.get(&e.lname).cloned().unwrap_or_default();
+                    e.custom = map.get(&e.lname).map_or("", String::as_str).into();
                 }
                 self.meas = None;
             }
@@ -2437,7 +2475,13 @@ impl Panel {
             Some(w) => w,
             None => {
                 let p = ui.painter();
-                let w = self.entries.iter().map(|e| gfx::width(p, &e.disp) + gfx::width(p, &e.ext)).fold(60.0f32, f32::max).min(360.0);
+                let mut w = 60.0f32;
+                for e in self.entries.iter() {
+                    w = w.max(gfx::width(p, e.disp()) + gfx::width(p, e.ext())).min(BRIEF_MAX);
+                    if w == BRIEF_MAX {
+                        break;
+                    }
+                }
                 *self.brief_w.insert(w + lay.icon_size + 30.0)
             }
         };
@@ -2500,10 +2544,6 @@ impl Panel {
     /// Ctrl+Shift+F1: a grid of pictures; only visible ones are decoded, on a thread.
     fn list_thumbs(&mut self, ui: &mut Ui, id: usize, active: bool, icons: &mut Icons, out: &mut Vec<PanelAction>) {
         let (c, lay) = (theme::p(), theme::l());
-        let done = std::mem::take(&mut *self.thumb_out.lock().unwrap_or_else(|e| e.into_inner()));
-        for (path, img) in done {
-            self.thumbs.insert(path, img.map(Arc::new));
-        }
         let box_s = THUMB as f32;
         let cell_h = box_s + lay.row_height + 12.0;
         let width = self.rows_rect.width();
@@ -2522,7 +2562,6 @@ impl Panel {
             sa = sa.keep_visible(top, top + cell_h);
         }
         let mut evs = Vec::new();
-        let mut want = Vec::new();
         let res = sa.show_rows(ui, cell_h, rows, |ui, range| {
             for row in range {
                 let rr = ui.allocate(vec2(width, cell_h));
@@ -2538,23 +2577,21 @@ impl Panel {
                         p.rect(cell, lay.radius, c.cursor_inactive);
                     }
                     let frame = Rect::from_center_size(pos(cell.center().x, cell.top() + 6.0 + box_s / 2.0), vec2(box_s, box_s));
-                    let pic = !e.is_dir && crate::plugin::picture(&e.lext);
-                    match self.thumbs.get(&e.path) {
-                        Some(Some(img)) => {
+                    match self.own_icon(i) {
+                        Some((img, Kind::Thumb)) => {
                             // Fit inside the square, keep the aspect ratio.
                             let (w, h) = (img.w as f32, img.h as f32);
                             let s = (box_s / w.max(h)).min(1.0);
-                            p.image(Rect::from_center_size(frame.center(), vec2(w * s, h * s)), img, if e.hidden { HIDDEN_ALPHA } else { 255 });
+                            p.image(Rect::from_center_size(frame.center(), vec2(w * s, h * s)), &img, if e.hidden { HIDDEN_ALPHA } else { 255 });
                         }
-                        None if pic => want.push(e.path.clone()),
-                        _ => {
-                            if let Some(img) = self.own_icon(ui, i).or_else(|| icons.for_entry(e.is_dir, e.is_parent, &e.lext)) {
+                        own => {
+                            if let Some(img) = own.map(|p| p.0).or_else(|| icons.for_entry(e.is_dir, e.is_parent, e.lext())) {
                                 p.image(Rect::from_center_size(frame.center(), vec2(48.0, 48.0)), &img, if e.hidden { HIDDEN_ALPHA } else { 255 });
                             }
                         }
                     }
                     let col = if e.marked { c.marked } else if i == self.cursor && active { c.cursor_text } else if e.hidden { c.text_dim } else if e.is_dir { c.dir } else { c.text };
-                    let full = if e.is_dir || e.ext.is_empty() { e.disp.clone() } else { format!("{}.{}", e.disp, e.ext) };
+                    let full = e.label(true);
                     let tr_ = Rect::from_min_max(pos(cell.left() + 4.0, frame.bottom() + 2.0), pos(cell.right() - 4.0, cell.bottom()));
                     let tw = gfx::width(&p, &full).min(tr_.width());
                     gfx::text_elided(&p.with_clip(tr_), tr_.center().x - tw / 2.0, tr_.center().y, tr_.width(), &full, col);
@@ -2565,20 +2602,6 @@ impl Panel {
         self.top_idx = (res.offset / cell_h).round() as usize * cols;
         self.scroll_y = res.offset;
         self.view_h = res.viewport.height();
-        if !want.is_empty() {
-            // Pending: None until the thread's result replaces it.
-            for w in &want {
-                self.thumbs.insert(w.clone(), None);
-            }
-            let (outq, rp) = (self.thumb_out.clone(), ui.repaint_handle());
-            std::thread::spawn(move || {
-                for path in want {
-                    let img = thumbnail(&path).map(|p| guirust::image::Image::from_rgba(p.w, p.h, &p.rgba));
-                    outq.lock().unwrap_or_else(|e| e.into_inner()).push((path, img));
-                    rp.request();
-                }
-            });
-        }
         self.mouse(ui, &evs, out);
     }
     /// Clicks, drags and right-button marking for the rows just drawn.
@@ -2689,19 +2712,7 @@ impl Panel {
             let r = gfx::text_left(&p, x, cy, &trf("quick_filter", &[q]), c.accent_text());
             x = r.right() + 12.0;
         }
-        let (mut files, mut dirs, mut bytes, mut marked, mut mbytes) = (0, 0, 0u64, 0, 0u64);
-        for e in self.entries.iter().filter(|e| !e.is_parent) {
-            if e.is_dir {
-                dirs += 1
-            } else {
-                files += 1;
-                bytes += e.size
-            }
-            if e.marked {
-                marked += 1;
-                mbytes += e.size
-            }
-        }
+        let (dirs, files, bytes, marked, mbytes) = self.entries.sums();
         let txt = if marked > 0 {
             trf("status_marked", &[&marked.to_string(), &fmt_kb(mbytes)])
         } else {
@@ -2774,6 +2785,53 @@ mod load_tests {
         assert_eq!(p.path, dir);
         assert!(p.entries.iter().any(|e| e.name == "sub"));
         fs::remove_dir_all(&dir).unwrap();
+    }
+}
+
+#[cfg(test)]
+mod entry_tests {
+    use super::*;
+
+    fn entry(name: &str, is_dir: bool, brackets: bool) -> Entry {
+        let fm = Fmt { brackets, bytes: true, date: "%Y".into(), dir: "<DIR>" };
+        make_entry(name.into(), name.into(), is_dir, 10, None, "a".into(), &fm)
+    }
+
+    #[test]
+    fn names_and_extensions() {
+        let texts = |n: &str, dir, brackets| {
+            let e = entry(n, dir, brackets);
+            [e.disp(), e.ext(), e.lext(), &e.label(true)].map(str::to_string)
+        };
+        assert_eq!(texts("A.b.TXT", false, true), ["A.b", "TXT", "txt", "A.b.TXT"]);
+        // Lowercase is longer than the name.
+        assert_eq!(texts("İİ.JPG", false, true), ["İİ", "JPG", "jpg", "İİ.JPG"]);
+        for n in [".profile", "none", "end."] {
+            assert_eq!(texts(n, false, true), [n, "", "", n]);
+        }
+        assert_eq!(texts("dir.d", true, true), ["[dir.d]", "", "", "[dir.d]"]);
+        assert_eq!(texts("dir.d", true, false), ["dir.d", "", "", "dir.d"]);
+        let mut e = entry("x.txt", false, true);
+        e.shown = Some("sub/x".into());
+        assert_eq!(e.label(true), "sub/x.txt");
+    }
+
+    /// The status line's sums follow every change of the rows.
+    #[test]
+    fn sums_follow_the_rows() {
+        let fm = Fmt { brackets: true, bytes: true, date: "%Y".into(), dir: "<DIR>" };
+        let mut v: Entries = vec![parent_entry(Path::new("/"), &fm), entry("d", true, true), entry("a.txt", false, true), entry("b", false, true)].into();
+        v[1].size = 0;
+        assert_eq!(v.sums(), (1, 2, 20, 0, 0));
+        v[2].marked = true;
+        assert_eq!(v.sums(), (1, 2, 20, 1, 10));
+        // A counted folder adds to the marked bytes only.
+        v.iter_mut().filter(|e| e.is_dir && !e.is_parent).for_each(|e| (e.size, e.marked) = (5, true));
+        assert_eq!(v.sums(), (1, 2, 20, 2, 15));
+        v.pop();
+        assert_eq!(v.sums(), (1, 1, 10, 2, 15));
+        v = Vec::new().into();
+        assert_eq!(v.sums(), (0, 0, 0, 0, 0));
     }
 }
 
@@ -2914,5 +2972,14 @@ mod big_tests {
         let t = std::time::Instant::now();
         let (v, _) = super::read_listing(std::fs::read_dir(&dir).unwrap(), &dir, true, (super::SortKey::Name, true, true), &c, &s);
         eprintln!("{} entries in {:?}", v.len(), t.elapsed());
+        let mut h = guirust::testing::Harness::new(crate::App::new(), (1280.0, 820.0));
+        h.step();
+        h.app.panels[0].load(&dir, None).unwrap();
+        let t = std::time::Instant::now();
+        h.step();
+        eprintln!("first frame {:?}", t.elapsed());
+        let t = std::time::Instant::now();
+        (0..100).for_each(|_| h.named(guirust::keyboard::NamedKey::ArrowDown));
+        eprintln!("a step of the cursor {:?}", t.elapsed() / 100);
     }
 }

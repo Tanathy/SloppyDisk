@@ -3,11 +3,12 @@
 //! on a worker thread; results for a file the cursor already left are dropped. No
 //! frames are drawn while idle.
 
-use guirust::geom::{pos, vec2, Color, Pos, Rect};
+use guirust::geom::{pos, vec2, Color, Pos, Rect, Vec2};
 use guirust::image::Image;
+use guirust::input::Input;
 use guirust::paint::Painter;
 use guirust::text::Family;
-use guirust::ui::Ui;
+use guirust::ui::{Sense, Ui};
 use guirust::RepaintHandle;
 use sc_api::{tr, Plugin, Viewer};
 use std::path::{Path, PathBuf};
@@ -54,6 +55,8 @@ fn text_center(p: &Painter, at: Pos, s: &str, c: Color) {
     text_left(p, at.x - w * 0.5, at.y, s, c);
 }
 
+/// Points an image pixel takes at the closest.
+const CLOSEST: f32 = 32.0;
 /// Largest side we keep; bigger images are downscaled once at decode.
 const MAX_SIDE: u32 = 8192;
 /// Hostile files: a header may claim any size. Refuse beyond these before allocating.
@@ -95,6 +98,11 @@ struct QuickView {
     size: [u32; 2],
     err: Option<String>,
     loading: bool,
+    /// Points an image pixel takes, and the pixel in the middle of the area; None: the whole
+    /// image, at most 1:1.
+    zoomed: Option<(f32, Pos)>,
+    /// The button that drags the image, and where the pointer was.
+    drag: Option<(usize, Pos)>,
     tx: Sender<Decoded>,
     rx: Receiver<Decoded>,
 }
@@ -102,7 +110,47 @@ struct QuickView {
 impl QuickView {
     fn new() -> Self {
         let (tx, rx) = channel();
-        QuickView { path: None, img: None, size: [0, 0], err: None, loading: false, tx, rx }
+        QuickView { path: None, img: None, size: [0, 0], err: None, loading: false, zoomed: None, drag: None, tx, rx }
+    }
+
+    /// Mouse and fingers over `body`, where an image of `size` pixels is; `whole`: the scale it fits at.
+    fn steer(&mut self, inp: &Input, hovered: bool, body: Rect, size: Vec2, whole: f32) {
+        let (mut s, mut mid) = self.zoomed.unwrap_or((whole, pos(size.x * 0.5, size.y * 0.5)));
+        if self.drag.is_some_and(|(b, _)| !inp.down[b]) {
+            self.drag = None;
+        }
+        // The pixel under `at` stays there.
+        let scale_at = |s: &mut f32, mid: &mut Pos, to: f32, at: Pos| {
+            let (to, d) = (to.clamp(whole, CLOSEST), at - body.center());
+            *mid = *mid + d * (1.0 / *s - 1.0 / to);
+            *s = to;
+        };
+        if let Some(at) = inp.pointer {
+            if hovered && inp.double_clicked[0] {
+                let to = if self.zoomed.is_some() { whole } else { 1.0 };
+                scale_at(&mut s, &mut mid, to, at);
+                self.drag = None;
+            } else if let (None, true) = (self.drag, hovered) {
+                self.drag = (0..3).find(|b| inp.pressed[*b]).map(|b| (b, at));
+            }
+            if let Some((b, from)) = self.drag {
+                mid = mid - (at - from) * (1.0 / s);
+                self.drag = Some((b, at));
+            }
+            // A notch of the wheel (60 points) is a fifth.
+            let zoom = (inp.scroll.y * 0.003).exp() * inp.zoom();
+            if hovered && zoom != 1.0 {
+                let to = s * zoom;
+                scale_at(&mut s, &mut mid, to, inp.pinch_center().unwrap_or(at));
+            }
+        }
+        // No empty strip beside an image larger than the area; a smaller one is in the middle.
+        let keep = |v: f32, len: f32, room: f32| {
+            let half = room * 0.5 / s;
+            if len <= half * 2.0 { len * 0.5 } else { v.clamp(half, len - half) }
+        };
+        mid = pos(keep(mid.x, size.x, body.width()), keep(mid.y, size.y, body.height()));
+        self.zoomed = (s > whole * 1.0001).then_some((s, mid));
     }
 }
 
@@ -115,6 +163,7 @@ impl Viewer for QuickView {
         self.img = None;
         self.err = None;
         self.loading = false;
+        (self.zoomed, self.drag) = (None, None);
         let Some(p) = path else { return };
         self.loading = true;
         let job = (p.to_path_buf(), self.tx.clone(), repaint.clone());
@@ -139,21 +188,27 @@ impl Viewer for QuickView {
         let (c, lay) = (sc_api::palette(), sc_api::layout());
         let full = ui.available_rect();
         ui.allocate(full.size());
-        let p = ui.painter().with_clip(full);
-        p.rect(full, lay.radius, c.panel);
         let row = lay.row_height;
         // No title row: the file is the one under the cursor in the other panel.
         let status = Rect::from_min_max(pos(full.min.x, full.max.y - row), full.max);
         let body = Rect::from_min_max(full.min, pos(full.max.x, status.min.y)).shrink(6.0);
 
+        let resp = ui.interact(body, ui.make_id("image"), Sense::CLICK_AND_DRAG);
+        let p = ui.painter().with_clip(full);
+        p.rect(full, lay.radius, c.panel);
         p.hline(full.left(), full.right(), status.top(), 1.0, c.cursor_inactive);
-        if let Some(img) = &self.img {
-            // Fit inside the area, never upscale past 1:1.
-            let (w, h) = (img.w as f32, img.h as f32);
-            let s = (body.width() / w).min(body.height() / h).min(1.0);
-            let ir = Rect::from_center_size(body.center(), vec2(w * s, h * s));
-            p.image(ir, img, 255);
-            text_left(&p, status.left() + 8.0, status.center().y, &format!("{} × {}", self.size[0], self.size[1]), c.text_dim);
+        if let Some(img) = self.img.clone() {
+            let size = vec2(img.w as f32, img.h as f32);
+            let whole = (body.width() / size.x).min(body.height() / size.y).min(1.0);
+            self.steer(ui.input(), resp.hovered, body, size, whole);
+            let (s, mid) = self.zoomed.unwrap_or((whole, pos(size.x * 0.5, size.y * 0.5)));
+            // From a whole pixel, so that 1:1 is not blurred.
+            let px = |v: f32| (v * ui.scale()).round() / ui.scale();
+            let min = pos(px(body.center().x - mid.x * s), px(body.center().y - mid.y * s));
+            p.with_clip(body).image(Rect::from_min_size(min, size * s), &img, 255);
+            // Of the file's own pixels: a huge image is kept smaller.
+            let percent = s * size.x / self.size[0] as f32 * 100.0;
+            text_left(&p, status.left() + 8.0, status.center().y, &format!("{} × {}  •  {percent:.0}%", self.size[0], self.size[1]), c.text_dim);
         } else {
             match &self.err {
                 Some(e) => text_center(&p, body.center(), e, c.error),
@@ -195,28 +250,105 @@ fn decode(path: &Path) -> Result<(Image, [u32; 2]), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use guirust::testing::Harness;
 
-    fn test_host() {
-        static HOST: sc_api::Host = sc_api::Host {
-            tr: |k| k,
-            palette: || unreachable!(),
-            layout: || unreachable!(),
-            fmt_size: |n| n.to_string(),
-            notify: || {},
-            request_repaint: || {},
-            mapped_drives: Vec::new,
-            trash: |_| Ok(()),
-            config_file: |n| std::env::temp_dir().join(n),
-            players: |_| Vec::new(),
-        };
-        sc_api::set_host(&HOST);
+    struct A(QuickView);
+
+    impl guirust::App for A {
+        fn update(&mut self, fr: &mut guirust::Frame) {
+            fr.central_panel(4.0, |ui| self.0.ui(ui));
+        }
+    }
+
+    /// A view of a `w` × `h` picture, decoded.
+    fn view(w: u32, h: u32) -> Harness<A> {
+        sc_net::testing::host();
+        let file = std::env::temp_dir().join(format!("sc_imgview_{}_{w}x{h}.png", std::process::id()));
+        image::RgbImage::from_fn(w, h, |x, y| image::Rgb([(x * 255 / w) as u8, (y * 255 / h) as u8, 90])).save(&file).unwrap();
+        let mut v = QuickView::new();
+        v.set(Some(&file), &RepaintHandle::headless());
+        let mut hs = Harness::new(A(v), (640.0, 420.0));
+        let t = std::time::Instant::now();
+        while hs.app.0.img.is_none() {
+            assert!(t.elapsed().as_secs() < 20 && hs.app.0.err.is_none(), "{:?}", hs.app.0.err);
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            hs.step();
+        }
+        std::fs::remove_file(&file).unwrap();
+        hs
+    }
+
+    fn says(h: &Harness<A>, s: &str) -> bool {
+        h.texts().iter().any(|t| t.ends_with(s))
+    }
+
+    /// It starts whole and at most 1:1; the wheel zooms at the pointer, dragging moves the
+    /// picture up to its edge, a double click goes to 1:1 and back.
+    #[test]
+    fn zoom_and_pan() {
+        let mut h = view(200, 100);
+        assert!(says(&h, "•  100%"), "{:?}", h.texts());
+        let mut h2 = view(2000, 1000);
+        h2.step();
+        assert!(h2.app.0.zoomed.is_none() && !says(&h2, "•  100%"));
+
+        // Nothing to move while all of it shows, and no smaller than that.
+        let (c, at) = (pos(300.0, 200.0), pos(420.0, 130.0));
+        h2.drag(c, at);
+        h2.move_to(at);
+        h2.scroll(-120.0);
+        assert!(h2.app.0.zoomed.is_none());
+
+        h2.scroll(240.0);
+        let (s, mid) = h2.app.0.zoomed.unwrap();
+        // One more notch: the pixel under the pointer is the same.
+        h2.scroll(60.0);
+        let (s2, mid2) = h2.app.0.zoomed.unwrap();
+        assert!((s2 / s - 0.18f32.exp()).abs() < 1e-3);
+        let body = pos(320.0, 199.0);
+        let pixel = |s: f32, m: Pos| (m.x + (at.x - body.x) / s, m.y + (at.y - body.y) / s);
+        let (a, b) = (pixel(s, mid), pixel(s2, mid2));
+        assert!((a.0 - b.0).abs() < 2.0 && (a.1 - b.1).abs() < 2.0, "{a:?} {b:?}");
+
+        h2.drag(c, pos(c.x - 50.0, c.y - 20.0));
+        let (_, moved) = h2.app.0.zoomed.unwrap();
+        assert!((moved.x - mid2.x - 50.0 / s2).abs() < 0.1 && (moved.y - mid2.y - 20.0 / s2).abs() < 0.1, "{mid2:?} {moved:?}");
+        for _ in 0..40 {
+            h2.drag(c, pos(c.x + 250.0, c.y + 150.0));
+        }
+        let (_, edge) = h2.app.0.zoomed.unwrap();
+        assert!(edge.x > 0.0 && edge.x * s2 < 330.0 && edge.y * s2 < 220.0, "stops at the corner: {edge:?}");
+
+        h2.double_click(c);
+        assert!(h2.app.0.zoomed.is_none());
+        h2.double_click(c);
+        assert!(says(&h2, "•  100%"), "{:?}", h2.texts());
+
+        // A small one can be enlarged, and another file starts whole.
+        h.move_to(c);
+        h.scroll(100_000.0);
+        assert_eq!(h.app.0.zoomed.unwrap().0, CLOSEST);
+        h.app.0.set(None, &RepaintHandle::headless());
+        assert!(h.app.0.zoomed.is_none());
+    }
+
+    /// `SC_PICS=<dir> cargo test -p ext_image_viewer pictures -- --ignored`.
+    #[test]
+    #[ignore]
+    fn pictures() {
+        let Some(dir) = std::env::var_os("SC_PICS").map(PathBuf::from) else { return };
+        let mut h = view(2000, 1000);
+        h.save_png(&dir.join("iv_whole.png"));
+        h.move_to(pos(420.0, 130.0));
+        h.scroll(600.0);
+        h.save_png(&dir.join("iv_zoomed.png"));
     }
 
     /// A PNG whose header claims 60000 x 60000 (14 GB of pixels) is refused
     /// before anything is allocated; junk with an image name is just an error.
     #[test]
     fn hostile_files() {
-        test_host();
+        sc_net::testing::host();
         let dir = std::env::temp_dir().join(format!("sc_imgtest_{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let mut png = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR".to_vec();
@@ -237,7 +369,7 @@ mod tests {
         png.extend_from_slice(&crc.to_be_bytes());
         let big = dir.join("big.png");
         std::fs::write(&big, &png).unwrap();
-        assert_eq!(decode(&big).err().as_deref(), Some("image_too_large"));
+        assert_eq!(decode(&big).err().as_deref(), Some(tr("image_too_large")));
         let junk = dir.join("junk.jpg");
         std::fs::write(&junk, b"\xff\xd8\xff\xe0 not really a jpeg").unwrap();
         assert!(decode(&junk).is_err());

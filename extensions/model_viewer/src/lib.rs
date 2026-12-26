@@ -133,7 +133,8 @@ struct Info {
 
 /// Reads and draws for one view until it is gone; only the newest requests count.
 fn work(rx: Receiver<Ask>, tx: Sender<Answer>, rp: RepaintHandle) {
-    let threads = std::thread::available_parallelism().map_or(4, |n| n.get());
+    // More only cost: starting them takes longer than they save.
+    let threads = std::thread::available_parallelism().map_or(4, |n| n.get()).min(8);
     let (mut model, mut shown) = (None::<Model>, 0);
     while let Ok(first) = rx.recv() {
         let (mut open, mut draw) = (None, None);

@@ -26,6 +26,11 @@ pub fn user_data() -> PathBuf {
     std::env::var_os("LOCALAPPDATA").map_or_else(home, PathBuf::from)
 }
 
+/// For files taken out of archives and off servers; the temp folder is the user's own.
+pub fn temp_root() -> PathBuf {
+    std::env::temp_dir().join("sloppydisk")
+}
+
 /// Where fonts are installed.
 pub fn font_dirs() -> Vec<PathBuf> {
     let system = std::env::var_os("WINDIR").map(|w| PathBuf::from(w).join("Fonts"));

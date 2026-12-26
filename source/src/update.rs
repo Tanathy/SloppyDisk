@@ -7,7 +7,9 @@
 use crate::discover::Json;
 use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Mutex;
+use std::time::{Duration, SystemTime};
 
 const REPO: &str = "Tanathy/SloppyDisk";
 const PLATFORM: &str = if cfg!(windows) {
@@ -17,6 +19,8 @@ const PLATFORM: &str = if cfg!(windows) {
 } else {
     "linux-x64"
 };
+/// Days between two automatic checks; 0: never.
+pub const PERIODS: [(u32, &str); 4] = [(7, "about_week"), (14, "about_weeks2"), (30, "about_month"), (0, "about_never")];
 /// Installed with an exe that came alone; the others are switched on by the user.
 const DEFAULT_EXTS: [&str; 5] = ["archive", "metadata", "mtp", "network", "remote"];
 
@@ -68,6 +72,7 @@ struct Source {
 }
 
 static SOURCE: Mutex<Option<Source>> = Mutex::new(None);
+static PERIOD: AtomicU32 = AtomicU32::new(0);
 static CHECK: Mutex<Check> = Mutex::new(Check::None);
 static APPLY: Mutex<Apply> = Mutex::new(Apply::Idle);
 /// Extensions being downloaded, and the ones whose download failed (id, reason).
@@ -109,7 +114,7 @@ pub fn failure(id: &str) -> Option<String> {
     lock(&FAILED).iter().find(|(f, _)| f == id).map(|(_, e)| e.clone())
 }
 
-/// At start, before extensions load: drops the replaced exe, moves staged extensions into
+/// At start, before anything is loaded: drops the replaced exe, moves staged packages into
 /// place, and fetches data/ when the exe came alone.
 pub fn startup() {
     let src = source();
@@ -117,6 +122,11 @@ pub fn startup() {
     let staged = src.app.join("cache").join("update");
     if let Ok(rd) = std::fs::read_dir(&staged) {
         for e in rd.flatten() {
+            if e.file_name() == "data" {
+                // Over the shipped files only: the user's own files in config/ are not in the package.
+                let _ = copy_over(&e.path(), &src.app);
+                continue;
+            }
             let dir = src.app.join("extensions").join(e.file_name());
             let _ = std::fs::remove_dir_all(&dir);
             let _ = std::fs::rename(e.path(), &dir);
@@ -234,32 +244,65 @@ pub fn update(m: Manifest) {
     });
 }
 
-/// At start, in the background and without asking: fetches what a newer release changed.
-/// data/ is in place at once; the new exe and extensions take over at the next start.
+pub fn set_period(days: u32) {
+    PERIOD.store(days, Ordering::Relaxed);
+}
+
+/// In the background and without asking, once in every period: fetches what a newer release changed.
 pub fn auto() {
-    let src = source();
     // Only an installation that knows its manifest (not a development or hand-made copy).
-    if local(&src).is_none() {
+    if local(&source()).is_none() {
         return;
     }
-    std::thread::spawn(move || {
-        let Ok(m) = fetch_manifest(&src) else { return };
-        *lock(&CHECK) = Check::Done(Box::new(m.clone()));
-        if !pending(&m).is_empty() {
-            *lock(&APPLY) = Apply::Running;
-            apply(&src, &m);
+    std::thread::spawn(|| loop {
+        let src = source();
+        if due(&src) && *lock(&APPLY) != Apply::Running {
+            auto_check(&src);
         }
-        crate::plugin::notify();
+        // Also reached by an app that runs for weeks; a failed check is repeated.
+        std::thread::sleep(Duration::from_secs(3600));
     });
 }
 
+/// The local manifest is written at every successful check: its age is the time since the last one.
+fn due(src: &Source) -> bool {
+    let days = PERIOD.load(Ordering::Relaxed);
+    let last = std::fs::metadata(src.app.join("manifest.json")).and_then(|m| m.modified());
+    // A time in the future (the clock was set back) counts as old.
+    days > 0 && last.is_ok_and(|t| SystemTime::now().duration_since(t).map_or(true, |d| d >= Duration::from_secs(u64::from(days) * 86400)))
+}
+
+fn auto_check(src: &Source) {
+    let Ok(m) = fetch_manifest(src) else { return };
+    if pending(&m).is_empty() {
+        save(src, &m);
+    } else {
+        *lock(&APPLY) = Apply::Running;
+        apply(src, &m);
+    }
+    *lock(&CHECK) = Check::Done(Box::new(m));
+    crate::plugin::notify();
+}
+
+/// Everything is downloaded and checked first, then staged for the next start: the exe and
+/// the extensions only work together, and a loaded library is locked.
 fn apply(src: &Source, m: &Manifest) {
-    let r = pending(m).iter().try_for_each(|p| match p.id.as_str() {
-        "exe" => install_exe(src, p),
-        "data" => install_data(src, p),
-        // A loaded extension's library is locked: staged, moved into place at the next start.
-        _ => fetch_zip(src, p, &src.app.join("cache").join("update").join(&p.id)),
-    });
+    let (part, staged) = (src.app.join("cache").join("update.part"), src.app.join("cache").join("update"));
+    let r = (|| {
+        let _ = std::fs::remove_dir_all(&part);
+        let pkgs = pending(m);
+        for p in &pkgs {
+            fetch_zip(src, p, &part.join(&p.id))?;
+        }
+        std::fs::create_dir_all(&staged).map_err(|e| e.to_string())?;
+        for p in pkgs.iter().filter(|p| p.id != "exe") {
+            let to = staged.join(&p.id);
+            let _ = std::fs::remove_dir_all(&to);
+            std::fs::rename(part.join(&p.id), to).map_err(|e| e.to_string())?;
+        }
+        if pkgs.iter().any(|p| p.id == "exe") { install_exe(src, &part.join("exe")) } else { Ok(()) }
+    })();
+    let _ = std::fs::remove_dir_all(&part);
     *lock(&APPLY) = match r {
         Ok(()) => {
             save(src, m);
@@ -276,26 +319,24 @@ pub fn restart() {
     }
 }
 
-fn install_exe(src: &Source, p: &Package) -> Result<(), String> {
-    let tmp = src.app.join("cache").join("exe.part");
-    fetch_zip(src, p, &tmp)?;
-    let new = tmp.join(format!("sloppydisk{}", std::env::consts::EXE_SUFFIX));
+/// Puts the exe unpacked in `dir` in the place of this one.
+fn install_exe(src: &Source, dir: &Path) -> Result<(), String> {
+    let new = dir.join(format!("sloppydisk{}", std::env::consts::EXE_SUFFIX));
     // A running exe cannot be overwritten, but it can be renamed.
     let old = old_exe(&src.exe);
     let _ = std::fs::remove_file(&old);
-    std::fs::rename(&src.exe, &old).map_err(|e| e.to_string())?;
+    // Still there: that is the running one, and the exe in its place came with an earlier update.
+    if old.exists() { std::fs::remove_file(&src.exe) } else { std::fs::rename(&src.exe, &old) }.map_err(|e| e.to_string())?;
     if let Err(e) = std::fs::rename(&new, &src.exe) {
         let _ = std::fs::rename(&old, &src.exe);
         return Err(e.to_string());
     }
-    let _ = std::fs::remove_dir_all(&tmp);
     Ok(())
 }
 
 fn install_data(src: &Source, p: &Package) -> Result<(), String> {
     let tmp = src.app.join("cache").join("data.part");
     fetch_zip(src, p, &tmp)?;
-    // Over the shipped files only: the user's own files in config/ are not in the zip.
     copy_over(&tmp, &src.app).map_err(|e| e.to_string())?;
     let _ = std::fs::remove_dir_all(&tmp);
     Ok(())
@@ -435,6 +476,31 @@ mod tests {
         d
     }
 
+    /// The period is one for the whole process.
+    static ONE: Mutex<()> = Mutex::new(());
+
+    #[test]
+    fn the_period_is_picked_in_preferences() {
+        use crate::i18n::tr;
+        const SIZE: (f32, f32) = (760.0, 600.0);
+        let _one = lock(&ONE);
+        crate::INLINE.store(true, Ordering::Relaxed);
+        let mut h = guirust::testing::Harness::new(crate::App::new(), (1280.0, 820.0));
+        h.app.settings.update_days = 7;
+        h.app.prefs_open = true;
+        h.app.prefs_tab = crate::ABOUT_TAB;
+        h.step();
+        assert!(!h.text_rects(&format!("Sloppy Disk {}", crate::util::VERSION)).is_empty(), "the version is in the title bar");
+        for (days, name) in [(0, "about_never"), (30, "about_month"), (14, "about_weeks2")] {
+            let from = PERIODS.iter().find(|p| p.0 == h.app.settings.update_days).unwrap().1;
+            let at = h.viewport_text_rects("prefs", SIZE, tr(from))[0].center();
+            h.viewport_click("prefs", SIZE, at);
+            let to = h.viewport_text_rects("prefs", SIZE, tr(name))[0].center();
+            h.viewport_click("prefs", SIZE, to);
+            assert_eq!((h.app.settings.update_days, PERIOD.load(Ordering::Relaxed)), (days, days));
+        }
+    }
+
     #[test]
     fn manifest_ids_cannot_leave_the_folder() {
         let m = parse(r#"{"version":"1","extensions":[{"id":"ok-1"},{"id":"..\\x"},{"id":""}]}"#).unwrap();
@@ -447,6 +513,7 @@ mod tests {
     /// data/ and a changed extension (staged, moved into place at the next start).
     #[test]
     fn check_install_and_update() {
+        let _one = lock(&ONE);
         const NAME: &str = if cfg!(windows) { "sloppydisk.exe" } else { "sloppydisk" };
         let root = std::env::temp_dir().join(format!("sd_update_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
@@ -499,14 +566,40 @@ mod tests {
         assert!(applying() == Apply::Restart, "update failed");
         assert_eq!(std::fs::read_to_string(&my_exe).unwrap(), "new exe");
         assert_eq!(std::fs::read_to_string(old_exe(&my_exe)).unwrap(), "old exe");
-        assert!(app.join("langs").join("en").join("core.lang").is_file());
-        assert_eq!(std::fs::read_to_string(app.join("config").join("mine.ini")).unwrap(), "keep", "the user's config stays");
         assert!(app.join("cache").join("update").join("sddemo").join("extension.ini").is_file(), "staged");
+        assert!(app.join("cache").join("update").join("data").is_dir() && !app.join("langs").exists(), "data/ waits for the next start too");
+        assert!(!app.join("cache").join("update.part").exists());
         assert!(pending(&m).is_empty(), "the applied manifest is the local one");
         // Only what differs between the two manifests is fetched.
         std::fs::write(app.join("manifest.json"), m.raw.replace(&hd, "0000")).unwrap();
         assert_eq!(pending(&m).into_iter().map(|p| p.id).collect::<Vec<_>>(), ["data"]);
         save(&source(), &m);
+
+        // A package that cannot be fetched: nothing of the update is installed.
+        let mut broken = (*m).clone();
+        broken.exe.sha256 = "11".into();
+        broken.exts[0].sha256 = "22".into();
+        apply(&source(), &broken);
+        assert!(matches!(applying(), Apply::Failed(_)));
+        assert_eq!(std::fs::read_to_string(&my_exe).unwrap(), "new exe");
+        assert_eq!(local(&source()).unwrap().exe.sha256, hx);
+
+        // Checked again only when the period is over; every successful check restarts it.
+        let stamp = app.join("manifest.json");
+        let age = |days: u64| std::fs::File::options().write(true).open(&stamp).unwrap().set_modified(SystemTime::now() - Duration::from_secs(days * 86400 + 60)).unwrap();
+        for (period, _) in PERIODS {
+            set_period(period);
+            age(u64::from(period).saturating_sub(1));
+            assert!(!due(&source()), "{period} days: too early");
+            age(u64::from(period));
+            assert_eq!(due(&source()), period > 0, "{period} days: over");
+        }
+        set_period(7);
+        age(8);
+        std::fs::write(up.join("manifest.json"), m.raw.replace("9.9", "9.9a")).unwrap();
+        auto_check(&source());
+        assert!(!due(&source()));
+        assert_eq!(local(&source()).unwrap().version, "9.9a");
 
         // An exe that came alone: data/ and only the default extensions.
         let fresh = root.join("fresh").join("data");
@@ -521,6 +614,8 @@ mod tests {
         startup();
         assert!(!old_exe(&my_exe).exists(), "the replaced exe is gone at the next start");
         assert!(!app.join("cache").join("update").exists());
+        assert!(app.join("langs").join("en").join("core.lang").is_file(), "the staged data/ is in place");
+        assert_eq!(std::fs::read_to_string(app.join("config").join("mine.ini")).unwrap(), "keep", "the user's config stays");
         assert!(app.join("extensions").join("sddemo").join("extension.ini").is_file(), "the staged extension is in place");
         let _ = std::fs::remove_dir_all(&root);
     }

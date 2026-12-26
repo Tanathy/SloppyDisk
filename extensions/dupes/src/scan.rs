@@ -98,15 +98,18 @@ fn list(roots: &[PathBuf], recursive: bool, st: &State) -> Vec<PathBuf> {
     out
 }
 
+fn cores() -> usize {
+    std::thread::available_parallelism().map_or(4, |n| n.get()).clamp(1, 16)
+}
+
 /// Runs `f(i)` for 0..n on every core; progress counts finished items.
 fn parallel<T: Send>(n: usize, st: &State, f: impl Fn(usize) -> T + Sync) -> Vec<Option<T>> {
     st.total.store(n, Ordering::Relaxed);
     st.done.store(0, Ordering::Relaxed);
     let next = AtomicUsize::new(0);
     let out: Mutex<Vec<Option<T>>> = Mutex::new((0..n).map(|_| None).collect());
-    let threads = std::thread::available_parallelism().map_or(4, |n| n.get()).clamp(1, 16);
     std::thread::scope(|s| {
-        for _ in 0..threads {
+        for _ in 0..cores() {
             s.spawn(|| loop {
                 let i = next.fetch_add(1, Ordering::Relaxed);
                 if i >= n || st.cancel.load(Ordering::Relaxed) {
@@ -202,6 +205,8 @@ pub fn run(o: Opts, st: Arc<State>) {
     }
     let sets: Vec<Vec<usize>> = sets.into_iter().filter(|v| v.len() > 1).collect();
     set_phase(Phase::Comparing);
+    // Few groups leave cores free: those help inside a comparison.
+    let threads = cores().div_ceil(sets.len().max(1)).min(8);
     let groups = parallel(sets.len(), &st, |g| {
         let set = &sets[g];
         let crop_of = |i: usize| crops.iter().find(|c| c.0 == i);
@@ -229,7 +234,7 @@ pub fn run(o: Opts, st: Arc<State>) {
                 (Some(Verdict::Crop(if whole == keep { r } else { [0.0, 0.0, 1.0, 1.0] })), None)
             } else {
                 let probe = compare::probe(&img);
-                let copy = originals.iter().find_map(|(k, o)| match compare::verdict(o, &probe) {
+                let copy = originals.iter().find_map(|(k, o)| match compare::verdict(o, &probe, threads) {
                     Some(v @ (Verdict::Same | Verdict::Worse)) => Some((v, *k)),
                     _ => None,
                 });
@@ -237,7 +242,7 @@ pub fn run(o: Opts, st: Arc<State>) {
                     Some((v, k)) => (Some(v), Some(k)),
                     // Not a copy of any: a variant of the kept one, or (hash-alike but
                     // another picture) left out.
-                    None => match compare::verdict(&originals[0].1, &probe) {
+                    None => match compare::verdict(&originals[0].1, &probe, threads) {
                         Some(v @ Verdict::Differs(_)) => {
                             originals.push((members.len(), probe));
                             (Some(v), None)

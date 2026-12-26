@@ -57,6 +57,8 @@ pub struct Settings {
     pub toolbar_labels: bool,
     /// F8/Delete to the recycle bin; Shift+F8/Shift+Delete then deletes directly (and vice versa).
     pub delete_to_trash: bool,
+    /// Days between two automatic update checks (update::PERIODS); 0: never.
+    pub update_days: u32,
     /// Command line history (newest first), Directory hotlist (Ctrl+D), Num+ masks (newest first).
     pub cmd_history: Vec<String>,
     pub hotlist: Vec<String>,
@@ -124,6 +126,7 @@ impl Settings {
             toolbar_rows: 1,
             toolbar_labels: true,
             delete_to_trash: true,
+            update_days: 7,
             cmd_history: Vec::new(),
             hotlist: Vec::new(),
             mask_history: Vec::new(),
@@ -179,6 +182,7 @@ impl Settings {
                     "toolbar_labels" => s.toolbar_labels = b,
                     "toolbar_icon" => s.toolbar_icon = v.parse().ok().filter(|n| [16, 24, 32].contains(n)).unwrap_or(32),
                     "delete_to_trash" => s.delete_to_trash = b,
+                    "update_days" => s.update_days = v.parse().ok().filter(|n| crate::update::PERIODS.iter().any(|p| p.0 == *n)).unwrap_or(7),
                     // Lists: one line per item, in order.
                     "cmd" => s.cmd_history.push(v.into()),
                     "hot" => s.hotlist.push(v.into()),
@@ -230,7 +234,7 @@ impl Settings {
         text.push_str(&self.copy.ini());
         text.push_str(&format!("editor_term={}\neditor_embed={}\n", self.editor_term, self.editor_embed));
         text.push_str(&format!("video_path={}\nvideo_args={}\ntext_path={}\ntext_args={}\n", self.video_path, self.video_args, self.text_path, self.text_args));
-        text.push_str(&format!("left_button={}\nspace_moves={}\ntoolbar_icon={}\ntoolbar_rows={}\ntoolbar_labels={}\ndelete_to_trash={}\n", self.left_button, self.space_moves, self.toolbar_icon, self.toolbar_rows, self.toolbar_labels, self.delete_to_trash));
+        text.push_str(&format!("left_button={}\nspace_moves={}\ntoolbar_icon={}\ntoolbar_rows={}\ntoolbar_labels={}\ndelete_to_trash={}\nupdate_days={}\n", self.left_button, self.space_moves, self.toolbar_icon, self.toolbar_rows, self.toolbar_labels, self.delete_to_trash, self.update_days));
         for (k, list) in [("cmd", &self.cmd_history), ("hot", &self.hotlist), ("mask", &self.mask_history), ("dst", &self.dest_history), ("path", &self.paths), ("drv", &self.drive_paths)] {
             for v in list {
                 text.push_str(&format!("{k}={v}\n"));

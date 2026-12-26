@@ -6,13 +6,21 @@
 //! Packing can cut by size: volumes ("a.zip.001", ".002"... opened as one by the
 //! first) or standalone zips ("a_001.zip"...), none over the limit.
 
+#[cfg(windows)]
+#[path = "memory_windows.rs"]
+mod memory;
+#[cfg(not(windows))]
+#[path = "memory_linux.rs"]
+mod memory;
+
 use sc_api::{tr, trf, ArcEntry, Archiver, JobProgress, PackFormat, PackSpec, Plugin, Volumes};
 use chrono::{Datelike, Local, TimeZone, Timelike};
 use std::collections::HashSet;
 use std::fs::{self, File};
 use std::io::{self, BufReader, BufWriter, Read, Seek, SeekFrom, Write};
 use std::path::{Component, Path, PathBuf};
-use std::sync::{Mutex, OnceLock};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 pub struct Archives;
@@ -480,36 +488,132 @@ impl Sink for lzma_rust2::XzWriter<BufWriter<Dest>> {
         self.finish()?.flush()
     }
 }
+impl Sink for lzma_rust2::XzWriterMt<Stoppable<BufWriter<Dest>>> {
+    fn done(self: Box<Self>) -> io::Result<()> {
+        self.finish()?.flush()
+    }
+}
 impl Sink for zstd::stream::write::Encoder<'static, BufWriter<Dest>> {
     fn done(self: Box<Self>) -> io::Result<()> {
         self.finish()?.flush()
     }
 }
 
-/// `level` is 0..=9 (store .. best) and is mapped onto each codec's own scale.
-fn encoder(f: Format, file: Dest, level: u32) -> io::Result<Box<dyn Sink>> {
+/// `level` is 0..=9 (store .. best) and is mapped onto each codec's own scale. True: the
+/// encoder tells `pace` what it has coded.
+fn encoder(f: Format, file: Dest, level: u32, pace: &Pace) -> io::Result<(Box<dyn Sink>, bool)> {
     let w = BufWriter::with_capacity(1 << 16, file);
     let level = level.min(9);
-    Ok(match f {
+    if let (TarXz | Xz, (threads @ 2.., block)) = (f, lzma_threads(level, memory::free_memory())) {
+        let mut o = lzma_rust2::XzOptions::with_preset(level);
+        o.set_block_size(std::num::NonZeroU64::new(block));
+        let mut x = lzma_rust2::XzWriterMt::new(Stoppable { inner: w, stop: pace.stop.clone() }, o, threads)?;
+        if pace.counts {
+            x.set_progress(pace.coded.clone())?;
+        }
+        return Ok((Box::new(x), pace.counts));
+    }
+    let sink: Box<dyn Sink> = match f {
         TarGz | Gz => Box::new(flate2::write::GzEncoder::new(w, flate2::Compression::new(level))),
         TarBz2 | Bz2 => Box::new(bzip2::write::BzEncoder::new(w, bzip2::Compression::new(level.max(1)))),
         TarXz | Xz => Box::new(lzma_rust2::XzWriter::new(w, lzma_rust2::XzOptions::with_preset(level))?),
         TarZst | Zst => Box::new(zstd::stream::write::Encoder::new(w, (level as i32 * 2).clamp(1, 19))?),
         _ => Box::new(w),
-    })
+    };
+    Ok((sink, false))
 }
 
-/// Counts bytes read into the job progress (compressed input or source files).
+/// Memory the threads of one LZMA2 encoder may take together, and never more than a quarter
+/// of what is free.
+const LZMA_MEMORY: u64 = 1 << 30;
+
+/// Threads for LZMA2 at `level`, and the bytes each codes on its own. An encoder takes about
+/// 12 times its dictionary, and holds a block and what it became.
+fn lzma_threads(level: u32, free: u64) -> (u32, u64) {
+    let dict = lzma_rust2::LzmaOptions::with_preset(level).dict_size as u64;
+    let block = (dict * 2).max(16 << 20);
+    let cores = std::thread::available_parallelism().map_or(1, |n| n.get()).min(8) as u64;
+    (cores.min(LZMA_MEMORY.min(free / 4) / (dict * 12 + block * 2)).max(1) as u32, block)
+}
+
+/// Between a job and an encoder that works on threads: it has read far ahead of what is done.
+struct Pace {
+    /// Bytes coded so far; they are the progress when `counts`, else the bytes read are.
+    coded: Arc<AtomicU64>,
+    stop: Arc<AtomicBool>,
+    counts: bool,
+}
+
+/// Runs `f`, meanwhile telling the job what its encoder has coded (at most `total`), and the
+/// encoder when the job is cancelled.
+fn paced(p: &Progress, counts: bool, total: u64, f: impl FnOnce(&Pace) -> io::Result<()>) -> io::Result<()> {
+    struct End<'a>(&'a AtomicBool, std::thread::Thread);
+    impl Drop for End<'_> {
+        fn drop(&mut self) {
+            self.0.store(true, Ordering::Release);
+            self.1.unpark();
+        }
+    }
+    let pace = Pace { coded: Arc::default(), stop: Arc::default(), counts };
+    let ended = AtomicBool::new(false);
+    let res = std::thread::scope(|s| {
+        let watch = s.spawn(|| {
+            let mut told = 0;
+            loop {
+                let last = ended.load(Ordering::Acquire);
+                let n = pace.coded.load(Ordering::Relaxed).min(total);
+                p.advance(n - told);
+                told = n;
+                if last {
+                    break;
+                }
+                if p.cancelled() {
+                    pace.stop.store(true, Ordering::Relaxed);
+                }
+                std::thread::park_timeout(Duration::from_millis(100));
+            }
+        });
+        let _end = End(&ended, watch.thread().clone());
+        f(&pace)
+    });
+    res.or_else(|e| cancelled(p).and(Err(e)))
+}
+
+/// Refuses to write once stopped: the encoder behind it then ends.
+struct Stoppable<W> {
+    inner: W,
+    stop: Arc<AtomicBool>,
+}
+
+impl<W: Write> Write for Stoppable<W> {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        if self.stop.load(Ordering::Relaxed) {
+            return Err(other("stopped"));
+        }
+        self.inner.write(buf)
+    }
+    fn flush(&mut self) -> io::Result<()> {
+        self.inner.flush()
+    }
+}
+
+/// Bytes read (compressed input or source files) go into the job progress when `count`. A
+/// cancelled job ends it with a plain error: `io::copy` and others try again after `Interrupted`.
 struct Counted<'a, R> {
     inner: R,
     p: &'a Progress,
+    count: bool,
 }
 
 impl<R: Read> Read for Counted<'_, R> {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-        cancelled(self.p)?;
+        if self.p.cancelled() {
+            return Err(other("stopped"));
+        }
         let n = self.inner.read(buf)?;
-        self.p.advance(n as u64);
+        if self.count {
+            self.p.advance(n as u64);
+        }
         Ok(n)
     }
 }
@@ -637,6 +741,10 @@ impl Select {
 /// `base` (the panel's folder inside the archive). `dest == None` tests: every
 /// entry is decoded (checksums verified) and thrown away.
 pub fn extract(arc: &Path, base: &str, items: &[String], dest: Option<&Path>, password: Option<&str>, p: &Progress) -> io::Result<()> {
+    unpack(arc, base, items, dest, password, p).or_else(|e| cancelled(p).and(Err(e)))
+}
+
+fn unpack(arc: &Path, base: &str, items: &[String], dest: Option<&Path>, password: Option<&str>, p: &Progress) -> io::Result<()> {
     let fmt = Format::of(arc).ok_or_else(|| other(tr("err_not_archive")))?;
     let sel = Select::new(items);
     let rel = |name: &str| -> Option<String> {
@@ -738,45 +846,55 @@ pub fn extract(arc: &Path, base: &str, items: &[String], dest: Option<&Path>, pa
         }
         SevenZ => {
             let pw = password.map(sevenz_rust2::Password::from).unwrap_or_else(sevenz_rust2::Password::empty);
-            let mut r = sevenz_rust2::ArchiveReader::new(open(arc)?, pw).map_err(serr)?;
-            let total: u64 = r.archive().files.iter().filter(|e| sel.hit(&clean(e.name()))).map(|e| e.size()).sum();
-            p.set_total(total.max(1));
-            let mut failed: Option<io::Error> = None;
-            let res = r.for_each_entries(|e, data| {
+            let mut src = open(arc)?;
+            let a = sevenz_rust2::Archive::read(&mut src, &pw).map_err(serr)?;
+            let hit = |e: &sevenz_rust2::ArchiveEntry| sel.hit(&clean(e.name()));
+            p.set_total(a.files.iter().filter(|e| hit(e)).map(|e| e.size()).sum::<u64>().max(1));
+            let step = |e: &sevenz_rust2::ArchiveEntry, data: &mut dyn Read| -> io::Result<()> {
                 let name = clean(e.name());
-                let step = (|| -> io::Result<()> {
-                    if !sel.hit(&name) {
-                        io::copy(data, &mut io::sink())?;
-                        return Ok(());
-                    }
-                    let Some(out) = target(&name) else {
-                        io::copy(data, &mut io::sink())?;
-                        return Ok(());
-                    };
-                    set_current(p, &name);
-                    if e.is_directory() {
-                        return mkdir(&out);
-                    }
-                    let mtime = e.has_last_modified_date.then(|| e.last_modified_date().into());
-                    write(data, &out, mtime, true)
-                })();
-                match step {
-                    Ok(()) => Ok(true),
-                    Err(err) => {
-                        failed = Some(err);
-                        Ok(false)
-                    }
+                let Some(out) = target(&name).filter(|_| hit(e)) else {
+                    // The entries after it build on its data.
+                    return io::copy(&mut Counted { inner: data, p, count: false }, &mut io::sink()).map(|_| ());
+                };
+                set_current(p, &name);
+                if e.is_directory() {
+                    return mkdir(&out);
                 }
-            });
-            if let Some(e) = failed {
-                return Err(e);
+                let mtime = e.has_last_modified_date.then(|| e.last_modified_date().into());
+                write(data, &out, mtime, true)
+            };
+            let threads = std::thread::available_parallelism().map_or(1, |n| n.get()) as u32;
+            for i in 0..a.blocks.len() {
+                let block = sevenz_rust2::BlockDecoder::new(threads, i, &a, &pw, &mut src);
+                let mut left = block.entries().iter().filter(|e| hit(e)).count();
+                if left == 0 {
+                    continue;
+                }
+                let mut failed: Option<io::Error> = None;
+                let res = block.for_each_entries(&mut |e, data| {
+                    if left == 0 {
+                        return Ok(false);
+                    }
+                    left -= hit(e) as usize;
+                    failed = step(e, data).err();
+                    Ok(failed.is_none())
+                });
+                if let Some(e) = failed {
+                    return Err(e);
+                }
+                res.map_err(serr)?;
             }
-            res.map_err(serr)?;
+            // Folders and empty files are in no block.
+            for (e, block) in a.files.iter().zip(&a.stream_map.file_block_index) {
+                if block.is_none() && hit(e) {
+                    step(e, &mut io::empty())?;
+                }
+            }
         }
         f if f.is_tar() => {
             // Tarballs are streams: progress follows the compressed bytes read.
             p.set_total(arc_len.max(1));
-            let mut t = tar::Archive::new(decoder(f, Counted { inner: open(arc)?, p })?);
+            let mut t = tar::Archive::new(decoder(f, Counted { inner: open(arc)?, p, count: true })?);
             for e in t.entries()? {
                 let mut e = e?;
                 let name = clean(&String::from_utf8_lossy(&e.path_bytes()));
@@ -807,7 +925,7 @@ pub fn extract(arc: &Path, base: &str, items: &[String], dest: Option<&Path>, pa
             let name = stem(arc);
             let Some(out) = target(&name) else { return Ok(()) };
             set_current(p, &name);
-            let mut r = decoder(f, Counted { inner: open(arc)?, p })?;
+            let mut r = decoder(f, Counted { inner: open(arc)?, p, count: true })?;
             write(&mut r, &out, fs::metadata(arc)?.modified().ok(), false)?;
         }
     }
@@ -988,7 +1106,8 @@ pub fn modify(arc: &Path, delete: &[String], sources: &[PathBuf], dir: &str, pas
     let keep = |name: &str, is_dir: bool| !(!delete.is_empty() && sel.hit(name)) && (is_dir || !replaced.contains(name));
     let part = part_path(arc);
     let o = PackOpts { format: fmt, level: 6, password: String::new(), volumes: Volumes::One };
-    let res = (|| -> io::Result<()> {
+    // What stays is coded again too, but is no part of the job's total.
+    let res = paced(p, false, 0, |pace| {
         match fmt {
             Zip => {
                 let mut old = zip::ZipArchive::new(BufReader::new(File::open(arc)?)).map_err(zerr)?;
@@ -1019,6 +1138,7 @@ pub fn modify(arc: &Path, delete: &[String], sources: &[PathBuf], dir: &str, pas
                             return Ok(());
                         }
                         let reader = (!e.is_directory()).then_some(data);
+                        sevenz_methods(&mut w, &o, e.size(), pace);
                         w.push_archive_entry(e.clone(), reader).map_err(serr)?;
                         Ok(())
                     })();
@@ -1034,13 +1154,13 @@ pub fn modify(arc: &Path, delete: &[String], sources: &[PathBuf], dir: &str, pas
                 if let Some(e) = failed {
                     return Err(e);
                 }
-                sevenz_add(&mut w, &items, p)?;
+                sevenz_add(&mut w, &items, &o, p, pace)?;
                 w.finish()?;
                 Ok(())
             }
             f => {
                 let mut old = tar::Archive::new(decoder(f, File::open(arc)?)?);
-                let mut b = tar::Builder::new(encoder(f, Dest::File(File::create(&part)?), o.level)?);
+                let mut b = tar::Builder::new(encoder(f, Dest::File(File::create(&part)?), o.level, pace)?.0);
                 for e in old.entries()? {
                     cancelled(p)?;
                     let mut e = e?;
@@ -1059,15 +1179,21 @@ pub fn modify(arc: &Path, delete: &[String], sources: &[PathBuf], dir: &str, pas
                         _ => b.append_data(&mut h, &path, &mut e)?,
                     }
                 }
-                tar_add(&mut b, &items, p)?;
+                tar_add(&mut b, &items, p, true)?;
                 b.into_inner()?.done()
             }
         }
-    })();
+    });
     finish_part(&part, arc, res)
 }
 
 fn write_new(out: Dest, o: &PackOpts, items: &[Item], p: &Progress) -> io::Result<()> {
+    // A tar's headers are coded too, but are no part of the job's total.
+    let total = items.iter().map(|i| i.len).sum();
+    paced(p, true, total, |pace| write_paced(out, o, items, p, pace))
+}
+
+fn write_paced(out: Dest, o: &PackOpts, items: &[Item], p: &Progress, pace: &Pace) -> io::Result<()> {
     match o.format {
         Zip => {
             let mut w = zip::ZipWriter::new(BufWriter::new(out));
@@ -1075,30 +1201,26 @@ fn write_new(out: Dest, o: &PackOpts, items: &[Item], p: &Progress) -> io::Resul
             w.finish().map_err(zerr)?.flush()
         }
         SevenZ => {
-            use sevenz_rust2::encoder_options::{AesEncoderOptions, Lzma2Options};
             let mut w = sevenz_rust2::ArchiveWriter::new(out).map_err(serr)?;
-            let mut methods: Vec<sevenz_rust2::EncoderConfiguration> = Vec::new();
-            if !o.password.is_empty() {
-                methods.push(AesEncoderOptions::new(sevenz_rust2::Password::from(o.password.as_str())).into());
-            }
-            methods.push(if o.level == 0 { sevenz_rust2::EncoderMethod::COPY.into() } else { Lzma2Options::from_level(o.level).into() });
-            w.set_content_methods(methods);
+            // The header's too, whatever the entries need.
+            sevenz_methods(&mut w, o, 0, pace);
             if !o.password.is_empty() {
                 w.set_encrypt_header(true);
             }
-            sevenz_add(&mut w, items, p)?;
+            sevenz_add(&mut w, items, o, p, pace)?;
             w.finish()?;
             Ok(())
         }
         f if f.is_tar() => {
-            let mut b = tar::Builder::new(encoder(f, out, o.level)?);
-            tar_add(&mut b, items, p)?;
+            let (e, coded) = encoder(f, out, o.level, pace)?;
+            let mut b = tar::Builder::new(e);
+            tar_add(&mut b, items, p, !coded)?;
             b.into_inner()?.done()
         }
         f => {
-            let mut w = encoder(f, out, o.level)?;
+            let (mut w, coded) = encoder(f, out, o.level, pace)?;
             set_current(p, &items[0].name);
-            io::copy(&mut Counted { inner: File::open(&items[0].src)?, p }, &mut w)?;
+            io::copy(&mut Counted { inner: File::open(&items[0].src)?, p, count: !coded }, &mut w)?;
             w.done()
         }
     }
@@ -1123,13 +1245,39 @@ fn zip_add<W: Write + io::Seek>(w: &mut zip::ZipWriter<W>, items: &[Item], o: &P
             w.add_directory(format!("{}/", it.name), opts).map_err(zerr)?;
         } else {
             w.start_file(&it.name, opts).map_err(zerr)?;
-            io::copy(&mut Counted { inner: File::open(&it.src)?, p }, w)?;
+            io::copy(&mut Counted { inner: File::open(&it.src)?, p, count: true }, w)?;
         }
     }
     Ok(())
 }
 
-fn sevenz_add<W: Write + io::Seek>(w: &mut sevenz_rust2::ArchiveWriter<W>, items: &[Item], p: &Progress) -> io::Result<()> {
+/// Sets how the next entry of `len` bytes is coded: on threads when it has more than one block.
+/// True: the encoder tells `pace` what it has coded.
+fn sevenz_methods<W: Write + io::Seek>(w: &mut sevenz_rust2::ArchiveWriter<W>, o: &PackOpts, len: u64, pace: &Pace) -> bool {
+    use sevenz_rust2::encoder_options::{AesEncoderOptions, Lzma2Options};
+    let mut methods: Vec<sevenz_rust2::EncoderConfiguration> = Vec::new();
+    if !o.password.is_empty() {
+        methods.push(AesEncoderOptions::new(sevenz_rust2::Password::from(o.password.as_str())).into());
+    }
+    let (threads, block) = lzma_threads(o.level, memory::free_memory());
+    let many = o.level > 0 && threads > 1 && len > block;
+    methods.push(if o.level == 0 {
+        sevenz_rust2::EncoderMethod::COPY.into()
+    } else if many {
+        let mut l = Lzma2Options::from_level_mt(o.level, threads, block);
+        l.set_cancellation(pace.stop.clone());
+        if pace.counts {
+            l.set_progress(pace.coded.clone());
+        }
+        l.into()
+    } else {
+        Lzma2Options::from_level(o.level).into()
+    });
+    w.set_content_methods(methods);
+    many && pace.counts
+}
+
+fn sevenz_add<W: Write + io::Seek>(w: &mut sevenz_rust2::ArchiveWriter<W>, items: &[Item], o: &PackOpts, p: &Progress, pace: &Pace) -> io::Result<()> {
     for it in items {
         cancelled(p)?;
         set_current(p, &it.name);
@@ -1137,13 +1285,14 @@ fn sevenz_add<W: Write + io::Seek>(w: &mut sevenz_rust2::ArchiveWriter<W>, items
         if it.is_dir {
             w.push_archive_entry::<File>(entry, None).map_err(serr)?;
         } else {
-            w.push_archive_entry(entry, Some(Counted { inner: File::open(&it.src)?, p })).map_err(serr)?;
+            let coded = sevenz_methods(w, o, it.len, pace);
+            w.push_archive_entry(entry, Some(Counted { inner: File::open(&it.src)?, p, count: !coded })).map_err(serr)?;
         }
     }
     Ok(())
 }
 
-fn tar_add<W: Write>(b: &mut tar::Builder<W>, items: &[Item], p: &Progress) -> io::Result<()> {
+fn tar_add<W: Write>(b: &mut tar::Builder<W>, items: &[Item], p: &Progress, count: bool) -> io::Result<()> {
     for it in items {
         cancelled(p)?;
         set_current(p, &it.name);
@@ -1155,7 +1304,7 @@ fn tar_add<W: Write>(b: &mut tar::Builder<W>, items: &[Item], p: &Progress) -> i
             b.append_data(&mut h, format!("{}/", it.name), io::empty())?;
         } else {
             h.set_size(it.len);
-            b.append_data(&mut h, &it.name, Counted { inner: File::open(&it.src)?, p })?;
+            b.append_data(&mut h, &it.name, Counted { inner: File::open(&it.src)?, p, count })?;
         }
     }
     Ok(())
@@ -1164,13 +1313,14 @@ fn tar_add<W: Write>(b: &mut tar::Builder<W>, items: &[Item], p: &Progress) -> i
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
     #[derive(Default)]
     struct Progress {
         total: AtomicU64,
         done: AtomicU64,
         cancel: AtomicBool,
+        /// Cancelled once this much is done; 0: never.
+        cancel_at: u64,
     }
 
     impl JobProgress for Progress {
@@ -1178,7 +1328,10 @@ mod tests {
             self.total.store(n, Ordering::Relaxed);
         }
         fn advance(&self, n: u64) {
-            self.done.fetch_add(n, Ordering::Relaxed);
+            let done = self.done.fetch_add(n, Ordering::Relaxed) + n;
+            if self.cancel_at > 0 && done >= self.cancel_at {
+                self.cancel.store(true, Ordering::Relaxed);
+            }
         }
         fn cancelled(&self) -> bool {
             self.cancel.load(Ordering::Relaxed)
@@ -1250,6 +1403,128 @@ mod tests {
             }
         }
         let _ = fs::remove_dir_all(&base);
+    }
+
+    /// Files of several blocks, coded on threads: the same comes back, the progress ends at the
+    /// job's total, and a cancelled job leaves nothing behind.
+    #[test]
+    fn large_files_on_threads() {
+        host();
+        let base = std::env::temp_dir().join(format!("sc_arc_large_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        fs::create_dir_all(base.join("src")).unwrap();
+        let mut x = 7u32;
+        let piece: Vec<u8> = (0..50_021)
+            .map(|_| {
+                x = x.wrapping_mul(1664525).wrapping_add(1013904223);
+                (x >> 24) as u8
+            })
+            .collect();
+        let big: Vec<u8> = piece.iter().copied().cycle().take((36 << 20) + 5).collect();
+        fs::write(base.join("src/big.bin"), &big).unwrap();
+        fs::write(base.join("src/small.txt"), b"small").unwrap();
+        assert_eq!(lzma_threads(1, 64 << 30).1, 16 << 20);
+        let cores = std::thread::available_parallelism().map_or(1, |n| n.get()).min(8) as u32;
+        assert_eq!([64 << 30, 1 << 30, 100 << 20, 0].map(|free| lzma_threads(6, free).0), [cores, cores.min(2), 1, 1]);
+        assert_eq!(lzma_threads(9, 64 << 30).0, 1);
+        assert!(memory::free_memory() > 0);
+        for (f, pw) in [(SevenZ, ""), (SevenZ, "secret"), (TarXz, ""), (Xz, "")] {
+            let what = format!("{}{pw}", f.ext());
+            let src = [base.join(if f.single() { "src/big.bin" } else { "src" })];
+            let arc = base.join(format!("t{pw}.{}", f.ext()));
+            let o = PackOpts { format: f, level: 1, password: pw.into(), volumes: Volumes::One };
+            let p = Progress::default();
+            pack(&src, &arc, &o, &p).unwrap_or_else(|e| panic!("{what}: {e}"));
+            assert_eq!(p.done.load(Ordering::Relaxed), p.total.load(Ordering::Relaxed), "{what}");
+            let pwo = (!pw.is_empty()).then_some(pw);
+            let check = |sub: &str| {
+                let out = base.join(sub);
+                extract(&arc, "", &[], Some(&out), pwo, &Progress::default()).unwrap_or_else(|e| panic!("{what} {sub}: {e}"));
+                let got = fs::read(out.join(if f.single() { stem(&arc) } else { "src/big.bin".into() })).unwrap();
+                assert!(got == big, "{what} {sub}");
+                fs::remove_dir_all(&out).unwrap();
+            };
+            check("out");
+            if !f.single() && pw.is_empty() {
+                let p = Progress::default();
+                modify(&arc, &["src/small.txt".into()], &[base.join("src/small.txt")], "", pwo, &p).unwrap_or_else(|e| panic!("{what} modify: {e}"));
+                assert_eq!(p.done.load(Ordering::Relaxed), 5, "{what} modify");
+                check("modified");
+            }
+            fs::remove_file(&arc).unwrap();
+            let p = Progress { cancel_at: 1 << 20, ..Default::default() };
+            let e = pack(&src, &arc, &o, &p).expect_err(&what);
+            assert_eq!(e.kind(), io::ErrorKind::Interrupted, "{what}: {e}");
+            assert_eq!(fs::read_dir(&base).unwrap().count(), 1, "{what}: only the sources are left");
+        }
+        fs::remove_dir_all(&base).unwrap();
+    }
+
+    /// Cancelled in the middle of a file: the job ends, in every format, packing and unpacking.
+    #[test]
+    fn cancelled_midway() {
+        host();
+        let base = std::env::temp_dir().join(format!("sc_arc_stop_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        fs::create_dir_all(base.join("src")).unwrap();
+        // Noise: some formats count the packed bytes.
+        let mut x = 7u32;
+        let big: Vec<u8> = std::iter::repeat_with(|| {
+            x ^= x << 13;
+            x ^= x >> 17;
+            x ^= x << 5;
+            x as u8
+        })
+        .take(3 << 20)
+        .collect();
+        fs::write(base.join("src/a.bin"), &big).unwrap();
+        fs::write(base.join("src/b.txt"), b"b").unwrap();
+        for f in PACK {
+            let src = [base.join(if f.single() { "src/a.bin" } else { "src" })];
+            let arc = base.join(format!("t.{}", f.ext()));
+            let o = PackOpts { format: f, level: 1, password: String::new(), volumes: Volumes::One };
+            let stop = || Progress { cancel_at: 100_000, ..Default::default() };
+            let e = pack(&src, &arc, &o, &stop()).expect_err(f.ext());
+            assert_eq!(e.kind(), io::ErrorKind::Interrupted, "{}: {e}", f.ext());
+            assert!(!arc.exists(), "{}", f.ext());
+            pack(&src, &arc, &o, &Progress::default()).unwrap();
+            let e = extract(&arc, "", &[], Some(&base.join("out")), None, &stop()).expect_err(f.ext());
+            assert_eq!(e.kind(), io::ErrorKind::Interrupted, "{} out: {e}", f.ext());
+            fs::remove_file(&arc).unwrap();
+        }
+        fs::remove_dir_all(&base).unwrap();
+    }
+
+    /// One file of a 7z whose files share a block: the ones before it are decoded for nothing,
+    /// and that can be cancelled too.
+    #[test]
+    fn one_file_of_a_solid_7z() {
+        host();
+        let base = std::env::temp_dir().join(format!("sc_arc_solid_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        fs::create_dir_all(&base).unwrap();
+        let arc = base.join("s.7z");
+        let names = ["d/a.txt", "d/b.txt", "d/c.txt"];
+        let mut w = sevenz_rust2::ArchiveWriter::new(File::create(&arc).unwrap()).unwrap();
+        for block in 0..2 {
+            let entries = names.iter().map(|n| sevenz_rust2::ArchiveEntry::new_file(&format!("{block}{n}"))).collect();
+            let data: Vec<sevenz_rust2::SourceReader<&[u8]>> = names.iter().map(|n| n.as_bytes().into()).collect();
+            w.push_archive_entries(entries, data).unwrap();
+        }
+        w.finish().unwrap();
+        for n in names {
+            let (out, p) = (base.join("out"), Progress::default());
+            extract(&arc, "1d", &[format!("1{n}")], Some(&out), None, &p).unwrap();
+            assert_eq!(fs::read_dir(&out).unwrap().count(), 1);
+            assert_eq!(fs::read(out.join(&n[2..])).unwrap(), n.as_bytes());
+            assert_eq!(p.done.load(Ordering::Relaxed), p.total.load(Ordering::Relaxed));
+            fs::remove_dir_all(&out).unwrap();
+        }
+        let p = Progress { cancel: true.into(), ..Default::default() };
+        let e = extract(&arc, "1d", &["1d/c.txt".into()], Some(&base.join("out")), None, &p).unwrap_err();
+        assert_eq!(e.kind(), io::ErrorKind::Interrupted, "{e}");
+        assert!(!base.join("out").exists());
+        fs::remove_dir_all(&base).unwrap();
     }
 
     #[test]

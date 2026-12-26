@@ -3,11 +3,12 @@
 mod archive;
 mod cache;
 mod chrome;
-mod clip;
 mod columns;
 #[cfg_attr(windows, path = "shellmenu_windows.rs")]
 #[cfg_attr(not(windows), path = "shellmenu_linux.rs")]
 mod shellmenu;
+#[cfg(test)]
+mod shots;
 mod speedtest;
 mod copy;
 mod discover;
@@ -26,6 +27,8 @@ mod locks;
 mod multirename;
 mod ops;
 mod panel;
+mod peek;
+mod pics;
 mod plugin;
 mod presets;
 mod plugins;
@@ -55,14 +58,6 @@ use settings::Settings;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
-/// Screenshot window size: SLOPPYDISK_SHOT_SIZE=<w>x<h>, else 1280x820.
-fn shot_size() -> (f32, f32) {
-    std::env::var("SLOPPYDISK_SHOT_SIZE").ok().and_then(|s| {
-        let (w, h) = s.split_once('x')?;
-        Some((w.trim().parse().ok()?, h.trim().parse().ok()?))
-    }).unwrap_or((1280.0, 820.0))
-}
-
 /// The drive bar: drive letters, then the extensions' roots (devices, servers...).
 fn all_roots() -> Vec<(String, PathBuf)> {
     util::roots().into_iter().chain(plugin::roots()).collect()
@@ -71,22 +66,10 @@ fn all_roots() -> Vec<(String, PathBuf)> {
 fn main() -> Result<(), guirust::Error> {
     util::create_app_dirs();
     update::startup();
-    // Headless screenshot of the first screen (tests, docs): SLOPPYDISK_SHOT=<file.png>.
-    if let Some(out) = std::env::var_os("SLOPPYDISK_SHOT") {
-        let mut h = guirust::testing::Harness::new(App::new(), shot_size());
-        h.step();
-        h.save_png(std::path::Path::new(&out));
-        return Ok(());
-    }
-    // Scripted UI walk-through, one screenshot per step: SLOPPYDISK_SHOTS=<dir>.
-    if let Some(dir) = std::env::var_os("SLOPPYDISK_SHOTS") {
-        shots(std::path::Path::new(&dir));
-        return Ok(());
-    }
     drives::watch(plugin::notify);
-    update::auto();
     let opts = guirust::Options {
         title: util::APP_NAME.into(),
+        app_id: Some("sloppydisk".into()),
         size: (1280.0, 820.0),
         min_size: Some((720.0, 420.0)),
         // Our own title bar and border (chrome.rs) so the frame follows the style.
@@ -100,6 +83,8 @@ fn main() -> Result<(), guirust::Error> {
     let start = std::env::args().nth(1);
     guirust::run(opts, move |_| {
         let mut app = App::new();
+        update::set_period(app.settings.update_days);
+        update::auto();
         if let Some(s) = start {
             #[cfg(not(windows))]
             let s = util::path_of(&s).map_or(s, |p| p.to_string_lossy().into_owned());
@@ -109,441 +94,16 @@ fn main() -> Result<(), guirust::Error> {
     })
 }
 
-/// The main window, plus each open dialog's own window as "<name>_<id>.png".
-fn save_shot(h: &mut guirust::testing::Harness<App>, path: &std::path::Path) {
-    h.save_png(path);
-    let stem = path.with_extension("");
-    INLINE.store(false, std::sync::atomic::Ordering::Relaxed);
-    for id in h.app.window_ids() {
-        h.save_window_png(id, &std::path::PathBuf::from(format!("{}_{id}.png", stem.display())));
-    }
-    INLINE.store(true, std::sync::atomic::Ordering::Relaxed);
-}
-
-/// Shots: dialogs draw in the main window, where the harness sends its keys.
+/// Tests: dialogs draw in the main window, where the harness sends its keys.
+#[cfg(test)]
 static INLINE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
-/// Dialogs in their own OS windows (off only while shots drive them by keys).
+/// Dialogs in their own OS windows.
 pub fn detached() -> bool {
-    !INLINE.load(std::sync::atomic::Ordering::Relaxed)
-}
-
-fn shots(dir: &std::path::Path) {
-    INLINE.store(true, std::sync::atomic::Ordering::Relaxed);
-    use guirust::input::Mods;
-    let mut h = guirust::testing::Harness::new(App::new(), shot_size());
-    h.step();
-    // Enter goes through the key table (Open), cursor on [..].
-    let start = h.app.panels[0].path.clone();
-    if let Some(up) = start.parent().map(|p| p.to_path_buf()) {
-        h.app.active = 0;
-        h.app.panels[0].move_cursor(isize::MIN / 2, false);
-        h.named(NamedKey::Enter);
-        assert_eq!(h.app.panels[0].path, up, "Enter opens [..]");
-        let _ = h.app.panels[0].load(&start, None);
-        h.step();
-    }
-    for _ in 0..3 {
-        h.named(NamedKey::ArrowDown);
-    }
-    h.named(NamedKey::Insert);
-    h.named(NamedKey::Insert);
-    save_shot(&mut h, &dir.join("s1_cursor_marks.png"));
-    h.named(NamedKey::F7);
-    h.type_text("new_dir");
-    save_shot(&mut h, &dir.join("s2_mkdir.png"));
-    h.named(NamedKey::Escape);
-    h.app.close_windows();
-    h.key(Key::Character("q".into()), Mods { ctrl: true, ..Default::default() });
-    save_shot(&mut h, &dir.join("s3_quickview.png"));
-    h.named(NamedKey::Escape);
-    h.app.close_windows();
-    h.named(NamedKey::F9);
-    h.step();
-    h.save_viewport_png("prefs", (760.0, 600.0), &dir.join("s4_prefs.png"));
-    let lang = i18n::display_name(&h.app.settings.lang);
-    let at = h.viewport_text_rects("prefs", (760.0, 600.0), &lang)[0].center();
-    h.viewport_click("prefs", (760.0, 600.0), at);
-    let shown = h.viewport_text_rects("prefs", (760.0, 600.0), &lang);
-    assert!(shown.len() > 1 && shown.iter().all(|r| r.bottom() <= 600.0), "the list of languages is open and inside: {shown:?}");
-    h.viewport_click("prefs", (760.0, 600.0), at);
-    // The drives of the IO page arrive from a thread.
-    speedtest::rows();
-    std::thread::sleep(std::time::Duration::from_secs(1));
-    for tab in 1..7 {
-        h.app.prefs_tab = tab;
-        h.save_viewport_png("prefs", (760.0, 600.0), &dir.join(format!("s4_prefs_{tab}.png")));
-    }
-    h.app.prefs_tab = 7;
-    h.save_viewport_png("prefs", (760.0, 600.0), &dir.join("s12_rules.png"));
-    h.app.prefs_tab = ABOUT_TAB;
-    h.save_viewport_png("prefs", (760.0, 600.0), &dir.join("s12a_about.png"));
-    // Extension pages follow the app's own (the archive extension has one).
-    h.app.prefs_tab = 9;
-    h.save_viewport_png("prefs", (760.0, 600.0), &dir.join("s12b_ext_page.png"));
-    // Without the archive extension an archive is a plain file and packing is not offered.
-    let keep = h.app.settings.ext_disabled.clone();
-    plugin::set_disabled(&["archive".to_string()]);
-    assert!(!archive::is_archive(std::path::Path::new("x.zip")), "zip without extension");
-    assert!(App::command("pack").is_none(), "pack without extension");
-    plugin::set_disabled(&keep);
-    assert!(archive::is_archive(std::path::Path::new("x.tar.gz")), "tar.gz with extension");
-    h.app.prefs_tab = 0;
-    // Esc goes to the prefs window's own viewport; close it directly.
-    h.app.prefs_open = false;
-    h.step();
-    h.click(pos(22.0, 41.0)); // "Files" menu
-    save_shot(&mut h, &dir.join("s5_menu.png"));
-    h.named(NamedKey::Escape);
-    // The shell's context menu, read out and drawn by the app; Esc closes it.
-    h.move_to(pos(300.0, 300.0));
-    h.app.shell_menu = Some(vec![std::env::current_exe().unwrap()]);
-    h.step();
-    h.step();
-    assert!(h.app.ctx.as_ref().and_then(|m| m.shell.as_ref()).is_some_and(|s| s.items.is_empty() != cfg!(windows)), "shell menu entries");
-    save_shot(&mut h, &dir.join("s5b_context_menu.png"));
-    h.named(NamedKey::Escape);
-    assert!(h.app.ctx.is_none(), "Esc closes the context menu");
-    // Texts: the app's from data/langs/<code>/core.lang, an extension's from its own folder.
-    i18n::load("hu");
-    assert_eq!(i18n::tr("name"), "Név", "core text");
-    assert_eq!(i18n::tr("rec_name"), "Helyreállítás", "extension text");
-    i18n::load(&h.app.settings.lang);
-    // An extension view in a window of its own.
-    h.app.apply_outcome(plugin::Outcome::Window(Box::new(plugins::ini::TextPane::new("ext.txt".into(), Arc::new(Mutex::new(Some("window".into())))))));
-    h.step();
-    assert_eq!(h.app.ext_windows.len(), 1, "extension window opened");
-    h.save_viewport_png("ext:1", (760.0, 600.0), &dir.join("s5c_ext_window.png"));
-    h.app.ext_windows.clear();
-    h.app.close_windows();
-    // Terminal column, then a widened first column (dragged splitter).
-    h.app.run_cmd(Cmd::Terminal);
-    for _ in 0..10 {
-        std::thread::sleep(std::time::Duration::from_millis(100));
-        h.step();
-    }
-    save_shot(&mut h, &dir.join("s6_terminal.png"));
-    let x = 1280.0 / 3.0;
-    h.drag(pos(x, 400.0), pos(x + 180.0, 400.0));
-    h.step();
-    save_shot(&mut h, &dir.join("s7_split.png"));
-    // Many tabs in the third column: they shrink and wrap inside it.
-    let exe = std::env::current_exe().unwrap_or_default();
-    // The hex editor is a native extension now (extensions/hex): opened through it.
-    if let Some(hex) = plugin::all().iter().find(|p| p.id() == "hex") {
-        let rp = h.repaint_handle();
-        for _ in 0..5 {
-            let ctx = plugin::Ctx { file: Some(&exe), dir: &exe, other: &exe, selected: &[], repaint: &rp };
-            if let plugin::Outcome::Pane(v) = hex.run("open", &ctx) {
-                h.app.side.push(plugin::Tab::Pane(v));
-            }
-        }
-    }
-    h.app.side_tab = h.app.side.len().saturating_sub(1);
-    h.step();
-    save_shot(&mut h, &dir.join("s7b_tabs.png"));
-    h.app.side.truncate(1);
-    // The network test benches (extensions/websocket, extensions/sockets).
-    for (id, cmd, shot) in [("websocket", "open", "s7c_websocket.png"), ("sockets", "open", "s7d_sockets.png"), ("apitest", "open", "s7e_apitest.png"), ("remote", "new", "s7f_remote.png")] {
-        let Some(ws) = plugin::all().into_iter().find(|p| p.id() == id) else { continue };
-        let rp = h.repaint_handle();
-        let ctx = plugin::Ctx { file: None, dir: &exe, other: &exe, selected: &[], repaint: &rp };
-        if let plugin::Outcome::Pane(v) = ws.run(cmd, &ctx) {
-            h.app.side.push(plugin::Tab::Pane(v));
-            h.app.side_tab = h.app.side.len() - 1;
-            h.step();
-            save_shot(&mut h, &dir.join(shot));
-        }
-        h.app.side.truncate(1);
-    }
-    h.app.side_tab = 0;
-    h.app.run_cmd(Cmd::Terminal);
-    h.step();
-    // Do not leave the dragged widths in the ini.
-    h.app.settings.split3 = [1.0 / 3.0, 2.0 / 3.0];
-    h.app.settings.save();
-    // Shift selection: Home, then Shift+Down x4 marks four rows (not [..]).
-    h.named(NamedKey::Home);
-    let sh = Mods { shift: true, ..Default::default() };
-    for _ in 0..4 {
-        h.key(Key::Named(NamedKey::ArrowDown), sh);
-    }
-    h.step();
-    save_shot(&mut h, &dir.join("s9_shift.png"));
-    // Copy engine: files that already exist wait for a decision while the rest is copied, then the summary.
-    let base = std::env::temp_dir().join("sc_shots_copy");
-    let _ = std::fs::remove_dir_all(&base);
-    let (src, dst) = (base.join("src"), base.join("dst"));
-    let _ = std::fs::create_dir_all(&src);
-    let _ = std::fs::create_dir_all(&dst);
-    for i in 0..6 {
-        let _ = std::fs::write(src.join(format!("file{i}.txt")), vec![b'x'; 1000 * (i + 1)]);
-    }
-    let _ = std::fs::write(dst.join("file2.txt"), b"older and smaller");
-    let _ = std::fs::write(dst.join("file4.txt"), b"other");
-    let _ = h.app.panels[0].load(&src, None);
-    let _ = h.app.panels[1].load(&dst, None);
-    // A drive chip goes to the other panel's folder when it is on that drive.
-    if let Some(root) = src.ancestors().last().map(Path::to_path_buf) {
-        let keep = h.app.settings.drive_paths.clone();
-        h.app.drive_click(1, root);
-        h.app.settings.drive_paths = keep;
-        assert_eq!(h.app.panels[1].path, h.app.panels[0].path, "drive click");
-        let _ = h.app.panels[1].load(&dst, None);
-    }
-    h.app.active = 0;
-    h.app.panels[0].mark_where(true, true);
-    h.app.run_cmd(Cmd::Copy);
-    h.step();
-    h.named(NamedKey::Enter);
-    for _ in 0..20 {
-        std::thread::sleep(std::time::Duration::from_millis(50));
-        h.step();
-    }
-    save_shot(&mut h, &dir.join("s10_conflict.png"));
-    // The jobs window while the copy waits for the decision, a second copy in the queue table.
-    let _ = std::fs::create_dir_all(base.join("dst2"));
-    h.app.jobs.add_transfer(ops::JobKind::Copy, job_label(&[src.join("file0.txt")]), vec![src.join("file0.txt")], base.join("dst2"), h.app.rules.current().clone());
-    h.step();
-    std::thread::sleep(std::time::Duration::from_millis(100));
-    h.step();
-    h.save_viewport_png(jobs::VIEWPORT, (980.0, 640.0), &dir.join("s10b_jobs.png"));
-    // Quit while a job runs: the warning, then Esc keeps the app running.
-    h.app.request_quit();
-    h.step();
-    save_shot(&mut h, &dir.join("s10c_quit.png"));
-    assert!(matches!(h.app.modal, Modal::Quit { n } if n > 0) && !h.app.quit, "quit warning not shown");
-    h.named(NamedKey::Escape);
-    h.app.close_windows();
-    h.step();
-    assert!(!h.app.quit && matches!(h.app.modal, Modal::None), "Esc must cancel the quit");
-    h.app.jobs.answer_first(copy::Act::Skip, true);
-    for _ in 0..20 {
-        std::thread::sleep(std::time::Duration::from_millis(50));
-        h.step();
-    }
-    save_shot(&mut h, &dir.join("s11_summary.png"));
-    h.app.summary = None;
-    // An extension window still working (a scan) also stops the quit.
-    struct Busy;
-    impl plugin::Pane for Busy {
-        fn title(&self) -> String {
-            "Scan E:".into()
-        }
-        fn ui(&mut self, _: &mut Ui) {}
-        fn busy(&self) -> bool {
-            true
-        }
-    }
-    h.app.apply_outcome(plugin::Outcome::Window(Box::new(Busy)));
-    h.app.request_quit();
-    h.step();
-    assert!(matches!(h.app.modal, Modal::Quit { n: 1 }) && !h.app.quit, "busy extension window must stop the quit");
-    h.save_viewport_png("win:modal", (460.0, 300.0), &dir.join("s11b_quit_busy.png"));
-    h.app.close_windows();
-    h.app.ext_windows.clear();
-    let _ = std::fs::remove_dir_all(&base);
-    // Extensions: HEX editor on a small binary file, then the network folder.
-    let hex_dir = std::env::temp_dir().join("sc_shots_hex");
-    let _ = std::fs::create_dir_all(&hex_dir);
-    let bytes: Vec<u8> = b"MZ\x90\x00Sloppy Disk HEX demo\x00\x01\x02\xfe\xff".iter().copied().chain(0u8..=255).collect();
-    let _ = std::fs::write(hex_dir.join("demo.bin"), &bytes);
-    let act = h.app.active;
-    let _ = h.app.panels[act].load(&hex_dir, Some("demo.bin"));
-    let by_id = |id: &str| plugin::all().iter().position(|p| p.id() == id);
-    if let Some(i) = by_id("hex") {
-        h.app.run_cmd(Cmd::Plugin(i, 0));
-    }
-    h.step();
-    h.step();
-    save_shot(&mut h, &dir.join("s13_hex.png"));
-    h.app.side.clear();
-    if let Some(i) = by_id("network") {
-        h.app.run_cmd(Cmd::Plugin(i, 0));
-    }
-    h.step();
-    save_shot(&mut h, &dir.join("s14_net.png"));
-    // The servers list: its "New connection..." row opens the connection form.
-    let back = h.app.panels[h.app.active].path.clone();
-    if h.app.act().load(std::path::Path::new("remote:"), None).is_ok() {
-        h.step();
-        save_shot(&mut h, &dir.join("s14b_servers.png"));
-        let last = h.app.act().entries.len().saturating_sub(1);
-        h.app.act().cursor = last;
-        h.app.open_current();
-        h.step();
-        h.step();
-        save_shot(&mut h, &dir.join("s14c_new_server.png"));
-        h.app.side.clear();
-        let _ = h.app.act().load(&back, None);
-        h.step();
-    }
-    let _ = std::fs::remove_dir_all(&hex_dir);
-    // Keys and tools on a folder of sample files.
-    let keys_dir = std::env::temp_dir().join("sc_shots_keys");
-    let _ = std::fs::remove_dir_all(&keys_dir);
-    let _ = std::fs::create_dir_all(keys_dir.join("sub").join("deeper"));
-    for i in 0..60 {
-        let ext = ["txt", "jpg", "rs", "exe"][i % 4];
-        let _ = std::fs::write(keys_dir.join(format!("file_{i:02}.{ext}")), vec![b'x'; i * 100]);
-    }
-    let act = h.app.active;
-    let _ = h.app.panels[act].load(&keys_dir, None);
-    h.app.run_cmd(Cmd::Brief);
-    h.step();
-    save_shot(&mut h, &dir.join("s15_brief.png"));
-    h.app.run_cmd(Cmd::Full);
-    h.app.run_cmd(Cmd::QuickFilter(false));
-    h.type_text("_1");
-    h.step();
-    save_shot(&mut h, &dir.join("s16_quickfilter.png"));
-    h.named(NamedKey::Escape);
-    h.app.close_windows();
-    h.type_text("dir /w");
-    h.step();
-    save_shot(&mut h, &dir.join("s17_cmdline.png"));
-    h.named(NamedKey::Escape);
-    h.app.close_windows();
-    let shots: [(Cmd, &str); 6] = [(Cmd::Copy, "s24_copy"), (Cmd::Find, "s18_find"), (Cmd::Tree, "s19_tree"), (Cmd::DriveMenu(0), "s21_drives"), (Cmd::ContextMenu, "s22_context"), (Cmd::Hotlist, "s23_hotlist")];
-    for (c, name) in shots {
-        h.app.panels[act].cursor = 2;
-        h.app.run_cmd(c);
-        h.step();
-        h.step();
-        save_shot(&mut h, &dir.join(format!("{name}.png")));
-        h.named(NamedKey::Escape);
-    h.app.close_windows();
-        h.step();
-    }
-    h.app.run_cmd(Cmd::Find);
-    if let Some(f) = h.app.find.as_mut() {
-        f.tab = 1;
-    }
-    h.step();
-    h.step();
-    save_shot(&mut h, &dir.join("s18b_find_advanced.png"));
-    h.app.find = None;
-    h.app.close_windows();
-    h.app.panels[act].mark_all(true);
-    h.app.run_cmd(Cmd::MultiRename);
-    h.step();
-    h.step();
-    save_shot(&mut h, &dir.join("s20_multirename.png"));
-    h.named(NamedKey::Escape);
-    h.app.close_windows();
-    h.step();
-    h.app.panels[act].mark_all(false);
-    let _ = std::fs::remove_dir_all(&keys_dir);
-    pack_shots(&mut h, dir);
-    // Button bar: right click opens its menu at the pointer.
-    if let Some(&(_, r)) = h.app.tbar_hits.first() {
-        h.right_click(r.center());
-        h.step();
-        save_shot(&mut h, &dir.join("s29_bar_menu.png"));
-        h.named(NamedKey::Escape);
-        h.step();
-    }
-    // Button bar: tooltip (shortcut) on hover, then a button dragged one place left and back.
-    let at = |h: &guirust::testing::Harness<App>, i: usize| h.app.tbar_hits.iter().find(|(j, _)| *j == i).map(|(_, r)| r.center());
-    if let (Some(copy), Some(edit)) = (h.app.tbar.iter().position(|b| b.command_id() == Some("copy")), h.app.tbar.iter().position(|b| b.command_id() == Some("edit"))) {
-        if let (Some(cp), Some(ep)) = (at(&h, copy), at(&h, edit)) {
-            h.move_to(cp);
-            std::thread::sleep(std::time::Duration::from_millis(600));
-            h.move_to(pos(cp.x + 1.0, cp.y));
-            save_shot(&mut h, &dir.join("s30_bar_tooltip.png"));
-            h.drag(cp, ep);
-            h.step();
-            save_shot(&mut h, &dir.join("s31_bar_moved.png"));
-            if let (Some(c2), Some(e2)) = (at(&h, edit), at(&h, copy)) {
-                h.drag(e2, c2);
-                h.step();
-            }
-        }
-    }
-}
-
-/// Alt+F5 driven by keys: the file name typed over, volumes picked, then the archive
-/// checked on disk; Alt+Shift+F5 tests and only then deletes the originals.
-fn pack_shots(h: &mut guirust::testing::Harness<App>, dir: &Path) {
-    use guirust::input::Mods;
-    let base = std::env::temp_dir().join(format!("sc_shots_pack_{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&base);
-    let (src, dst) = (base.join("src"), base.join("dst"));
-    std::fs::create_dir_all(&src).unwrap();
-    std::fs::create_dir_all(&dst).unwrap();
-    // Incompressible, so 3 MB of data needs several 1 MB volumes.
-    let mut x: u32 = 2463534242;
-    let noise: Vec<u8> = (0..3_000_000).map(|_| { x ^= x << 13; x ^= x >> 17; x ^= x << 5; x as u8 }).collect();
-    std::fs::write(src.join("data.bin"), &noise).unwrap();
-    std::fs::write(src.join("notes.txt"), b"pack me").unwrap();
-    h.app.active = 0;
-    h.app.panels[0].load(&src, None).unwrap();
-    h.app.panels[1].load(&dst, None).unwrap();
-    h.app.panels[0].mark_all(true);
-    let alt = Mods { alt: true, ..Default::default() };
-    h.key(Key::Named(NamedKey::F5), alt);
-    h.step();
-    let Modal::Pack { dir: d, name, .. } = &h.app.modal else { panic!("Alt+F5 opens the pack dialog") };
-    assert_eq!(PathBuf::from(d), dst, "the folder is the other panel's");
-    assert_eq!(name, &format!("src.{}", archive::pack_formats()[0].ext), "the file name is separate from the folder");
-    // The name field has the focus: Ctrl+A and typing renames the archive.
-    h.key(Key::Character("a".into()), Mods { ctrl: true, ..Default::default() });
-    h.type_text("backup.zip");
-    h.step();
-    let Modal::Pack { name, format, vol, .. } = &mut h.app.modal else { unreachable!() };
-    assert_eq!(name, "backup.zip", "typed into the file name field");
-    *format = "zip".into();
-    vol.mode = 1;
-    vol.size = "1".into();
-    h.step();
-    save_shot(h, &dir.join("s25_pack.png"));
-    h.named(NamedKey::Enter);
-    let wait = |h: &mut guirust::testing::Harness<App>| {
-        for _ in 0..200 {
-            std::thread::sleep(std::time::Duration::from_millis(25));
-            h.step();
-            if h.app.jobs.labels().is_empty() {
-                break;
-            }
-        }
-    };
-    wait(h);
-    let vols: Vec<PathBuf> = (1..=3).map(|i| dst.join(format!("backup.zip.{i:03}"))).collect();
-    let lens: Vec<u64> = vols.iter().map(|v| std::fs::metadata(v).map_or(0, |m| m.len())).collect();
-    assert!(lens[0] == 1 << 20 && lens[1] == 1 << 20 && (1..=1 << 20).contains(&lens[2]) && !dst.join("backup.zip.004").exists(), "1 MB volumes: {lens:?}");
-    assert!(archive::is_archive(&vols[0]) && !archive::is_archive(&vols[1]), "a split archive opens by its first volume");
-    assert!(archive::list(&vols[0], None).unwrap().iter().any(|e| e.name == "data.bin" && e.size == 3_000_000));
-    assert!(src.join("data.bin").exists(), "packing keeps the originals");
-    // Separate archives of 2 MB, moved: the 3 MB file cannot fit, so nothing is deleted.
-    h.app.panels[0].mark_all(true);
-    h.key(Key::Named(NamedKey::F5), Mods { alt: true, shift: true, ..Default::default() });
-    h.step();
-    let Modal::Pack { format, vol, move_files, .. } = &mut h.app.modal else { panic!("Alt+Shift+F5 opens the pack dialog") };
-    assert!(*move_files, "Alt+Shift+F5 moves");
-    *format = "zip".into();
-    vol.mode = 2;
-    vol.size = "2".into();
-    h.step();
-    h.step();
-    save_shot(h, &dir.join("s25b_pack_separate.png"));
-    h.named(NamedKey::Enter);
-    wait(h);
-    assert!(src.join("data.bin").exists() && !dst.join("src_001.zip").exists(), "a file over the limit stops the job");
-    // Smaller than the limit: packed, tested, then the originals go.
-    std::fs::remove_file(src.join("data.bin")).unwrap();
-    h.app.panels[0].load(&src, None).unwrap();
-    h.app.panels[0].mark_all(true);
-    h.key(Key::Named(NamedKey::F5), Mods { alt: true, shift: true, ..Default::default() });
-    h.step();
-    let Modal::Pack { format, name, .. } = &mut h.app.modal else { unreachable!() };
-    *format = "zip".into();
-    *name = "moved.zip".into();
-    h.named(NamedKey::Enter);
-    wait(h);
-    assert!(dst.join("moved.zip").is_file() && !src.join("notes.txt").exists(), "moved into a tested archive");
-    h.app.summary = None;
-    h.app.message = None;
-    let _ = std::fs::remove_dir_all(&base);
+    #[cfg(test)]
+    return !INLINE.load(std::sync::atomic::Ordering::Relaxed);
+    #[cfg(not(test))]
+    true
 }
 
 /// What a job could not do.
@@ -915,20 +475,7 @@ enum BarHit {
     Menu(usize),
 }
 
-/// The window files are dragged out of, as the `drag` crate wants it.
-#[cfg(windows)]
-struct DragOwner(std::num::NonZeroIsize);
-
-#[cfg(windows)]
-impl raw_window_handle::HasWindowHandle for DragOwner {
-    fn window_handle(&self) -> Result<raw_window_handle::WindowHandle<'_>, raw_window_handle::HandleError> {
-        let h = raw_window_handle::Win32WindowHandle::new(self.0);
-        // SAFETY: the HWND of a live window; the drag blocks the thread that owns it.
-        Ok(unsafe { raw_window_handle::WindowHandle::borrow_raw(h.into()) })
-    }
-}
-
-/// Clipboard work waiting for a `Ui`.
+/// Clipboard work waiting for a `Frame`.
 enum ClipReq {
     Set(Vec<PathBuf>, bool),
     Paste,
@@ -985,6 +532,8 @@ struct App {
     cmd_caret: Option<usize>,
     /// Ctrl+Q: (panel side the preview covers, the extension that shows it and its view).
     qv: Option<(usize, Option<ViewOf>)>,
+    /// What the quick view shows from inside an archive.
+    peek: peek::Peek,
     keymap: Vec<Vec<keys::Combo>>,
     /// Preferences shortcut capture: ACTIONS index waiting for a key press.
     capture: Option<usize>,
@@ -1026,8 +575,9 @@ struct App {
 
 /// Where the panels of a test start: an empty folder, never the sources or the user's own
 /// files, so that a test that goes wrong has nothing to rename or delete.
+#[cfg(test)]
 fn test_dir() -> PathBuf {
-    let d = std::env::temp_dir().join(format!("sc_start_{}", std::process::id()));
+    let d = std::env::temp_dir().join("sc_start");
     let _ = std::fs::create_dir_all(&d);
     d
 }
@@ -1038,10 +588,11 @@ impl App {
         plugin::set_disabled(&settings.ext_disabled);
         i18n::load(&settings.lang);
         theme::load(&settings.style);
-        let saved = |i: usize| settings.paths.get(i).map(PathBuf::from).filter(|p| p.is_dir());
-        let (left, right) = if cfg!(test) {
-            (test_dir(), test_dir())
-        } else {
+        #[cfg(test)]
+        let (left, right) = (test_dir(), test_dir());
+        #[cfg(not(test))]
+        let (left, right) = {
+            let saved = |i: usize| settings.paths.get(i).map(PathBuf::from).filter(|p| p.is_dir());
             (saved(0).unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| util::home())), saved(1).unwrap_or_else(util::home))
         };
         let mut app = App {
@@ -1082,6 +633,7 @@ impl App {
             cmdline: String::new(),
             cmd_caret: None,
             qv: None,
+            peek: Default::default(),
             jobs: jobs::Jobs::default(),
             summary: None,
             rules: copy::RuleBook::load(),
@@ -1203,7 +755,8 @@ impl App {
         }
     }
 
-    /// Shots: the dialog windows get no key presses from the harness.
+    /// The dialog windows get no key presses from the harness.
+    #[cfg(test)]
     fn close_windows(&mut self) {
         self.modal = Modal::None;
         self.find = None;
@@ -1305,14 +858,11 @@ impl App {
         } else if e.is_dir || (arc.is_none() && archive::is_archive(&path)) {
             // Enter on an archive opens it like a folder.
             let _ = p.load(&path, None);
-        } else if let Some((file, inner, pw)) = arc {
+        } else if let Some((file, _, pw)) = arc {
             // Inside an archive: extract to a temp folder in the background, then open.
-            let Some(item) = archive::inner_name(&file, &path) else { return };
-            let tmp = std::env::temp_dir().join("sloppydisk").join(archive::stem(&file));
+            let tmp = util::temp_root().join(archive::stem(&file));
             let open = Some(tmp.join(name));
-            self.jobs.add(JobKind::Extract, archive::stem(&file), open, move |p| {
-                archive::extract(&file, &inner, &[item], Some(&tmp), pw.as_deref(), p)
-            });
+            self.jobs.add(JobKind::Extract, archive::stem(&file), open, move |p| archive::extract_one(&file, &path, &tmp, pw.as_deref(), p));
         } else {
             let r = util::open_system(&path);
             self.report(r);
@@ -1525,13 +1075,14 @@ impl App {
         let in_arc = self.panels[self.active].arc.is_some();
         match cmd {
             // Archive entries have no file on disk: extract to temp and open.
-            Cmd::View | Cmd::Edit if in_arc => self.open_current(),
+            Cmd::Edit if in_arc => self.open_current(),
+            Cmd::View if in_arc => self.view_in_archive(),
             // Remote: view opens a fetched copy; edit also uploads it again whenever it is saved.
             Cmd::View | Cmd::Edit if remote::is_remote(&self.panels[self.active].path) => {
                 let Some(e) = self.panels[self.active].current().filter(|e| !e.is_dir && !e.is_parent) else { return };
                 let (path, name) = (e.path.clone(), e.name.clone());
                 if cmd == Cmd::Edit {
-                    remote::watch_upload(path.clone());
+                    remote::watch_upload(path.clone(), self.bg_msg.clone());
                 }
                 self.jobs.add(JobKind::Copy, name, Some(remote::temp_path(&path)), remote::fetch(path));
             }
@@ -1985,22 +1536,37 @@ impl App {
         plugin::picture(ext)
     }
 
+    /// Preferences name a program for such files.
+    fn external_viewer(&self, ext: &str) -> bool {
+        self.settings.viewer_use_external && !self.settings.viewer_path.trim().is_empty() && plugin::image(ext)
+    }
+
+    /// F3 in an archive: the quick view for what it can show there, else the same as Enter.
+    fn view_in_archive(&mut self) {
+        let shows = self.act().current().filter(|e| !e.is_dir && peek::fits(e.size)).map(|e| e.ext().to_string());
+        if !shows.is_some_and(|x| self.viewable(&x) && !self.external_viewer(&x)) {
+            self.open_current();
+        } else if self.qv.is_none() {
+            self.qv = Some((self.active ^ 1, None));
+        }
+    }
+
     /// F3: images go to the external viewer from Preferences, if there is one, other
     /// viewable files to the built-in quick view; anything else opens in the OS default application.
     fn view_current(&mut self) {
         let p = &self.panels[self.active];
         let Some(e) = p.current().filter(|e| !e.is_dir) else { return };
         let file = e.path.clone();
-        if !self.viewable(&e.ext) {
+        if !self.viewable(e.ext()) {
             // Video player / text viewer from Preferences, else the OS default.
             let s = &self.settings;
-            let (prog, args) = if VIDEOS.contains(&e.ext.to_lowercase().as_str()) { (&s.video_path, &s.video_args) } else { (&s.text_path, &s.text_args) };
+            let (prog, args) = if VIDEOS.contains(&e.ext().to_lowercase().as_str()) { (&s.video_path, &s.video_args) } else { (&s.text_path, &s.text_args) };
             let r = if prog.trim().is_empty() { util::open_system(&file) } else { extensions::run_program(prog, args, &file, &p.path, &self.panels[self.active ^ 1].path, &[]) };
             self.report(r);
             return;
         }
-        let s = &self.settings;
-        if s.viewer_use_external && !s.viewer_path.trim().is_empty() && plugin::image(&e.ext) {
+        if self.external_viewer(e.ext()) {
+            let s = &self.settings;
             let r = extensions::run_program(&s.viewer_path, &s.viewer_args, &file, &p.path, &self.panels[self.active ^ 1].path, &[]);
             self.report(r);
         } else if self.qv.is_none() {
@@ -2040,17 +1606,19 @@ impl App {
     /// Drag between the panels (drop = copy, Shift = move, onto a folder
     /// row = into it); over another program the OS drag & drop takes the files.
     fn drag_ui(&mut self, f: &mut Frame) {
+        if f.input().dragged.is_some_and(|d| d != guirust::Dragged::Cancelled) {
+            self.panels.iter_mut().for_each(Panel::refresh);
+        }
         let Some((from, paths)) = &self.drag else { return };
         let (from, n) = (*from, paths.len());
         let inp = f.input();
         let (at, down, shift) = (inp.pointer, inp.down[0], inp.mods.shift);
         // Another program's window may also lie over this one.
-        #[cfg(windows)]
         let outside = at.is_none_or(|p| !f.screen().contains(p)) || (f.window.is_some() && util::pointer_on_other_app());
-        #[cfg(windows)]
-        if down && outside && self.panels[from].arc.is_none() {
-            let paths = self.drag.take().map(|d| d.1).unwrap_or_default();
-            self.drag_out(f, paths);
+        // Other programs know only files of the file system. They copy, as a drop here does.
+        if down && outside && self.panels[from].arc.is_none() && paths.iter().all(|p| p.is_absolute()) {
+            f.drag_files(paths, false);
+            self.drag = None;
             return;
         }
         // Within a result list the files come from elsewhere, but it is still the same panel.
@@ -2076,18 +1644,6 @@ impl App {
         self.active = from;
         let kind = if shift { JobKind::Move } else { JobKind::Copy };
         self.open_modal(Modal::Transfer { kind, sources: not_there(&paths, &dest), dest: dest.to_string_lossy().into_owned(), opts: copy::Opts::default() });
-    }
-
-    #[cfg(windows)]
-    fn drag_out(&mut self, f: &Frame, paths: Vec<PathBuf>) {
-        let Some(owner) = f.window.and_then(|w| w.native_handle()).and_then(std::num::NonZeroIsize::new).map(DragOwner) else { return };
-        let icon = util::data_dir("styles").join(".default").join("icons").join("file.png");
-        // Blocks in the OS drag loop until the drop; the target does the copy/move.
-        let r = drag::start_drag(&owner, drag::DragItem::Files(paths), drag::Image::File(icon), |_, _| {}, drag::Options::default());
-        if let Err(e) = r {
-            self.message = Some(e.to_string());
-        }
-        self.panels.iter_mut().for_each(Panel::refresh);
     }
 
     /// Re-runs the automatic preview when the active panel's file changes.
@@ -2892,23 +2448,23 @@ impl App {
     }
 
     /// Find, tree and Multi-Rename windows, and clipboard requests.
-    fn clip_ui(&mut self, ui: &mut Ui) {
+    fn clip_ui(&mut self, f: &Frame) {
         if let Some(req) = self.clip_req.take() {
             match req {
                 ClipReq::Set(paths, cut) => {
-                    if !clip::set(ui, &paths, cut) {
+                    if !f.copy_files(&paths, cut) {
                         self.message = Some(tr("err_clipboard").into());
                     }
                 }
                 ClipReq::Paste => {
-                    if let Some(files) = clip::get(ui) {
+                    if let Some((paths, cut)) = f.files_on_clipboard() {
                         let dest = self.panels[self.active].path.clone();
-                        let kind = if files.cut { JobKind::Move } else { JobKind::Copy };
-                        if files.cut {
+                        let kind = if cut { JobKind::Move } else { JobKind::Copy };
+                        if cut {
                             // Pasted cut files are gone from their place: clear like Explorer.
-                            clip::clear(ui);
+                            f.copy_files(&[], false);
                         }
-                        self.jobs.add_transfer(kind, job_label(&files.paths), files.paths, dest, self.rules.current().clone());
+                        self.jobs.add_transfer(kind, job_label(&paths), paths, dest, self.rules.current().clone());
                     }
                 }
             }
@@ -3663,6 +3219,21 @@ impl App {
                                     donate = true;
                                 }
                             });
+                            // A packaged installation is updated by the system.
+                            if !util::packaged() {
+                                ui.form_row(tr("about_auto"), LW, |ui| {
+                                    let names = update::PERIODS.map(|(_, k)| tr(k));
+                                    let at = update::PERIODS.iter().position(|p| p.0 == s.update_days).unwrap_or(0);
+                                    ui.combo_box("update_days", names[at], look::combo_width(ui, &names, 0.0), |ui| {
+                                        for (i, (days, _)) in update::PERIODS.iter().enumerate() {
+                                            if ui.selectable_value(&mut s.update_days, *days, names[i]).clicked {
+                                                update::set_period(*days);
+                                                s.save();
+                                            }
+                                        }
+                                    });
+                                });
+                            }
                             ui.form_row("", LW, |ui| {
                                 ui.horizontal(|ui| {
                                     if ui.button(tr("about_check")).clicked {
@@ -4098,6 +3669,8 @@ fn summary(sources: &[PathBuf]) -> String {
 
 impl guirust::App for App {
     fn on_exit(&mut self) {
+        self.qv = None;
+        self.peek.close();
         // Extensions clean up (temp caches) before the window goes.
         for p in plugin::all() {
             p.exit();
@@ -4239,7 +3812,7 @@ impl guirust::App for App {
 
         // Every way out goes through request_quit: our close button, the OS close
         // request (Alt+F4, taskbar), and Cmd::Quit (menu, key).
-        if chrome::title_bar(f, util::APP_NAME) || f.input().close_requested {
+        if chrome::title_bar(f, &format!("{} {}", util::APP_NAME, util::VERSION)) || f.input().close_requested {
             self.request_quit();
         }
 
@@ -4279,7 +3852,7 @@ impl guirust::App for App {
             let (panel, now) = (&self.panels[self.active], viewer.as_ref().map(|v| v.0));
             let item = panel.current().filter(|e| !e.is_parent);
             let found = item.and_then(|e| match e.is_dir {
-                false => plugin::viewer_for(&e.ext, now),
+                false => plugin::viewer_for(e.ext(), now),
                 // Not in archives, nor in what extensions list: those are no folders of the file system.
                 true if panel.arc.is_none() && e.path.is_absolute() && !remote::is_remote(&e.path) => plugin::folder_viewer(now),
                 true => None,
@@ -4289,8 +3862,25 @@ impl guirust::App for App {
                 *viewer = Some((id, v));
             }
             if let Some((_, v)) = viewer {
-                v.set(item.filter(|_| qv_shows).map(|e| e.path.as_path()), &f.repaint_handle());
+                let repaint = f.repaint_handle();
+                let file = match (item.filter(|_| qv_shows), &panel.arc) {
+                    (Some(e), Some(arc)) => match self.peek.at(arc, e, &repaint) {
+                        peek::Found::File(file) => Some(file),
+                        peek::Found::Working => None,
+                        peek::Found::Nothing => {
+                            qv_shows = false;
+                            None
+                        }
+                    },
+                    (e, _) => {
+                        self.peek.leave();
+                        e.map(|e| e.path.as_path())
+                    }
+                };
+                v.set(file, &repaint);
             }
+        } else {
+            self.peek.leave();
         }
         // No bottom margin: the gap above the command line is cmdline_gap alone.
         f.central_panel_m(guirust::Margins { left: pad, top: pad, right: pad, bottom: 0.0 }, |ui| {
@@ -4414,7 +4004,7 @@ impl guirust::App for App {
             }
         }
         let rp = f.repaint_handle();
-        f.ui(|ui| self.clip_ui(ui));
+        self.clip_ui(f);
         if detached() {
             self.keep_windows(f);
         } else {
@@ -5409,14 +4999,88 @@ mod find_and_bar_tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// Quick view and F3 in an archive show the file under the cursor, extracted for as long as
+    /// it is looked at.
+    #[test]
+    fn quick_view_inside_an_archive() {
+        INLINE.store(true, std::sync::atomic::Ordering::Relaxed);
+        assert!(plugin::picture("png") && !archive::pack_formats().is_empty(), "build the workspace first");
+        let dir = tree("peek");
+        let pics = dir.join("pics");
+        std::fs::create_dir_all(&pics).unwrap();
+        std::fs::copy(concat!(env!("CARGO_MANIFEST_DIR"), "/src/icon.png"), pics.join("a.png")).unwrap();
+        std::fs::copy(pics.join("a.png"), pics.join("b.png")).unwrap();
+        std::fs::write(pics.join("c.txt"), b"text").unwrap();
+        for (ext, password) in [("zip", ""), ("zip", "secret"), ("7z", ""), ("tar.gz", "")] {
+            let arc = dir.join(format!("x{password}.{ext}"));
+            let o = archive::PackOpts { format: ext.into(), level: 1, password: password.into(), volumes: archive::Volumes::One };
+            archive::pack(std::slice::from_ref(&pics), &arc, &o, &ops::Progress::default()).unwrap();
+            let mut h = guirust::testing::Harness::new(App::new(), (1280.0, 820.0));
+            h.app.settings.viewer_use_external = false;
+            h.app.active = 0;
+            h.app.panels[0].load(&arc.join("pics"), Some("a.png")).unwrap();
+            h.step();
+            assert!(h.app.panels[0].arc.is_some(), "{ext}");
+            let empty = |h: &guirust::testing::Harness<App>| h.texts().iter().any(|t| t == tr("nothing_to_show"));
+            // The picture's own size, told by the view under it.
+            let shown = |h: &guirust::testing::Harness<App>| h.texts().iter().any(|t| t.contains('\u{d7}') && t.contains('%'));
+            let wait = |h: &mut guirust::testing::Harness<App>, what: &str, f: &dyn Fn(&guirust::testing::Harness<App>) -> bool| {
+                for _ in 0..500 {
+                    h.step();
+                    if f(h) {
+                        return;
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(10));
+                }
+                panic!("{ext} {password}: {what}: {:?}", h.texts());
+            };
+            let file = |h: &guirust::testing::Harness<App>| h.app.peek.file().map(Path::to_path_buf);
+            if !password.is_empty() {
+                h.step();
+                assert!(!matches!(h.app.modal, Modal::None), "the panel asks on the way in");
+                h.named(NamedKey::Escape);
+                h.step();
+            }
+            h.named(NamedKey::F3);
+            if !password.is_empty() {
+                wait(&mut h, "locked: nothing, and no question", &|h| empty(h));
+                assert!(matches!(h.app.modal, Modal::None));
+                h.app.panels[0].arc.as_mut().unwrap().password = Some(password.into());
+            }
+            wait(&mut h, "F3 shows it", &|h| shown(h) && !empty(h));
+            assert!(h.app.jobs.is_empty(), "{ext}: no job, no program");
+            let a = file(&h).unwrap();
+            assert!(a.is_file() && a.ends_with("a.png"));
+            let go = |h: &mut guirust::testing::Harness<App>, name: &str| {
+                h.app.panels[0].cursor = h.app.panels[0].entries.iter().position(|e| e.name == name).unwrap();
+                h.step();
+            };
+            go(&mut h, "b.png");
+            assert!(!shown(&h), "the last picture is not the one under the cursor");
+            wait(&mut h, "the next one", &|h| shown(h));
+            let b = file(&h).unwrap();
+            assert!(b != a && b.is_file());
+            wait(&mut h, "the first file goes", &|_| !a.parent().unwrap().exists());
+            go(&mut h, "c.txt");
+            assert!(empty(&h), "no extension shows text files");
+            assert!(file(&h).is_none());
+            // Left before it came: nothing is extracted, or what was goes.
+            go(&mut h, "a.png");
+            let hasty = h.app.peek.file_to_be().unwrap();
+            h.key(Key::Character("q".into()), Mods { ctrl: true, ..Default::default() });
+            h.step();
+            assert!(h.app.qv.is_none());
+            h.app.peek.close();
+            assert!(!hasty.parent().unwrap().exists() && !b.parent().unwrap().exists(), "{ext}: nothing stays");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// Ctrl+Q on a folder shows what an extension tells of it, but not on `..`.
     #[test]
     fn quick_view_of_a_folder() {
         INLINE.store(true, std::sync::atomic::Ordering::Relaxed);
-        if plugin::folder_viewer(None).is_none() {
-            eprintln!("no extension shows folders");
-            return;
-        }
+        assert!(plugin::folder_viewer(None).is_some(), "build the workspace first");
         let dir = tree("quickfolder");
         let mut h = guirust::testing::Harness::new(App::new(), (1280.0, 820.0));
         h.app.active = 0;
@@ -5449,10 +5113,7 @@ mod find_and_bar_tests {
         // Not there: the failed start is what tells that it was meant to run.
         h.app.settings.viewer_path = dir.join("no_such_viewer.exe").to_string_lossy().into_owned();
         for (name, external) in [("p.png", true), ("m.stl", false), ("m.GLB", false)] {
-            if !plugin::viewer_for(name.rsplit('.').next().unwrap(), None).is_some() {
-                eprintln!("no extension shows {name}");
-                continue;
-            }
+            assert!(plugin::viewer_for(name.rsplit('.').next().unwrap(), None).is_some(), "build the workspace first: {name}");
             std::fs::write(dir.join(name), b"x").unwrap();
             (h.app.message, h.app.qv) = (None, None);
             h.app.panels[0].load(&dir, Some(name)).unwrap();
@@ -5517,6 +5178,32 @@ mod find_and_bar_tests {
         h.named(NamedKey::Escape);
         h.step();
         assert!(h.app.find.is_none(), "Esc closes when nothing runs");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Files that leave the window go to the system's drag, only to be copied; what other
+    /// programs cannot read stays.
+    #[test]
+    fn files_are_dragged_out_of_the_window() {
+        let dir = tree("dragout");
+        INLINE.store(true, std::sync::atomic::Ordering::Relaxed);
+        let mut h = guirust::testing::Harness::new(App::new(), (1280.0, 820.0));
+        h.step();
+        h.app.panels[0].load(&dir, Some("a.txt")).unwrap();
+        h.step();
+        h.step();
+        h.app.drag = Some((0, vec!["remote:srv/a.txt".into()]));
+        h.drag(pos(5.0, 5.0), pos(-50.0, 300.0));
+        assert!(h.drags.is_empty());
+        let i = h.app.panels[0].entries.iter().position(|e| e.name == "a.txt").unwrap();
+        let from = h.app.panels[0].row_pos(i);
+        h.drag(from, pos(-50.0, 300.0));
+        assert_eq!(h.drags, [(vec![dir.join("a.txt")], false)]);
+        assert!(h.app.drag.is_none() && matches!(h.app.modal, Modal::None));
+        // The end of the drag rereads the folder.
+        std::fs::write(dir.join("new.txt"), b"").unwrap();
+        h.dragged(guirust::Dragged::Copied);
+        assert!(h.app.panels[0].entries.iter().any(|e| e.name == "new.txt"));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

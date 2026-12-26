@@ -1123,7 +1123,8 @@ impl Jobs {
         }
     }
 
-    /// Answers the first open conflict (scripted walk-through).
+    /// Answers the first open conflict.
+    #[cfg(test)]
     pub fn answer_first(&mut self, act: crate::copy::Act, all: bool) {
         for t in &self.tasks {
             let e = &t.progress.engine;

@@ -73,7 +73,7 @@ pub fn packaged() -> bool {
 
 pub const APP_NAME: &str = "Sloppy Disk";
 /// Shown version; Cargo needs semver, this one is the release name.
-pub const VERSION: &str = "0.90c";
+pub const VERSION: &str = "0.92a";
 pub const AUTHOR: &str = "Tanathy";
 pub const DONATE_URL: &str = "https://ko-fi.com/tanathy";
 

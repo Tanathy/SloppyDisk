@@ -115,6 +115,13 @@ pub fn extract(arc: &Path, base: &str, items: &[String], dest: Option<&Path>, pa
     archiver(arc)?.extract(arc, base, items, dest, password, p)
 }
 
+/// Extracts the file a panel shows as `path` (see `inner_name`) into the folder `dest`.
+pub fn extract_one(arc: &Path, path: &Path, dest: &Path, password: Option<&str>, p: &(dyn sc_api::JobProgress + 'static)) -> io::Result<()> {
+    let Some(item) = inner_name(arc, path) else { return Ok(()) };
+    let base = item.rsplit_once('/').map_or("", |(dir, _)| dir);
+    archiver(arc)?.extract(arc, base, std::slice::from_ref(&item), Some(dest), password, p)
+}
+
 /// Returns the files written (one archive, its volumes, or standalone parts).
 pub fn pack(sources: &[PathBuf], dest: &Path, o: &PackOpts, p: &Progress) -> io::Result<Vec<PathBuf>> {
     let a = archivers().find(|(_, f)| f.pack.iter().any(|pf| pf.ext == o.format)).map(|(a, _)| a).ok_or_else(|| io::Error::other(tr("err_no_archiver")))?;

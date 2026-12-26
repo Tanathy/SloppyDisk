@@ -10,6 +10,8 @@
 
 use image::imageops::FilterType;
 use image::{DynamicImage, GrayImage, RgbImage};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Mutex, OnceLock};
 
 /// A block of the compared version, in its pixels.
 const BLOCK: usize = 8;
@@ -335,8 +337,46 @@ pub fn crop_of(whole: &Shape, part: &Shape) -> Option<[f32; 4]> {
     Some([x as f32 / w, y as f32 / h, (x + tw) as f32 / w, (y + th) as f32 / h])
 }
 
-/// `b` compared with `a` (the image kept); None: not the same picture at all.
-pub fn verdict(a: &Probe, b: &Probe) -> Option<Verdict> {
+/// A picture's channels apart: a stretch of a row is compared eight pixels at once.
+type Planes = [Vec<f32>; 3];
+
+fn planes(px: &[[f32; 3]]) -> Planes {
+    std::array::from_fn(|c| px.iter().map(|p| p[c]).collect())
+}
+
+/// How far `p` is from the closest pixel of a picture (`n` wide) within `shift` of (x, y).
+/// `planes` are made of `px` when first needed.
+fn closest(p: [f32; 3], px: &[[f32; 3]], planes_of: &OnceLock<Planes>, n: usize, shift: usize, (x, y): (usize, usize)) -> f32 {
+    let sum = |a: f32, b: f32, c: f32| (p[0] - a).abs() + (p[1] - b).abs() + (p[2] - c).abs();
+    let q = px[y * n + x];
+    let mut best = sum(q[0], q[1], q[2]) / 3.0;
+    if best < CLOSE {
+        return best;
+    }
+    let planes = planes_of.get_or_init(|| planes(px));
+    let (x0, x1) = (x.saturating_sub(shift), (x + shift + 1).min(n));
+    for yy in y.saturating_sub(shift)..(y + shift + 1).min(n) {
+        let [a, b, c] = [0, 1, 2].map(|k| planes[k][yy * n + x0..yy * n + x1].as_chunks::<8>());
+        let mut least = [f32::MAX; 8];
+        for ((a, b), c) in a.0.iter().zip(b.0).zip(c.0) {
+            for i in 0..8 {
+                let d = sum(a[i], b[i], c[i]);
+                least[i] = if d < least[i] { d } else { least[i] };
+            }
+        }
+        for ((a, b), c) in a.1.iter().zip(b.1).zip(c.1) {
+            least[0] = least[0].min(sum(*a, *b, *c));
+        }
+        best = best.min(least.into_iter().fold(f32::MAX, f32::min) / 3.0);
+        if best < CLOSE {
+            break;
+        }
+    }
+    best
+}
+
+/// `b` compared with `a` (the image kept) on `threads`; None: not the same picture at all.
+pub fn verdict(a: &Probe, b: &Probe, threads: usize) -> Option<Verdict> {
     // At the smaller one's side: a picture has no finer detail than its own.
     let n = a.n.min(b.n);
     let (sa, sb);
@@ -369,44 +409,43 @@ pub fn verdict(a: &Probe, b: &Probe) -> Option<Verdict> {
     }
     // Blocks per side, and how far around its place a pixel is matched (a share of the side).
     let (grid, shift) = (n / BLOCK, (n / 128).max(1));
-    // How far `p` is from the closest pixel of `other` around (x, y).
-    let far = |p: [f32; 3], q: [f32; 3]| (0..3).map(|c| (p[c] - q[c]).abs()).sum::<f32>() / 3.0;
-    let closest = |p: [f32; 3], other: &[[f32; 3]], x: usize, y: usize| {
-        let mut best = far(p, other[y * n + x]);
-        if best < CLOSE {
-            return best;
-        }
-        for yy in y.saturating_sub(shift)..(y + shift + 1).min(n) {
-            for xx in x.saturating_sub(shift)..(x + shift + 1).min(n) {
-                best = best.min(far(p, other[yy * n + xx]));
-            }
-            if best < CLOSE {
-                break;
-            }
-        }
-        best
-    };
+    let (pa, pb) = (OnceLock::new(), OnceLock::new());
     let mut blocks = vec![0f32; grid * grid];
-    let mut px = [0f32; BLOCK * BLOCK];
-    for by in 0..grid {
-        for bx in 0..grid {
-            for (i, d) in px.iter_mut().enumerate() {
-                let (x, y) = (bx * BLOCK + i % BLOCK, by * BLOCK + i / BLOCK);
-                // Both ways: what only one of the two has finds no match in the other.
-                *d = closest(a[y * n + x], &bb, x, y).max(closest(bb[y * n + x], a, x, y));
+    // With this many blocks over OTHER_MEDIAN the median is over it too: another picture.
+    let (over, most) = (AtomicUsize::new(0), blocks.len() - blocks.len() / 2);
+    let rows = Mutex::new(blocks.chunks_mut(grid).enumerate());
+    let work = || loop {
+        let Some((by, row)) = rows.lock().unwrap_or_else(|e| e.into_inner()).next() else { break };
+        for (bx, block) in row.iter_mut().enumerate() {
+            if over.load(Ordering::Relaxed) >= most {
+                return;
             }
+            let mut px: [f32; BLOCK * BLOCK] = std::array::from_fn(|i| {
+                let at @ (x, y) = (bx * BLOCK + i % BLOCK, by * BLOCK + i / BLOCK);
+                // Both ways: what only one of the two has finds no match in the other.
+                closest(a[y * n + x], &bb, &pb, n, shift, at).max(closest(bb[y * n + x], a, &pa, n, shift, at))
+            });
             px.sort_by(|p, q| q.total_cmp(p));
-            blocks[by * grid + bx] = px[..TOP].iter().sum::<f32>() / TOP as f32;
+            *block = px[..TOP].iter().sum::<f32>() / TOP as f32;
+            if *block > OTHER_MEDIAN {
+                over.fetch_add(1, Ordering::Relaxed);
+            }
         }
+    };
+    std::thread::scope(|s| {
+        for _ in 1..threads {
+            s.spawn(work);
+        }
+        work();
+    });
+    if over.into_inner() >= most {
+        return None;
     }
     let mut sorted = blocks.clone();
     sorted.sort_by(f32::total_cmp);
     let (median, max) = (sorted[sorted.len() / 2], sorted[sorted.len() - 1]);
     if max < SAME {
         return Some(Verdict::Same);
-    }
-    if median > OTHER_MEDIAN {
-        return None;
     }
     let limit = ABS_LIMIT.max(median * NOISE_FACTOR);
     let hot: Vec<usize> = (0..blocks.len()).filter(|&i| blocks[i] > limit).collect();
@@ -518,6 +557,33 @@ mod tests {
         assert!(crop_of(&whole, &shape(&other)).is_none());
     }
 
+    /// The closest pixel is the one a plain look at every pixel around finds, bit for bit.
+    #[test]
+    fn closest_is_the_plain_search() {
+        const N: usize = 40;
+        let px = |amp| noisy(&scene(N as u32, N as u32), amp).pixels().map(|p| p.0.map(|v| v as f32 / 3.0)).collect::<Vec<_>>();
+        let (a, b) = (px(90), px(120));
+        let far = |p: [f32; 3], q: [f32; 3]| (0..3).map(|c| (p[c] - q[c]).abs()).sum::<f32>() / 3.0;
+        let made = OnceLock::new();
+        for shift in [1, 4, 11] {
+            for y in 0..N {
+                for x in 0..N {
+                    let p = a[y * N + x];
+                    let mut best = far(p, b[y * N + x]);
+                    for yy in y.saturating_sub(shift)..(y + shift + 1).min(N) {
+                        if best < CLOSE {
+                            break;
+                        }
+                        for xx in x.saturating_sub(shift)..(x + shift + 1).min(N) {
+                            best = best.min(far(p, b[yy * N + xx]));
+                        }
+                    }
+                    assert_eq!(closest(p, &b, &made, N, shift, (x, y)), best, "{x} {y} within {shift}");
+                }
+            }
+        }
+    }
+
     #[test]
     fn copies_and_look_alikes() {
         let base = scene(1200, 900);
@@ -531,12 +597,12 @@ mod tests {
         for (name, img) in [("resized", &resized), ("noisy jpeg", &noisy_jpeg), ("brighter", &brighter), ("collar", &with_collar), ("collar noisy", &collar_noisy)] {
             assert!(distance(dhash(&a), dhash(img)) <= 10, "{name}: one group by the hash ({})", distance(dhash(&a), dhash(img)));
         }
-        assert!(matches!(verdict(&pa, &probe(&resized)), Some(Verdict::Same | Verdict::Worse)), "resized");
-        assert_eq!(verdict(&pa, &probe(&a)), Some(Verdict::Same));
-        assert!(matches!(verdict(&pa, &probe(&noisy_jpeg)), Some(Verdict::Worse | Verdict::Same)), "noise is no difference: {:?}", verdict(&pa, &probe(&noisy_jpeg)));
-        assert!(matches!(verdict(&pa, &probe(&brighter)), Some(Verdict::Same | Verdict::Worse)), "brightness is no difference");
+        assert!(matches!(verdict(&pa, &probe(&resized), 2), Some(Verdict::Same | Verdict::Worse)), "resized");
+        assert_eq!(verdict(&pa, &probe(&a), 2), Some(Verdict::Same));
+        assert!(matches!(verdict(&pa, &probe(&noisy_jpeg), 2), Some(Verdict::Worse | Verdict::Same)), "noise is no difference: {:?}", verdict(&pa, &probe(&noisy_jpeg), 2));
+        assert!(matches!(verdict(&pa, &probe(&brighter), 2), Some(Verdict::Same | Verdict::Worse)), "brightness is no difference");
         let other = DynamicImage::ImageRgb8(RgbImage::from_fn(1200, 900, |x, y| Rgb([((x / 40 + y / 30) % 2 * 200) as u8, (x % 256) as u8, 90])));
-        assert_eq!(verdict(&pa, &probe(&other)), None, "another picture is no variant");
+        assert_eq!(verdict(&pa, &probe(&other), 2), None, "another picture is no variant");
         // Thin lines drawn on a slightly shifted copy, far apart: each is its own region.
         let mut drawn = RgbImage::from_fn(1200, 900, |x, y| *base.get_pixel((x + 3).min(1199), y));
         for i in 0..90 {
@@ -545,11 +611,11 @@ mod tests {
                 drawn.put_pixel(950 + i, 700 - i / 3 + t, Rgb([255, 255, 255]));
             }
         }
-        let Some(Verdict::Differs(lines)) = verdict(&pa, &probe(&DynamicImage::ImageRgb8(drawn))) else { panic!("thin lines are a difference") };
+        let Some(Verdict::Differs(lines)) = verdict(&pa, &probe(&DynamicImage::ImageRgb8(drawn)), 2) else { panic!("thin lines are a difference") };
         assert_eq!(lines.len(), 2, "two regions: {lines:?}");
         assert!(lines[0][0] < 0.25 && lines[0][3] < 0.3 && lines[1][0] > 0.7 && lines[1][1] > 0.6, "{lines:?}");
         for (name, img) in [("collar", &with_collar), ("collar noisy", &collar_noisy)] {
-            let Some(Verdict::Differs(all)) = verdict(&pa, &probe(img)) else { panic!("{name}: the collar is a difference: {:?}", verdict(&pa, &probe(img))) };
+            let Some(Verdict::Differs(all)) = verdict(&pa, &probe(img), 2) else { panic!("{name}: the collar is a difference: {:?}", verdict(&pa, &probe(img), 2)) };
             assert_eq!(all.len(), 1, "{name}: one region: {all:?}");
             let r = all[0];
             assert!(r[1] <= 0.625 && r[3] >= 0.68 - 1.0 / 16.0 && r[0] <= 0.38 && r[2] >= 0.62, "{name}: region {r:?}");

@@ -13,7 +13,7 @@ Developed and vibed by Tanathy, with Roxxy and Claude.
 * Built-in terminal as a third column.
 * Extensions for everything beyond file management (see below).
 * Portable: all data lives in a `data/` folder next to the executable.
-* Automatic updates: only the packages whose hash changed are downloaded.
+* Automatic updates, weekly unless set otherwise: only the packages whose hash changed are downloaded.
 * Languages: English, Bulgarian, Croatian, Czech, Danish, Dutch, Finnish, French, German, Greek, Hungarian, Italian, Norwegian, Polish, Portuguese (also Brazilian), Romanian, Russian, Slovak, Slovenian, Spanish, Swedish, Turkish, Ukrainian.
 
 ## Gallery
@@ -69,7 +69,7 @@ Developed and vibed by Tanathy, with Roxxy and Claude.
 | | x86-64 | ARM64 |
 | --- | --- | --- |
 | Portable, updates itself | [tar.gz](releases/linux-x64/sloppydisk-linux-x64.tar.gz) | [tar.gz](releases/linux-arm64/sloppydisk-linux-arm64.tar.gz) |
-| Debian, Ubuntu | [deb](releases/linux-x64/sloppydisk_0.90c_amd64.deb) | [deb](releases/linux-arm64/sloppydisk_0.90c_arm64.deb) |
+| Debian, Ubuntu | [deb](releases/linux-x64/sloppydisk_0.92a_amd64.deb) | [deb](releases/linux-arm64/sloppydisk_0.92a_arm64.deb) |
 
 The portable one needs `curl` and `libxkbcommon-x11`. Saved passwords need a master password on Linux, files cannot be dragged out of the window there yet, and other programs get copied files as a list of paths.
 

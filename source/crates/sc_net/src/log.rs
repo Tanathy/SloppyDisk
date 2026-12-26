@@ -48,9 +48,20 @@ pub struct Entry {
 #[derive(Default)]
 struct Inner {
     v: VecDeque<Entry>,
-    /// Bumped on every change (views re-read only then).
-    gen: u64,
+    /// Number of `v[0]`: entries keep theirs when older ones go.
+    first: u64,
     repaint: Option<RepaintHandle>,
+}
+
+impl Inner {
+    /// The number the next entry gets.
+    fn end(&self) -> u64 {
+        self.first + self.v.len() as u64
+    }
+
+    fn get(&self, n: u64) -> Option<&Entry> {
+        self.v.get(n.checked_sub(self.first)? as usize)
+    }
 }
 
 #[derive(Clone, Default)]
@@ -78,9 +89,9 @@ impl Log {
             let mut g = lock(self);
             if g.v.len() >= MAX {
                 g.v.pop_front();
+                g.first += 1;
             }
             g.v.push_back(e);
-            g.gen += 1;
             g.repaint.clone()
         };
         match rp {
@@ -91,8 +102,8 @@ impl Log {
 
     pub fn clear(&self) {
         let mut g = lock(self);
+        g.first = g.end();
         g.v.clear();
-        g.gen += 1;
     }
 
     pub fn len(&self) -> usize {
@@ -121,11 +132,14 @@ fn arrow(d: Dir) -> &'static str {
 /// View state of one log (selection, filter, follow).
 pub struct LogView {
     pub filter: String,
-    sel: Option<usize>,
+    /// The entry's number.
+    sel: Option<u64>,
     detail: String,
     follow: bool,
+    /// Numbers of the entries that pass `applied` (in lower case), of those before `seen`.
+    rows: VecDeque<u64>,
     seen: u64,
-    rows: Vec<usize>,
+    applied: String,
     /// Sideways scroll of the rows, and their widest content at the last frame:
     /// long lines scroll with a bar, they are never cut.
     hoff: f32,
@@ -136,7 +150,7 @@ pub struct LogView {
 
 impl Default for LogView {
     fn default() -> Self {
-        LogView { filter: String::new(), sel: None, detail: String::new(), follow: true, seen: u64::MAX, rows: Vec::new(), hoff: 0.0, content_w: 0.0, view_w: 0.0, hgrab: None }
+        LogView { filter: String::new(), sel: None, detail: String::new(), follow: true, rows: VecDeque::new(), seen: 0, applied: String::new(), hoff: 0.0, content_w: 0.0, view_w: 0.0, hgrab: None }
     }
 }
 
@@ -188,17 +202,29 @@ impl LogView {
         });
     }
 
+    /// Brings `rows` up to date: only new entries are looked at, all of them when the filter changed.
+    fn sift(&mut self, g: &Inner) {
+        let f = self.filter.to_lowercase();
+        if f != self.applied {
+            self.applied = f;
+            self.rows.clear();
+            self.seen = 0;
+        }
+        while self.rows.front().is_some_and(|&n| n < g.first) {
+            self.rows.pop_front();
+        }
+        let f = &self.applied;
+        let from = self.seen.max(g.first);
+        let new = g.v.iter().skip((from - g.first) as usize).zip(from..);
+        self.rows.extend(new.filter(|(e, _)| f.is_empty() || e.text.to_lowercase().contains(f) || e.peer.to_lowercase().contains(f)).map(|(_, n)| n));
+        self.seen = g.end();
+    }
+
     fn list(&mut self, ui: &mut Ui, log: &Log, salt: &str) {
         let p = sc_api::palette();
         let l = sc_api::layout();
-        // Re-filter only when the log or the filter changed.
         let g = lock(log);
-        let key = g.gen ^ (self.filter.len() as u64) << 48;
-        if key != self.seen {
-            self.seen = key;
-            let f = self.filter.to_lowercase();
-            self.rows = g.v.iter().enumerate().filter(|(_, e)| f.is_empty() || e.text.to_lowercase().contains(&f) || e.peer.to_lowercase().contains(&f)).map(|(i, _)| i).collect();
-        }
+        self.sift(&g);
         let rh = l.row_height;
         ui.add_space(LIST_TOP);
         let n = self.rows.len();
@@ -216,18 +242,18 @@ impl LogView {
         let shift_wheel = ui.input().mods.shift;
         let list = sa.show_rows(ui, rh, n, |ui, range| {
             for ri in range {
-                let Some(e) = self.rows.get(ri).and_then(|&i| g.v.get(i)) else { continue };
+                let Some((n, e)) = self.rows.get(ri).and_then(|&n| Some((n, g.get(n)?))) else { continue };
                 let w = ui.available_width();
                 let r = ui.allocate(vec2(w, rh));
                 let resp = ui.interact(r, ui.make_id((salt, "row", ri)), Sense::CLICK);
-                let selected = self.sel == Some(self.rows[ri]);
+                let selected = self.sel == Some(n);
                 if selected {
                     ui.painter().rect(r, 0.0, p.cursor_inactive);
                 } else if resp.hovered {
                     ui.painter().rect(r, 0.0, p.hover);
                 }
                 if resp.clicked {
-                    clicked = Some(self.rows[ri]);
+                    clicked = Some(n);
                 }
                 let c = match e.dir {
                     Dir::In | Dir::Out => p.text,
@@ -292,10 +318,10 @@ impl LogView {
         // A second click closes the entry.
         if clicked.is_some() && clicked == self.sel {
             self.sel = None;
-        } else if let Some(i) = clicked {
-            self.sel = Some(i);
+        } else if let Some(n) = clicked {
+            self.sel = Some(n);
             self.follow = false;
-            self.detail = g.v.get(i).map(|e| e.text.clone()).unwrap_or_default();
+            self.detail = g.get(n).map(|e| e.text.clone()).unwrap_or_default();
         }
     }
 }
@@ -311,6 +337,55 @@ mod tests {
         fn update(&mut self, f: &mut guirust::Frame) {
             f.ui(|ui| self.1.ui(ui, &self.0, "t", 400.0));
         }
+    }
+
+    /// The rows follow the filter and the log, and the selection stays on its entry
+    /// when the oldest ones go.
+    #[test]
+    fn rows_and_selection_follow_the_entries() {
+        crate::testing::host();
+        let log = Log::default();
+        for i in 0..MAX {
+            log.push(Dir::In, "", format!("entry {i} {}", if i % 2 == 0 { "even" } else { "odd" }));
+        }
+        let mut h = Harness::new(T(log.clone(), LogView::default()), (900.0, 400.0));
+        let shown = |h: &Harness<T>| {
+            let g = lock(&h.app.0);
+            h.app.1.rows.iter().map(|&n| g.get(n).unwrap().text.clone()).collect::<Vec<_>>()
+        };
+        h.step();
+        assert_eq!(h.app.1.rows.len(), MAX);
+        h.app.1.filter = "Even".into();
+        h.step();
+        assert_eq!(shown(&h).len(), MAX / 2);
+        // As long as the last one, and nothing new in the log.
+        h.app.1.filter = "19 o".into();
+        h.step();
+        assert!(!shown(&h).is_empty() && shown(&h).iter().all(|t| t.contains("19 o")), "{:?}", shown(&h));
+
+        h.app.1.filter = "entry".into();
+        h.app.1.follow = false;
+        h.step();
+        let last = format!("entry {} odd", MAX - 1);
+        h.app.1.follow = true;
+        h.step();
+        h.step();
+        let at = h.text_rects(&last)[0];
+        h.click(at.center());
+        assert_eq!(h.app.1.detail, last);
+        let sel = h.app.1.sel.unwrap();
+        for i in 0..5 {
+            log.push(Dir::In, "", format!("entry new {i}"));
+        }
+        h.step();
+        assert_eq!(h.app.1.sel, Some(sel));
+        assert_eq!(lock(&log).get(sel).unwrap().text, last);
+        let rows = shown(&h);
+        assert_eq!((rows.len(), rows[0].as_str(), rows[MAX - 1].as_str()), (MAX, "entry 5 odd", "entry new 4"));
+        log.clear();
+        log.push(Dir::In, "", "entry after");
+        h.step();
+        assert_eq!(shown(&h), ["entry after"]);
     }
 
     /// Two fingers going left over the rows scroll a long line sideways.

@@ -10,6 +10,12 @@ use std::io;
 
 /// The longest pattern: one machine word of states.
 const MAX: usize = 64;
+/// Bytes read before a part of the data so that its state is the whole's: a match is at most
+/// twice the pattern long, a symbol at most four bytes, and a character may be cut.
+const WARM: usize = MAX * 2 * 4 + 16;
+/// The smallest part worth a thread of its own.
+const PART: usize = 64 << 10;
+const THREADS: usize = 8;
 /// How far a text runs from a hit, each way.
 const REACH: u64 = 4 << 20;
 
@@ -114,9 +120,55 @@ fn text16(lo: u8, hi: u8) -> bool {
     if hi == 0 { text8(lo) } else { hi <= 0x05 || hi == 0x20 || hi == 0x21 }
 }
 
-/// Hits in `data`: (offset of the symbol a match ends at, distance, UTF-16).
+/// Offset of the symbol a match ends at, distance, UTF-16.
+pub type Hit = (usize, u32, bool);
+
+/// Hits in `data`.
 /// `s8` and `s16` carry on from the bytes before `data`.
-pub fn scan(f: &Fuzzy, data: &[u8], s8: &mut State, s16: &mut State, out: &mut Vec<(usize, u32, bool)>) {
+pub fn scan(f: &Fuzzy, data: &[u8], s8: &mut State, s16: &mut State, out: &mut Vec<Hit>) {
+    let threads = std::thread::available_parallelism().map_or(1, |n| n.get()).min(THREADS);
+    scan_parts(f, data, s8, s16, out, (data.len() / PART).clamp(1, threads));
+}
+
+/// The data cut into `parts`, each on a thread; hits and states are those of one pass.
+fn scan_parts(f: &Fuzzy, data: &[u8], s8: &mut State, s16: &mut State, out: &mut Vec<Hit>, parts: usize) {
+    if parts < 2 {
+        return pass(f, data, s8, s16, out);
+    }
+    let step = data.len().div_ceil(parts).next_multiple_of(2).max(WARM);
+    let (first, rest) = data.split_at(step.min(data.len()));
+    let mut wide = Vec::new();
+    std::thread::scope(|s| {
+        let jobs: Vec<_> = (step..step + rest.len())
+            .step_by(step)
+            .map(|from| {
+                s.spawn(move || {
+                    let (mut s8, mut s16, mut hits) = (State::new(&f.utf8), State::new(&f.utf16), Vec::new());
+                    let warm = from - WARM;
+                    pass(f, &data[warm..(from + step).min(data.len())], &mut s8, &mut s16, &mut hits);
+                    hits.retain_mut(|h| {
+                        h.0 += warm;
+                        h.0 >= from
+                    });
+                    (s8, s16, hits)
+                })
+            })
+            .collect();
+        let mut hits = Vec::new();
+        pass(f, first, s8, s16, &mut hits);
+        // In the order of one pass: every UTF-8 hit, then the UTF-16 ones.
+        let mut sort = |hits: Vec<Hit>| hits.into_iter().for_each(|h| if h.2 { wide.push(h) } else { out.push(h) });
+        sort(hits);
+        for j in jobs {
+            let (a, b, hits) = j.join().unwrap_or_else(|e| std::panic::resume_unwind(e));
+            (*s8, *s16) = (a, b);
+            sort(hits);
+        }
+    });
+    out.append(&mut wide);
+}
+
+fn pass(f: &Fuzzy, data: &[u8], s8: &mut State, s16: &mut State, out: &mut Vec<Hit>) {
     for (i, &b) in data.iter().enumerate() {
         let mut emit = |s8: &mut State, c: u32| {
             let d = s8.step(&f.utf8, sym(c));
@@ -216,6 +268,42 @@ mod tests {
         let mut out = Vec::new();
         scan(f, b, &mut State::new(&f.utf8), &mut State::new(&f.utf16), &mut out);
         out
+    }
+
+    /// Cut anywhere, characters too: the hits, their order and the state left are one pass's.
+    #[test]
+    fn parts_find_what_one_pass_finds() {
+        let mut x = 1u64;
+        let mut d: Vec<u8> = (0..300_001)
+            .map(|_| {
+                x = x.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+                (x >> 56) as u8
+            })
+            .collect();
+        let texts = ["Quarterly budget meeting", "quaterly b\u{fc}djet m\u{e9}\u{e9}tin", "\u{20ac}\u{1f600}quarterly budget meeting"];
+        for (i, at) in (0..d.len() - 200).step_by(1171).enumerate() {
+            let t = texts[i % 3];
+            let b: Vec<u8> = if i % 2 == 0 { t.bytes().collect() } else { t.encode_utf16().flat_map(|u| u.to_le_bytes()).collect() };
+            d[at..at + b.len()].copy_from_slice(&b);
+        }
+        // Runs of bytes that only continue characters, over the cuts too.
+        d[100_000..101_500].fill(0x9F);
+        for f in ["quarterly budget meeting", "bud", &"quarterly budget meeting ".repeat(3)].map(|t| Fuzzy::new(t).unwrap()) {
+            let run = |parts| {
+                let (mut s8, mut s16, mut out) = (State::new(&f.utf8), State::new(&f.utf16), Vec::new());
+                for c in d.chunks(200_000) {
+                    scan_parts(&f, c, &mut s8, &mut s16, &mut out, parts);
+                }
+                // Bits past the pattern take no part.
+                let used = |s: &State| (s.score, (s.pv << (64 - f.utf8.m)), (s.mv << (64 - f.utf8.m)), s.need);
+                (out, used(&s8), used(&s16))
+            };
+            let one = run(1);
+            assert!(f.utf8.m > 60 || !one.0.is_empty());
+            for parts in [2, 3, 7, 8] {
+                assert!(run(parts) == one, "{parts} parts, pattern of {}", f.utf8.m);
+            }
+        }
     }
 
     /// Exact, misremembered and other-case fragments are found, ranked by
