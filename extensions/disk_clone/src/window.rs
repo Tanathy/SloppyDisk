@@ -3,6 +3,7 @@
 use crate::clone::{base, files, look, random, run, tied_to_sector, Done, Fail, Job, Look, Mode, Note, Place, Target};
 use crate::device::{self, Info};
 use crate::engine::{Phase, Step, Watch};
+use crate::icons::{Icons, Kind};
 use crate::plan::{layout, shrink, TooSmall};
 use crate::table::{Table as Parts, ALIGN};
 use crate::used::Fs;
@@ -67,6 +68,22 @@ struct Pick {
     part: Option<usize>,
 }
 
+/// A tile of the disks, or of what is on the open one.
+struct Tile {
+    pick: Pick,
+    kind: Kind,
+    title: String,
+    lines: Vec<String>,
+    /// Lighter: the open disk, the chosen part of it.
+    on: bool,
+    /// No target.
+    dim: bool,
+}
+
+/// The least widths of a disk's tile and of one beneath it.
+const DISK_TILE: f32 = 170.0;
+const PART_TILE: f32 = 140.0;
+
 struct Plan {
     table: Option<Parts>,
     /// What each partition gets, in the source's order.
@@ -117,6 +134,9 @@ pub struct View {
     page: usize,
     from: Option<Pick>,
     to: Option<Pick>,
+    /// The disk open on the target page while nothing on it is chosen.
+    shown: Option<usize>,
+    icons: Icons,
     /// 0: a disk or partition, 1: a new file.
     onto: usize,
     file: String,
@@ -166,6 +186,8 @@ impl View {
             page: 0,
             from: None,
             to: None,
+            shown: None,
+            icons: Icons::default(),
             onto: 0,
             file: String::new(),
             format: Format::Vhdx,
@@ -219,7 +241,7 @@ impl View {
 
     fn choose(&mut self, p: Pick) {
         if self.from != Some(p) {
-            (self.from, self.to) = (Some(p), None);
+            (self.from, self.to, self.shown) = (Some(p), None, None);
             self.changed();
         }
     }
@@ -418,65 +440,86 @@ impl View {
         self.running.as_ref().is_some_and(|r| lock(&r.out).is_none())
     }
 
-    /// Disks with their partitions beneath; `target`: with what speaks against each.
-    fn disks(&self, ui: &mut Ui, target: bool) -> Option<Pick> {
-        let pal = sc_api::palette();
+    /// The disks as tiles, and beneath them what is on the open one: all of it, then its
+    /// partitions; `target`: with what speaks against each. Returns the one clicked, and
+    /// whether it is one of those beneath.
+    fn disks(&self, ui: &mut Ui, target: bool) -> Option<(Pick, bool)> {
         let found = lock(&self.found).clone();
-        // All of a disk with a table goes onto no partition.
-        let parts = self.source().is_some_and(|(_, l, part)| part.is_some() || l.table.is_none());
-        let mut rows = Vec::new();
-        for (disk, f) in found.iter().enumerate().filter(|(_, f)| !target || f.info().is_some()) {
-            rows.push(Pick { disk, part: None });
-            if target && !parts {
-                continue;
-            }
-            rows.extend((0..f.look().filter(|l| l.table.is_some()).map_or(0, |l| l.parts.len())).map(|n| Pick { disk, part: Some(n) }));
-        }
-        let mut cols = vec![
-            Column::new(tr("dcl_disk"), 210.0).fill(1.0).min(170.0),
-            Column::new(tr("dcl_bus"), 70.0),
-            Column::new(tr("dcl_fs"), 90.0),
-            Column::new(tr("dcl_used"), 95.0).right().min(95.0),
-            Column::new(tr("dcl_size"), 95.0).right().min(95.0),
-        ];
-        cols.push(if target { Column::new("", 170.0).min(150.0) } else { Column::new(tr("dcl_serial"), 170.0).min(150.0) });
         let now = if target { self.to } else { self.from };
-        let mut pick = None;
-        cols = cols.into_iter().map(Column::fixed_order).collect();
-        table_box(ui, "disks", rows.len().clamp(3, 14), |ui| {
-            pick = Table::new("dcl_disks", &cols)
-                .inset(look::INSET)
-                .show(
-                    ui,
-                    rows.len(),
-                    |i| now == Some(rows[i]),
-                    |i| {
-                        let (p, f) = (rows[i], &found[rows[i].disk]);
-                        let why = if target { self.refused(f, p) } else { "" };
-                        let c = if why.is_empty() { pal.text } else { pal.text_dim };
-                        let cell = |s: String| RichText::new(s).color(c).into();
-                        let dash = |b: Option<u64>| b.map(fmt_size).unwrap_or_default();
-                        let state = || match &f.look {
-                            None => tr("dcl_reading").to_string(),
-                            Some(Err(e)) => e.clone(),
-                            Some(Ok(_)) => String::new(),
-                        };
-                        match (p.part, f.look()) {
-                            (Some(n), Some(l)) => {
-                                let q = &l.parts[n];
-                                vec![cell(format!("\u{a0}\u{a0}\u{a0}\u{a0}{}", f.part_name(n))), cell(String::new()), cell(q.fs.map(Fs::name).unwrap_or_default().into()), cell(dash(q.used)), cell(fmt_size(q.len)), cell(if why.is_empty() { String::new() } else { tr(why).into() })]
-                            }
-                            (_, l) => {
-                                let alone = l.filter(|l| l.table.is_none()).map(|l| &l.parts[0]);
-                                let last = if !why.is_empty() { tr(why).to_string() } else if !state().is_empty() { state() } else if target { String::new() } else { f.info().map(|i| i.serial.clone()).unwrap_or_default() };
-                                vec![RichText::new(f.name()).medium().color(c).into(), cell(f.info().map(|i| i.bus).unwrap_or(tr("dcl_image")).into()), cell(alone.and_then(|p| p.fs).map(Fs::name).unwrap_or_default().into()), cell(dash(alone.and_then(|p| p.used))), cell(fmt_size(f.size())), cell(last)]
-                            }
-                        }
-                    },
-                )
-                .clicked;
-        });
-        pick.map(|i| rows[i])
+        let open = now.map(|p| p.disk).or(self.shown.filter(|_| target));
+        // All of a disk with a table goes onto no partition.
+        let parts = !target || self.source().is_some_and(|(_, l, part)| part.is_some() || l.table.is_none());
+        let inside = |disk: usize| {
+            let n = found[disk].look().filter(|l| l.table.is_some() && parts).map_or(0, |l| l.parts.len());
+            std::iter::once(None).chain((0..n).map(Some)).map(move |part| Pick { disk, part })
+        };
+        let why = |p: Pick| if target { self.refused(&found[p.disk], p) } else { "" };
+        let sizes = |used: Option<u64>, all: u64| used.map_or(fmt_size(all), |u| format!("{} / {}", fmt_size(u), fmt_size(all)));
+        let words = |v: Vec<String>| v.into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>();
+
+        let above: Vec<Tile> = found
+            .iter()
+            .enumerate()
+            .filter(|(_, f)| !target || f.info().is_some())
+            .map(|(disk, f)| {
+                let pick = Pick { disk, part: None };
+                let dim = inside(disk).all(|p| !why(p).is_empty());
+                let state = match &f.look {
+                    None => tr("dcl_reading").to_string(),
+                    Some(Err(e)) => e.clone(),
+                    Some(Ok(_)) if dim => tr(why(pick)).into(),
+                    Some(Ok(_)) => String::new(),
+                };
+                let lines = words(vec![format!("{} · {}", f.info().map_or(tr("dcl_image"), |i| i.bus), fmt_size(f.size())), state]);
+                Tile { pick, kind: Kind::of(f.info()), title: f.name(), lines, on: open == Some(disk), dim }
+            })
+            .collect();
+        let n = ((ui.available_width() / DISK_TILE) as usize).clamp(1, 6);
+        let mut clicked = ui.vertical(|ui| look::tile_grid(ui, &above, n, |t| t.on, |ui, t| self.tile(ui, t, 32.0))).map(|i| (above[i].pick, false));
+
+        let Some((f, l)) = open.and_then(|d| Some((found.get(d)?, found.get(d)?.look()?))) else { return clicked };
+        let beneath: Vec<Tile> = inside(open.unwrap_or(0))
+            .map(|pick| {
+                let no = why(pick);
+                let (kind, title, q) = match pick.part {
+                    Some(n) => (Kind::Part, f.part_name(n), Some(&l.parts[n])),
+                    None => (Kind::of(f.info()), tr("dcl_whole").to_string(), l.parts.first().filter(|_| l.table.is_none())),
+                };
+                let fs = q.and_then(|q| q.fs).map(Fs::name).unwrap_or_default();
+                let lines = words(vec![fs.into(), sizes(q.and_then(|q| q.used), q.map_or(f.size(), |q| q.len)), tr(no).into()]);
+                Tile { pick, kind, title, lines, on: now == Some(pick), dim: !no.is_empty() }
+            })
+            .collect();
+        ui.add_space(look::GAP);
+        let serial = f.info().map(|i| i.serial.clone()).unwrap_or_default();
+        ui.label_dim(words(vec![f.name(), serial]).join(" · "));
+        let all: Vec<(u64, u64)> = l.parts.iter().map(|p| (p.start, p.len)).collect();
+        bar(ui, l.size, l.size, &all, now.filter(|p| open == Some(p.disk)).and_then(|p| p.part).filter(|_| l.table.is_some()));
+        let n = ((ui.available_width() / PART_TILE) as usize).clamp(1, 6);
+        if let Some(i) = ui.vertical(|ui| look::tile_grid(ui, &beneath, n, |t| t.on, |ui, t| self.tile(ui, t, 20.0))) {
+            clicked = Some((beneath[i].pick, true));
+        }
+        clicked
+    }
+
+    fn tile(&self, ui: &mut Ui, t: &Tile, icon: f32) {
+        let pal = sc_api::palette();
+        let c = if t.dim { pal.text_dim } else { pal.text };
+        let r = ui.allocate(vec2(icon, icon));
+        ui.painter().image_tinted(r, &self.icons.get(t.kind, (icon * ui.scale()).round() as u32), c);
+        ui.label(RichText::new(t.title.as_str()).medium().color(c));
+        for l in &t.lines {
+            ui.label(RichText::new(l.as_str()).color(pal.text_dim));
+        }
+    }
+
+    /// All of a disk or one partition of it, in words.
+    fn what(&self, p: Pick) -> String {
+        let v = lock(&self.found);
+        let Some(f) = v.get(p.disk) else { return String::new() };
+        let part = p.part.filter(|_| f.look().is_some_and(|l| l.table.is_some()));
+        let size = part.and_then(|n| f.look()?.parts.get(n)).map_or(f.size(), |q| q.len);
+        format!("{} · {} · {}", part.map_or(tr("dcl_whole").to_string(), |n| f.part_name(n)), f.name(), fmt_size(size))
     }
 
     fn source_page(&mut self, ui: &mut Ui) {
@@ -484,8 +527,14 @@ impl View {
             let again = ui.button(tr("dcl_refresh")).clicked;
             (ui.button(tr("dcl_add_image")).clicked, again)
         });
-        if let Some(p) = look::card_m(ui, 0.0, |ui| self.disks(ui, false)) {
-            self.choose(p);
+        if let Some((p, beneath)) = self.disks(ui, false) {
+            // The tile of the open disk leaves what is chosen on it.
+            if beneath || self.from.map(|f| f.disk) != Some(p.disk) {
+                self.choose(p);
+            }
+        }
+        if let Some(p) = self.from {
+            ui.label(self.what(p));
         }
         // What was read of the chosen one, if it could not be.
         let fault = self.from.and_then(|p| lock(&self.found).get(p.disk).and_then(|f| f.look.clone()?.err()));
@@ -499,7 +548,7 @@ impl View {
             }
         }
         if again {
-            (self.from, self.to) = (None, None);
+            (self.from, self.to, self.shown) = (None, None, None);
             self.changed();
             self.load(None);
         }
@@ -510,14 +559,24 @@ impl View {
         if look::sub_tabs(ui, "dcl_onto", &mut self.onto, &[tr("dcl_onto_disk"), tr("dcl_onto_file")]) {
             self.changed();
         }
+        let from = self.from.map(|p| self.what(p)).unwrap_or_default();
         if self.onto == 0 {
-            let p = look::card_m(ui, 0.0, |ui| self.disks(ui, true));
-            let fine = p.filter(|p| self.allowed(*p));
-            if fine.is_some() && fine != self.to {
-                self.to = fine;
-                self.tidy = self.spins() == Some(true);
-                self.changed();
+            // No card follows the tabs here: the tiles stand apart from them.
+            ui.add_space(look::GAP);
+            if let Some((p, beneath)) = self.disks(ui, true) {
+                let other = self.to.map_or(self.shown, |t| Some(t.disk)) != Some(p.disk);
+                let fine = Some(p).filter(|p| self.allowed(*p));
+                // Another disk is opened even if all of it is no target; what cannot be one is not chosen.
+                if (beneath && fine.is_some() || !beneath && other) && fine != self.to {
+                    self.to = fine;
+                    self.tidy = self.spins() == Some(true);
+                    self.changed();
+                }
+                if other {
+                    self.shown = Some(p.disk);
+                }
             }
+            ui.label(format!("{from} → {}", self.to.map(|p| self.what(p)).unwrap_or_default()).trim_end());
             return;
         }
         let before = (self.format, self.dynamic, self.file.clone());
@@ -554,8 +613,9 @@ impl View {
         if before != (self.format, self.dynamic, self.file.clone()) {
             self.changed();
         }
-        if let Some(e) = self.file_fault() {
-            ui.label_wrapped(&e);
+        match self.file_fault() {
+            Some(e) => ui.label_wrapped(&e),
+            None => _ = ui.label(format!("{from} → {}", self.file.trim())),
         }
     }
 
@@ -906,7 +966,7 @@ impl Pane for View {
                         r.stop.store(true, Relaxed);
                     }
                 } else if look::buttons(ui, &[(tr("dcl_again"), true)]).is_some() {
-                    (self.running, self.page, self.from, self.to) = (None, 0, None, None);
+                    (self.running, self.page, self.from, self.to, self.shown) = (None, 0, None, None, None);
                     self.changed();
                     self.load(None);
                 }
@@ -1017,6 +1077,45 @@ mod tests {
     }
 
     #[test]
+    fn all_of_a_disk_or_one_partition() {
+        let mut h = window(view());
+        let said = |h: &Harness<A>, what: &str| h.texts().iter().any(|t| t.starts_with(what) && t.contains("Beta 500GB"));
+        press(&mut h, "Beta 500GB");
+        assert_eq!(h.app.0.from, Some(Pick { disk: 1, part: None }));
+        assert!(said(&h, tr("dcl_whole")), "{:?}", h.texts());
+        let second = lock(&h.app.0.found)[1].part_name(1);
+        press(&mut h, &second);
+        assert_eq!(h.app.0.from, Some(Pick { disk: 1, part: Some(1) }));
+        assert!(said(&h, &second) && !said(&h, tr("dcl_whole")));
+        // The disk's own tile leaves the partition chosen; the tile beneath takes all of it.
+        press(&mut h, "Beta 500GB");
+        assert_eq!(h.app.0.from, Some(Pick { disk: 1, part: Some(1) }));
+        press(&mut h, tr("dcl_whole"));
+        assert_eq!(h.app.0.from, Some(Pick { disk: 1, part: None }));
+
+        press(&mut h, &second);
+        press(&mut h, tr("dcl_next"));
+        // The source's disk opens though all of it is no target: its other partition is one.
+        press(&mut h, "Beta 500GB");
+        assert_eq!((h.app.0.to, h.app.0.shown), (None, Some(1)));
+        press(&mut h, &second);
+        assert_eq!(h.app.0.to, None, "the source itself");
+        let first = lock(&h.app.0.found)[1].part_name(0);
+        press(&mut h, &first);
+        assert_eq!(h.app.0.to, Some(Pick { disk: 1, part: Some(0) }));
+        // Another disk: all of it, as long as nothing else is chosen there.
+        press(&mut h, "Gamma 2TB");
+        assert_eq!(h.app.0.to, Some(Pick { disk: 2, part: None }));
+        assert!(h.texts().iter().any(|t| t.starts_with(&second) && t.contains('→') && t.contains("Gamma 2TB")), "{:?}", h.texts());
+        // Nothing of the system's disk can be chosen.
+        press(&mut h, "Alpha 1TB");
+        assert_eq!((h.app.0.to, h.app.0.shown), (None, Some(0)));
+        let system = lock(&h.app.0.found)[0].part_name(1);
+        press(&mut h, &system);
+        assert_eq!(h.app.0.to, None);
+    }
+
+    #[test]
     fn a_smaller_target_needs_the_source_shrunk() {
         let mut v = view();
         (v.from, v.to, v.page) = (Some(Pick { disk: 1, part: None }), Some(Pick { disk: 3, part: None }), 2);
@@ -1119,6 +1218,11 @@ mod tests {
             };
             h.app.0.from = Some(Pick { disk: 1, part: None });
             shot(&mut h, "1");
+            h.app.0.from = Some(Pick { disk: 1, part: Some(1) });
+            shot(&mut h, "1part");
+            (h.app.0.page, h.app.0.shown) = (1, Some(1));
+            shot(&mut h, "2part");
+            (h.app.0.from, h.app.0.shown) = (Some(Pick { disk: 1, part: None }), None);
             (h.app.0.page, h.app.0.to) = (1, Some(Pick { disk: 2, part: None }));
             shot(&mut h, "2");
             (h.app.0.onto, h.app.0.file) = (1, std::env::temp_dir().join("disk.vhdx").to_string_lossy().into_owned());

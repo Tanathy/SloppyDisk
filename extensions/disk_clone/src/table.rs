@@ -20,6 +20,9 @@ pub struct Part {
     pub start: u64,
     pub len: u64,
     pub kind: Kind,
+    /// Its entry in the table: the systems number partitions by it, not by place. Logical ones
+    /// come after the four of the first sector, in the order of their chain.
+    pub slot: u32,
     /// GPT only.
     pub name: [u16; 36],
 }
@@ -102,12 +105,12 @@ pub fn read(d: &mut dyn Disk) -> io::Result<Option<Table>> {
         return Ok(None);
     }
     let mut parts = Vec::new();
-    for e in (0..4).map(entry).filter(|e| e[4] != 0) {
+    for (slot, e) in (0..4).map(|i| (i as u32, entry(i))).filter(|(_, e)| e[4] != 0) {
         let start = u32le(e, 8) as u64 * s;
         if EXTENDED.contains(&e[4]) {
             logicals(d, start, &mut parts)?;
         } else {
-            parts.push(Part { start, len: u32le(e, 12) as u64 * s, kind: Kind::Mbr { kind: e[4], active: e[0] == 0x80, logical: false }, name: [0; 36] });
+            parts.push(Part { start, len: u32le(e, 12) as u64 * s, kind: Kind::Mbr { kind: e[4], active: e[0] == 0x80, logical: false }, slot, name: [0; 36] });
         }
     }
     sorted(Table { scheme: Scheme::Mbr { id: mbr[440..444].try_into().unwrap() }, boot: mbr[..BOOT].to_vec(), parts, from_backup: false }, d.size()).map(Some)
@@ -135,7 +138,8 @@ fn logicals(d: &mut dyn Disk, extended: u64, parts: &mut Vec<Part>) -> io::Resul
         }
         let (own, next) = (&b[446..462], &b[462..478]);
         if own[4] != 0 && u32le(own, 12) > 0 {
-            parts.push(Part { start: at + u32le(own, 8) as u64 * s, len: u32le(own, 12) as u64 * s, kind: Kind::Mbr { kind: own[4], active: own[0] == 0x80, logical: true }, name: [0; 36] });
+            let slot = 4 + parts.iter().filter(|p| p.logical()).count() as u32;
+            parts.push(Part { start: at + u32le(own, 8) as u64 * s, len: u32le(own, 12) as u64 * s, kind: Kind::Mbr { kind: own[4], active: own[0] == 0x80, logical: true }, slot, name: [0; 36] });
         }
         if next[4] == 0 {
             return Ok(());
@@ -175,11 +179,11 @@ fn gpt(d: &mut dyn Disk, at: u64) -> io::Result<Option<(Scheme, Vec<Part>)>> {
         return Ok(None);
     }
     let mut parts = Vec::new();
-    for e in e[..bytes].chunks(entry as usize).filter(|e| e[..16] != [0; 16]) {
+    for (slot, e) in e[..bytes].chunks(entry as usize).enumerate().filter(|(_, e)| e[..16] != [0; 16]) {
         let (first, last) = (u64le(e, 32), u64le(e, 40));
         let (Some(len), Some(start)) = (last.checked_sub(first).and_then(|n| (n + 1).checked_mul(s)), first.checked_mul(s)) else { return Err(bad("damaged GPT entry")) };
         let name = std::array::from_fn(|i| u16::from_le_bytes([e[56 + i * 2], e[57 + i * 2]]));
-        parts.push(Part { start, len, kind: Kind::Gpt { kind: e[..16].try_into().unwrap(), id: e[16..32].try_into().unwrap(), attrs: u64le(e, 48) }, name });
+        parts.push(Part { start, len, kind: Kind::Gpt { kind: e[..16].try_into().unwrap(), id: e[16..32].try_into().unwrap(), attrs: u64le(e, 48) }, slot: slot as u32, name });
     }
     Ok(Some((Scheme::Gpt { id: h[56..72].try_into().unwrap(), entries, entry }, parts)))
 }
@@ -217,7 +221,9 @@ impl Table {
         };
         let logical = self.parts.iter().any(Part::logical) as usize;
         let same = self.parts.iter().all(|p| matches!(p.kind, Kind::Gpt { .. }) == matches!(self.scheme, Scheme::Gpt { .. }));
-        if !same || self.parts.iter().filter(|p| !p.logical()).count() + logical > most {
+        let slots: Vec<usize> = self.parts.iter().filter(|p| !p.logical()).map(|p| p.slot as usize).collect();
+        let own = slots.iter().enumerate().all(|(i, s)| *s < most && !slots[..i].contains(s));
+        if !same || !own || slots.len() + logical > most {
             return Err(bad("the partitions do not fit the table"));
         }
         // One extended partition holds every logical one, and nothing else.
@@ -267,7 +273,8 @@ impl Table {
         let (first, end) = self.room(size, d.sector());
         let bytes = (entries * entry) as usize;
         let mut array = vec![0; bytes.next_multiple_of(s as usize)];
-        for (p, e) in self.parts.iter().zip(array.chunks_mut(entry as usize)) {
+        for p in &self.parts {
+            let e = &mut array[(p.slot * entry) as usize..][..entry as usize];
             let Kind::Gpt { kind, id, attrs } = p.kind else { return Err(bad("not a GPT partition")) };
             put(e, 0, &kind);
             put(e, 16, &id);
@@ -311,18 +318,15 @@ impl Table {
             }
             before = p.end();
         }
-        let mut slot = 0;
-        let mut add = |r: [u8; 16]| {
-            put(mbr, 446 + slot * 16, &r);
-            slot += 1;
-        };
         for (i, p) in self.parts.iter().enumerate() {
             let Kind::Mbr { kind, active, logical: inside } = p.kind else { return Err(bad("not an MBR partition")) };
             if !inside {
-                add(record(if active { 0x80 } else { 0 }, kind, n(p.start)?, n(p.len)?));
+                put(mbr, 446 + p.slot as usize * 16, &record(if active { 0x80 } else { 0 }, kind, n(p.start)?, n(p.len)?));
             } else if i == 0 || !self.parts[i - 1].logical() {
+                // The extended one has no number of its own: any entry left free will do.
+                let free = (0..4).find(|s| !self.parts.iter().any(|p| !p.logical() && p.slot == *s)).ok_or_else(|| bad("the partitions do not fit the table"))?;
                 let (from, to) = (logical[0].0, logical[logical.len() - 1].1.end());
-                add(record(0, 0x0F, n(from)?, n(to - from)?));
+                put(mbr, 446 + free as usize * 16, &record(0, 0x0F, n(from)?, n(to - from)?));
             }
         }
         for (i, (at, p)) in logical.iter().enumerate() {
@@ -358,14 +362,18 @@ pub mod tests {
         let part = |(i, &(start, len)): (usize, &(u64, u64))| {
             let mut name = [0; 36];
             name[0] = b'a' as u16 + i as u16;
-            Part { start, len, kind: Kind::Gpt { kind: [7; 16], id: [i as u8 + 1; 16], attrs: 1 << 63 }, name }
+            Part { start, len, kind: Kind::Gpt { kind: [7; 16], id: [i as u8 + 1; 16], attrs: 1 << 63 }, slot: i as u32, name }
         };
         Table { scheme: Scheme::Gpt { id: [9; 16], entries: 128, entry: 128 }, boot: vec![0x90; BOOT], parts: parts.iter().enumerate().map(part).collect(), from_backup: false }
     }
 
     pub fn mbr_table(parts: &[(u64, u64, bool)]) -> Table {
-        let part = |&(start, len, logical): &(u64, u64, bool)| Part { start, len, kind: Kind::Mbr { kind: 7, active: start == MB, logical }, name: [0; 36] };
-        Table { scheme: Scheme::Mbr { id: [1, 2, 3, 4] }, boot: vec![0x90; BOOT], parts: parts.iter().map(part).collect(), from_backup: false }
+        let mut next = [0, 4];
+        let mut part = |&(start, len, logical): &(u64, u64, bool)| {
+            next[logical as usize] += 1;
+            Part { start, len, kind: Kind::Mbr { kind: 7, active: start == MB, logical }, slot: next[logical as usize] - 1, name: [0; 36] }
+        };
+        Table { scheme: Scheme::Mbr { id: [1, 2, 3, 4] }, boot: vec![0x90; BOOT], parts: parts.iter().map(&mut part).collect(), from_backup: false }
     }
 
     #[test]
@@ -399,6 +407,30 @@ pub mod tests {
         // A chain that goes back is an error, not an endless walk.
         put(&mut d.data[4 * MB as usize - MB as usize..], 462 + 8, &[0; 4]);
         assert!(read(&mut d).is_err());
+    }
+
+    #[test]
+    fn numbers_stay() {
+        // The last one on the disk is the first in the table, and there are holes between the entries.
+        let mut t = gpt_table(&[(MB, MB), (2 * MB, MB), (3 * MB, 4 * MB)]);
+        for (p, slot) in t.parts.iter_mut().zip([13, 15, 0]) {
+            p.slot = slot;
+        }
+        let mut d = Mem::new(16 * MB, 512);
+        t.write(&mut d).unwrap();
+        assert_eq!(read(&mut d).unwrap().unwrap(), t);
+        assert_eq!(u64le(&d.data, 2 * 512 + 32), 3 * MB / 512);
+        assert_eq!(d.data[2 * 512 + 128..2 * 512 + 144], [0; 16]);
+
+        let mut t = mbr_table(&[(MB, MB, false), (3 * MB, MB, true), (5 * MB, MB, false)]);
+        (t.parts[0].slot, t.parts[2].slot) = (3, 1);
+        let mut d = Mem::new(16 * MB, 512);
+        t.write(&mut d).unwrap();
+        assert_eq!(read(&mut d).unwrap().unwrap(), t);
+        assert_eq!([0, 1, 2, 3].map(|i| d.data[446 + i * 16 + 4]), [0x0F, 7, 0, 7]);
+
+        t.parts[2].slot = 3;
+        assert!(t.write(&mut d).is_err(), "two in one entry");
     }
 
     #[test]

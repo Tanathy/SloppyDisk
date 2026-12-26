@@ -91,7 +91,7 @@ fn version_info() -> Vec<u8> {
         ("FileVersion", &env("CARGO_PKG_VERSION")),
         ("LegalCopyright", "© 2026 Tanathy"),
         ("ProductName", "Sloppy Disk"),
-        ("ProductVersion", "0.92a"),
+        ("ProductVersion", "0.93a"),
     ]
     .map(|(k, v)| block(k, true, &wide(v), &[]));
     // 0 = no language, 0x4b0 = UTF-16.

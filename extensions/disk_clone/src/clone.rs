@@ -4,7 +4,7 @@
 use crate::block::Disk;
 use crate::device::{self, Hold, Info};
 use crate::engine::{copy, Report, Step, Stretch, Watch};
-use crate::table::{self, Kind, Part, Scheme, Table, ALIGN};
+use crate::table::{self, Kind, Scheme, Table, ALIGN};
 use crate::used::{Fs, Volume};
 use crate::vdisk::{self, Format};
 use std::io;
@@ -153,7 +153,7 @@ pub fn base(seen: &Look, part: Option<usize>, id: [u8; 16]) -> Option<Table> {
         if let Kind::Mbr { logical, .. } = &mut p.kind {
             *logical = false;
         }
-        p.start = p.start.min(ALIGN);
+        (p.start, p.slot) = (p.start.min(ALIGN), 0);
         t.parts = vec![p];
         match &mut t.scheme {
             Scheme::Mbr { id: own } => own.copy_from_slice(&id[..4]),
@@ -197,23 +197,25 @@ fn stretch(src: &mut dyn Disk, seen: &Look, i: usize, to: u64, len: u64, raw: bo
     Ok(Stretch { from: p.start, to, len: len.min(p.len), used })
 }
 
-/// What stands between the partitions, where both disks have it free. The boot loader of an
-/// MBR disk is in the first of these.
+/// What stands between the partitions, where both disks have it free at the same place. The
+/// boot loader of an MBR disk is in the first of these: it goes also when a partition after
+/// it moves.
 fn between(seen: &Look, t: &Table, dst: (u64, u32), raw: bool) -> Vec<Stretch> {
     let Some(old) = &seen.table else { return Vec::new() };
-    let same = seen.sector == dst.1 && old.parts.len() == t.parts.len() && old.parts.iter().zip(&t.parts).all(|(a, b)| (a.start, a.kind) == (b.start, b.kind));
-    if !same {
+    if seen.sector != dst.1 || old.parts.len() != t.parts.len() {
         return Vec::new();
     }
     let (a, b) = (old.room(seen.size, seen.sector), t.room(dst.0, dst.1));
     let (mut at, end) = (a.0.max(b.0), a.1.min(b.1));
     let mut v = Vec::new();
-    for (i, (x, y)) in old.parts.iter().map(|p| (p.start, p.end())).zip(t.parts.iter().map(Part::end)).chain([((end, end), end)]).enumerate() {
-        let to = if raw { x.0.min(end) } else { x.0.min(ALIGN) };
+    // Where the next partition starts on the one or the other, and where it ends on both.
+    let places = old.parts.iter().zip(&t.parts).map(|(p, q)| (p.start.min(q.start), p.end().max(q.end())));
+    for (i, (next, past)) in places.chain([(end, end)]).enumerate() {
+        let to = if raw { next.min(end) } else { next.min(ALIGN) };
         if at < to && (raw || i == 0 && matches!(t.scheme, Scheme::Mbr { .. })) {
             v.push(Stretch { from: at, to: at, len: to - at, used: one(0..to - at) });
         }
-        at = at.max(x.1).max(y);
+        at = at.max(past);
     }
     v
 }
@@ -622,6 +624,25 @@ mod tests {
         assert_eq!(at(&b, start + 163 * 512, 1024), [0; 1024]);
     }
 
+    /// SC_CLONE_IMAGE: "source target megabytes". A virtual disk cloned into a new VHDX of that
+    /// size, its last partition given the room: for a virtual machine to start from.
+    #[test]
+    #[ignore]
+    fn an_image_onto_a_larger_one() {
+        let said = std::env::var("SC_CLONE_IMAGE").unwrap();
+        let w: Vec<&str> = said.split_whitespace().collect();
+        let mut a = vdisk::open(Path::new(w[0]), false).unwrap();
+        let seen = look(&mut *a).unwrap();
+        let size = w[2].parse::<u64>().unwrap() << 20;
+        let t = base(&seen, None, random()).unwrap();
+        let lens: Vec<u64> = t.parts.iter().map(|p| p.len).collect();
+        let t = layout(&t, &lens, size, 512, 512, Some(lens.len() - 1)).unwrap();
+        let mut b = vdisk::create(Path::new(w[1]), Format::Vhdx, size, 512, true).unwrap();
+        let r = transfer(&mut *a, &mut *b, &seen, None, &Onto::All(Some(&t)), Mode { raw: false, verify: true }, &Quiet).unwrap();
+        println!("{:?}\n{} MB copied", seen.parts, r.copied >> 20);
+        assert!(r.whole() && r.verified);
+    }
+
     #[test]
     fn a_partition_into_another() {
         let mut a = Mem::new(16 * MB, 512);
@@ -671,6 +692,16 @@ mod tests {
             assert_eq!(at(&b, 0, 3 * MB), at(&a, 0, 3 * MB), "boot code and loader");
             assert_eq!(at(&b, 3 * MB, 2 * MB) == at(&a, 3 * MB, 2 * MB), raw);
             assert_eq!(b.data == a.data, raw);
+        }
+        // The first one takes the room of a larger disk and the second moves: the loader stays.
+        let t = design(&seen, None, 32 * MB, Some(0)).unwrap();
+        assert_eq!(t.as_ref().unwrap().parts[1].start, 30 * MB);
+        for raw in [false, true] {
+            let mut b = Mem::new(32 * MB, 512);
+            go(&mut a, &mut b, None, Onto::All(t.as_ref()), raw).unwrap();
+            assert_eq!(at(&b, 0, 440), at(&a, 0, 440), "boot code");
+            assert_eq!(at(&b, 512, 3 * MB - 512), at(&a, 512, 3 * MB - 512), "loader and the first partition");
+            assert_eq!(at(&b, 30 * MB, 2 * MB), at(&a, 5 * MB, 2 * MB));
         }
     }
 

@@ -1,0 +1,95 @@
+# Release notes
+
+## 0.93a
+
+2026-12-26
+
+- Disk cloning: the source and the target are picked from tiles. One tile per disk with an icon of its kind (NVMe, SATA SSD, hard disk, USB, SD card, virtual disk), and beneath the open one the whole disk and its partitions. A line under them says what goes where.
+- A clone keeps the partition numbers of its source. They used to be renumbered by place, and a disk started by a BIOS GRUB did not boot from its clone when the two orders differed.
+- The boot loader before the first partition of an MBR disk is copied also when a partition after it grows or moves.
+- Tested: an Ubuntu clone boots with BIOS and with UEFI in a virtual machine. Windows has not been booted from a clone yet.
+
+## 0.92a
+
+2026-12-26
+
+- Quick view and F3 inside archives; images can be zoomed and panned.
+- Updates are checked weekly, every two weeks, monthly or never, and take effect together at the next start. The title bar shows the version.
+- Thumbnails come from one queue and at most about 600 stay in memory. Folders of 100,000 files take less memory and step faster.
+- 7z and xz are packed on several threads, within a limit of the free memory. Picture comparison and the text search of the recovery are faster.
+- Cancelling an archive job in the middle of a file ends it.
+- Linux: files opened from archives and servers go to a temp folder only the user can read.
+- A failed upload of a file edited on a server is reported.
+
+## 0.90c
+
+2026-12-26
+
+- Disk cloning: whole disks and partitions onto disks or into VHD, VHDX and VMDK files, and back.
+- Folder overview: files of a folder and its subfolders by kind, in the quick view.
+- 16 more languages, 24 in all. The first start takes the one closest to the system's.
+- Fields, dropdowns and state columns are as wide as their texts in every language.
+- A jump to a file is no longer lost when the folder is reread before it is drawn.
+
+## 0.90b
+
+2026-12-25
+
+- Linux builds for x86-64 and ARM64: a portable tar.gz that updates itself, and a .deb with a menu entry.
+- Mount points, trash, permissions, copy engine and drive speed test on Linux.
+- All extensions on both systems: media through GStreamer, phones and network shares through GVfs.
+
+## 0.90a
+
+2026-12-25
+
+- New look for every window and view.
+- 3D model viewer.
+- The list no longer jumps to the cursor when the folder is reread. Long paths wrap in the pick lists.
+- File icons are cached for 30 days.
+
+## 0.89g
+
+2026-12-25
+
+- Quick view plays video and audio.
+- Searchable columns.
+- Server groups.
+- Drive speed test.
+
+## 0.89e
+
+2026-12-25
+
+- Delete goes on past files in use: the job window and the summary name the program that holds them, with *Close program* and *Retry failed*.
+- *Add to queue* is gone from the dialogs: the queue schedules by device on its own.
+- Column settings in the header menu: Ext, Size, Modified and Attr can be hidden.
+- Jobs window with per-drive scheduling, Smart Cache for slow sources.
+- Touch scrolling.
+
+## 0.89d
+
+2026-12-23
+
+- Smaller exe: the app holds no image decoders, the extensions make the thumbnails.
+- Quick view opens for any file and says when there is nothing to show.
+- Automatic update at start: the packages whose hash differs from the repo's are downloaded.
+- Duplicate images: a caption or a line drawn on one of two pictures is found, and every changed region gets its own frame.
+- Network scan: maker table built from the public IEEE lists.
+- Recovery: a stopped scan is saved.
+- Ko-fi link on the About page.
+
+## 0.89c
+
+2026-12-21
+
+- Updates from the release manifest: exe, data and extensions, each by its package hash. A lone exe fetches its data and the default extensions at the first start.
+- Help menu: Check for updates, About.
+- Hidden entries are drawn dimmed.
+- Duplicate images: search and results on tabs, each group as a row of tiles, the selected picture large beside it.
+
+## 0.89b
+
+2026-12-21
+
+First public version.

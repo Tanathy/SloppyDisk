@@ -5,6 +5,7 @@ mod block;
 mod clone;
 mod device;
 mod engine;
+mod icons;
 mod plan;
 mod table;
 mod used;

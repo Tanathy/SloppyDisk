@@ -1,6 +1,6 @@
 [package]
 name = "sloppydisk"
-version = "0.92.0"
+version = "0.93.0"
 authors = ["Tanathy"]
 edition = "2021"
 description = "Fast, energy-efficient two-panel file manager for Windows and Linux"
