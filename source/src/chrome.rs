@@ -7,8 +7,11 @@ use guirust::ui::Sense;
 use guirust::window::{CursorIcon, ResizeDirection};
 use guirust::Frame;
 
+#[derive(Clone, Copy, PartialEq)]
 enum WinAct {
     Drag,
+    /// Takes the window away, what it shows goes on: the app does it, not the OS.
+    PutAway,
     Minimize,
     ToggleMax,
     Close,
@@ -21,16 +24,26 @@ fn maximized(f: &Frame) -> bool {
 /// Title bar as a top panel: just the app name (the path is already in the panels).
 /// Returns true when its close button was clicked: the app decides whether to exit.
 pub fn title_bar(f: &mut Frame, title: &str) -> bool {
-    bar(f, title, 0)
+    bar(f, title, &[WinAct::Minimize, WinAct::ToggleMax, WinAct::Close])
+}
+
+/// The title bar of a tool's window. It cannot be minimized: a window owned by the main
+/// one has no taskbar button and would stay on the desktop as a stub.
+pub fn tool_bar(f: &mut Frame, title: &str) -> bool {
+    bar(f, title, &[WinAct::ToggleMax, WinAct::Close])
 }
 
 /// The title bar of a dialog: it only closes.
 pub fn dialog_bar(f: &mut Frame, title: &str) -> bool {
-    bar(f, title, 2)
+    bar(f, title, &[WinAct::Close])
 }
 
-/// `from`: the first of the three window buttons that is there.
-fn bar(f: &mut Frame, title: &str, from: usize) -> bool {
+/// The title bar of a window that is only put away; true when it was.
+pub fn put_away_bar(f: &mut Frame, title: &str) -> bool {
+    bar(f, title, &[WinAct::PutAway])
+}
+
+fn bar(f: &mut Frame, title: &str, buttons: &[WinAct]) -> bool {
     let (c, lay) = (theme::p(), theme::l());
     let h = lay.row_height + 8.0;
     let max = maximized(f);
@@ -38,9 +51,9 @@ fn bar(f: &mut Frame, title: &str, from: usize) -> bool {
     f.top_panel("titlebar", 0.0, |ui| {
         let r = ui.allocate(vec2(ui.available_width(), h));
         let bw = 46.0;
-        let drag_rect = Rect::from_min_max(r.min, pos(r.max.x - bw * (3 - from) as f32, r.max.y));
+        let drag_rect = Rect::from_min_max(r.min, pos(r.max.x - bw * buttons.len() as f32, r.max.y));
         let drag = ui.interact(drag_rect, ui.make_id("drag"), Sense::CLICK_AND_DRAG);
-        if drag.double_clicked && from == 0 {
+        if drag.double_clicked && buttons.contains(&WinAct::ToggleMax) {
             act = Some(WinAct::ToggleMax);
         } else if drag.drag_started {
             act = Some(WinAct::Drag);
@@ -57,8 +70,8 @@ fn bar(f: &mut Frame, title: &str, from: usize) -> bool {
         gfx::text_left(&p, r.left() + 10.0 + isz + 8.0, r.center().y, title, c.text);
 
         // Buttons are drawn as lines, not glyphs: crisp at any font.
-        for i in from..3usize {
-            let br = Rect::from_min_size(pos(r.max.x - bw * (3 - i) as f32, r.min.y), vec2(bw, h));
+        for (i, &button) in buttons.iter().enumerate() {
+            let br = Rect::from_min_size(pos(r.max.x - bw * (buttons.len() - i) as f32, r.min.y), vec2(bw, h));
             let resp = ui.interact(br, ui.make_id(("wbtn", i)), Sense::CLICK);
             if resp.hovered {
                 p.rect(br, 0.0, theme::over(c.bg, c.hover));
@@ -66,9 +79,9 @@ fn bar(f: &mut Frame, title: &str, from: usize) -> bool {
             let col = c.text;
             let m = br.center();
             let d = 5.0;
-            match i {
-                0 => p.hline(m.x - d, m.x + d, m.y, 1.0, col),
-                1 => {
+            match button {
+                WinAct::Minimize | WinAct::PutAway => p.hline(m.x - d, m.x + d, m.y, 1.0, col),
+                WinAct::ToggleMax => {
                     let q = Rect::from_center_size(m, vec2(d * 2.0, d * 2.0));
                     if max {
                         p.stroke(q.translate(vec2(2.0, -2.0)), 0.0, 1.0, col);
@@ -79,12 +92,12 @@ fn bar(f: &mut Frame, title: &str, from: usize) -> bool {
                 _ => gfx::cross(&p, m, d, 1.0, col),
             }
             if resp.clicked {
-                act = Some([WinAct::Minimize, WinAct::ToggleMax, WinAct::Close].into_iter().nth(i).unwrap_or(WinAct::Close));
+                act = Some(button);
             }
         }
     });
     let Some(act) = act else { return false };
-    if let WinAct::Close = act {
+    if matches!(act, WinAct::Close | WinAct::PutAway) {
         return true;
     }
     if let Some(w) = f.window {
@@ -94,7 +107,7 @@ fn bar(f: &mut Frame, title: &str, from: usize) -> bool {
             }
             WinAct::Minimize => w.set_minimized(true),
             WinAct::ToggleMax => w.set_maximized(!max),
-            WinAct::Close => {}
+            WinAct::Close | WinAct::PutAway => {}
         }
     }
     false

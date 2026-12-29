@@ -6,7 +6,9 @@ mod clone;
 mod device;
 mod engine;
 mod icons;
+mod map;
 mod plan;
+mod running;
 mod table;
 mod used;
 mod vdisk;
@@ -39,6 +41,12 @@ impl Plugin for DiskClone {
     }
     fn context_items(&self, targets: &[PathBuf]) -> Vec<usize> {
         if targets.len() == 1 && (device::is_root(&targets[0]) || is_image(&targets[0])) { vec![0] } else { Vec::new() }
+    }
+    fn take_outcome(&self) -> Option<Outcome> {
+        running::outcome()
+    }
+    fn exit(&self) {
+        running::exit();
     }
     fn run(&self, _: &str, ctx: &Ctx) -> Outcome {
         let at = ctx.file.or(ctx.selected.first().map(PathBuf::as_path)).filter(|p| is_image(p) || device::is_root(p));

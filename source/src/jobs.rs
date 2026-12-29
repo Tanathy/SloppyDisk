@@ -9,7 +9,7 @@
 //! A job whose devices are free starts even if an earlier one waits; a move within
 //! one volume (a rename) never waits; a job that has only questions left holds no
 //! device. Other jobs: at most `PARALLEL` at once. The queue shows as one tile in
-//! the toolbar; a click opens the window (`view`), closing it leaves the tile.
+//! the toolbar; a click opens the window (`view`), putting it away leaves the tile.
 //! Repaints run (every 100 ms) only while a job is alive; idle stays at 0 frames.
 
 mod view;
@@ -538,8 +538,6 @@ pub struct Jobs {
     notes: Vec<(String, String, Instant)>,
     /// The queue table is folded.
     folded: bool,
-    /// The layout the window was last drawn in (one job, or the queue): a change resizes it.
-    wide: Option<bool>,
 }
 
 impl Jobs {
@@ -1111,9 +1109,10 @@ impl Jobs {
         }
     }
 
-    /// Call after queueing a job from a dialog: opens the window.
+    /// Call after queueing a copy or move from a dialog: opens the window. Beside other
+    /// jobs it stays as it is: the user has put it away, or sees it.
     pub fn placed(&mut self) {
-        self.window = true;
+        self.window |= self.tasks.len() == 1;
     }
 
     fn start_all(&mut self) {
@@ -1121,6 +1120,11 @@ impl Jobs {
             t.progress.engine.paused.store(false, Ordering::Relaxed);
             t.held = false;
         }
+    }
+
+    #[cfg(all(test, windows))]
+    pub fn window_open(&self) -> bool {
+        self.window
     }
 
     /// Answers the first open conflict.

@@ -1,12 +1,12 @@
-//! The look shared by the app's windows and the extensions' views: a page with group
-//! headings on it, rows on cards, tabs, fields and the buttons at the end of a dialog.
+//! The look shared by the app's windows and the extensions' views: everything stands on
+//! cards, `Style::tile_gap` apart and from the window's edge.
 
 use guirust::geom::{pos, vec2, Color, Rect};
 use guirust::text::Family;
-use guirust::ui::{Button, Response, Sense, Ui, Window};
+use guirust::ui::{Button, Response, ScrollArea, Sense, Ui, Window};
 use guirust::Margins;
 
-/// Space above a heading, and between cards without one.
+/// Space between texts side by side.
 pub const GAP: f32 = 10.0;
 /// Label column of `row`.
 pub const LABEL: f32 = 110.0;
@@ -14,28 +14,92 @@ pub const LABEL: f32 = 110.0;
 /// far in as the labels of `row` on a card.
 pub const INSET: f32 = CARD + 8.0;
 const CARD: f32 = 6.0;
+
 const TILE_PAD: guirust::geom::Vec2 = vec2(12.0, 8.0);
 
-/// Heading on the page itself; `actions` go to its right edge, right to left.
+/// Title at the top of the card that follows right after it; `actions` go to its right
+/// edge, right to left: buttons fill it up to the edges, a text needs `INSET` before it.
 pub fn heading<R>(ui: &mut Ui, title: &str, actions: impl FnOnce(&mut Ui) -> R) -> R {
-    ui.add_space(GAP);
-    let size = (ui.style().font_size * 1.2).round();
-    let th = ui.painter().line_height(size, Family::Strong);
-    let h = ui.style().row_height.max(th);
-    let r = ui.allocate(vec2(ui.available_width(), h));
-    let c = ui.style().text;
-    ui.painter().text_elided(pos(r.left(), r.center().y - th * 0.5), title, size, Family::Strong, c);
-    ui.scope_at(r, ("heading", title), |ui| on_page(ui, |ui| ui.right_to_left(actions)))
+    let (fs, c, fill, h) = (ui.style().font_size, ui.style().text, ui.style().surface[1], ui.style().row_height);
+    let r = ui.allocate(vec2(ui.available_width(), h + CARD));
+    let p = ui.painter().clone();
+    p.rect(r, 0.0, fill);
+    let row = Rect::from_min_max(pos(r.left() + INSET, r.top()), r.max);
+    let th = p.line_height(fs, Family::Strong);
+    p.text_elided(pos(row.left(), row.center().y - th * 0.5), title, fs, Family::Strong, c);
+    let out = ui.scope_at(row, ("heading", title), |ui| tall(ui, |ui| ui.right_to_left(actions)));
+    let gap = ui.style().spacing.y;
+    ui.add_space(-gap);
+    out
 }
 
-/// Controls outside the cards: in the cards' colour, theirs would blend into the page.
-pub fn on_page<R>(ui: &mut Ui, f: impl FnOnce(&mut Ui) -> R) -> R {
-    let fill = ui.style().surface[2];
-    let card = ui.style().surface[1];
-    ui.style_mut().surface[2] = card;
+/// `heading` with a text at its right end.
+pub fn heading_text(ui: &mut Ui, title: &str, text: &str) {
+    heading(ui, title, |ui| {
+        ui.add_space(INSET);
+        ui.label_dim(text);
+    });
+}
+
+/// Controls on a card without a margin: they are as tall as a `heading` and fill it.
+fn tall<R>(ui: &mut Ui, f: impl FnOnce(&mut Ui) -> R) -> R {
+    let h = ui.style().row_height + CARD;
+    of_height(ui, h, |ui| on_card(ui, f))
+}
+
+/// Buttons and fields `h` high.
+pub fn of_height<R>(ui: &mut Ui, h: f32, f: impl FnOnce(&mut Ui) -> R) -> R {
+    let was = std::mem::replace(&mut ui.style_mut().row_height, h);
     let out = f(ui);
-    ui.style_mut().surface[2] = fill;
+    ui.style_mut().row_height = was;
     out
+}
+
+/// Gap between buttons and fields side by side, for sums of their widths.
+pub fn control_gap(ui: &Ui) -> f32 {
+    ui.style().control_gap.unwrap_or(ui.style().spacing.x)
+}
+
+/// A strip of nothing but buttons and fields: they fill it up to the edges. Those that do
+/// not fit go to the next line.
+pub fn bar<R>(ui: &mut Ui, f: impl FnOnce(&mut Ui) -> R) -> R {
+    ui.tile_m(Margins::same(0.0), |ui| tall(ui, |ui| {
+        let gap = control_gap(ui);
+        let was = std::mem::replace(&mut ui.style_mut().spacing.y, gap);
+        let out = ui.horizontal(f);
+        ui.style_mut().spacing.y = was;
+        out
+    }))
+}
+
+/// Height `heading` takes.
+pub fn heading_height(ui: &Ui) -> f32 {
+    ui.style().row_height + CARD
+}
+
+/// Second line of a `heading`, for actions with no room beside the title.
+pub fn heading_line<R>(ui: &mut Ui, f: impl FnOnce(&mut Ui) -> R) -> R {
+    let out = bar(ui, f);
+    let gap = ui.style().tile_gap;
+    ui.add_space(-gap);
+    out
+}
+
+/// Ends a `heading` that no card follows.
+pub fn heading_end(ui: &mut Ui) {
+    let gap = ui.style().tile_gap;
+    ui.add_space(gap);
+}
+
+/// What follows is as far as from a card, not as rows on one.
+pub fn follow(ui: &mut Ui) {
+    let gap = ui.style().tile_gap - ui.style().spacing.y;
+    ui.add_space(gap);
+}
+
+/// A page over the space that is left.
+pub fn scroll<R>(ui: &mut Ui, salt: &str, f: impl FnOnce(&mut Ui) -> R) -> R {
+    ScrollArea::vertical().id(salt).show(ui, f).inner
 }
 
 /// A text value in a setting row, centred on the label like a control would be; one
@@ -100,8 +164,8 @@ pub fn sections(ui: &mut Ui, titles: &[&str], mut f: impl FnMut(&mut Ui, usize))
     for r in rects {
         ui.painter().surface_at(under, Rect::from_min_max(r.min, pos(r.right(), bottom)), radius, fill, None);
     }
-    let mut st = ui.style_mut();
-    (st.gutter, st.tile_pad) = (gutter, tile_pad);
+    (ui.style_mut().gutter, ui.style_mut().tile_pad) = (gutter, tile_pad);
+    follow(ui);
 }
 
 /// A card over the space that is left, except for `below` at the bottom; `pad` inside,
@@ -110,6 +174,16 @@ pub fn card_fill<R>(ui: &mut Ui, below: f32, pad: f32, f: impl FnOnce(&mut Ui) -
     let mut r = ui.available_rect();
     r.max.y = (r.max.y - below).max(r.min.y + ui.style().row_height * 2.0);
     ui.scope_at(r, "card_fill", |ui| ui.tile_fill_m(Margins { left: pad, top: pad, right: pad, bottom: pad }, |ui| on_card(ui, f)))
+}
+
+/// Loose text or controls, on a card of their own.
+pub fn strip<R>(ui: &mut Ui, f: impl FnOnce(&mut Ui) -> R) -> R {
+    card(ui, |ui| full(ui, f))
+}
+
+/// What a dialog says and asks, on one card above its `footer`.
+pub fn body<R>(ui: &mut Ui, f: impl FnOnce(&mut Ui) -> R) -> R {
+    card_m(ui, INSET, f)
 }
 
 pub fn section<R>(ui: &mut Ui, title: &str, f: impl FnOnce(&mut Ui) -> R) -> R {
@@ -142,7 +216,9 @@ pub fn full<R>(ui: &mut Ui, f: impl FnOnce(&mut Ui) -> R) -> R {
 /// The page's tabs, a point apart; the open one is lighter. True when it changed.
 pub fn tabs(ui: &mut Ui, salt: &str, selected: &mut usize, titles: &[&str]) -> bool {
     let (card, on) = (ui.style().surface[1], ui.style().active_bg);
-    tab_row(ui, salt, selected, titles, 12.0, Some(card), on)
+    let changed = tab_row(ui, salt, selected, titles, 12.0, Some(card), on);
+    follow(ui);
+    changed
 }
 
 /// Tabs of the second level, without a background; the open one is one shape with the
@@ -208,25 +284,32 @@ pub fn main_button(ui: &mut Ui, text: &str, enabled: bool) -> Response {
     Button::new(text).primary().enabled(enabled).show(ui)
 }
 
-/// Height `footer` takes, for the `below` of `card_fill`.
+/// Height `footer` takes with the gap above it, for the `below` of `card_fill`.
 pub fn footer_height(ui: &Ui) -> f32 {
-    GAP + ui.style().row_height + ui.style().spacing.y
+    ui.style().tile_gap + ui.style().row_height + CARD
 }
 
-/// The buttons that end a page or dialog, right to left: the main one first.
+/// The buttons that end a page or dialog, right to left: the main one first. They fill
+/// the strip up to the edges; a text at its left end needs `INSET` before it.
 pub fn footer<R>(ui: &mut Ui, f: impl FnOnce(&mut Ui) -> R) -> R {
-    let gap = GAP - ui.style().spacing.y;
-    ui.add_space(gap);
-    let h = ui.style().row_height;
-    let r = ui.allocate(vec2(ui.available_width(), h));
-    ui.scope_at(r, "footer", |ui| on_page(ui, |ui| ui.right_to_left(f)))
+    let rows = footer_rows(ui, 1);
+    ui.scope_at(rows[0], "footer", |ui| tall(ui, |ui| ui.right_to_left(f)))
+}
+
+/// The card of a footer and the places of its `n` lines.
+fn footer_rows(ui: &mut Ui, n: usize) -> Vec<Rect> {
+    let (h, gap, fill) = (ui.style().row_height + CARD, control_gap(ui), ui.style().surface[1]);
+    let r = ui.allocate(vec2(ui.available_width(), n as f32 * (h + gap) - gap));
+    ui.painter().rect(r, 0.0, fill);
+    follow(ui);
+    (0..n).map(|k| Rect::from_min_size(pos(r.left(), r.top() + k as f32 * (h + gap)), vec2(r.width(), h))).collect()
 }
 
 /// The buttons that end a page, by text and whether they can be pressed, the main one
 /// first (at the right edge); those that do not fit go to the next line. Returns the
 /// clicked one.
 pub fn buttons(ui: &mut Ui, items: &[(&str, bool)]) -> Option<usize> {
-    let (w, gap, pad) = (ui.available_width(), ui.style().spacing.x, ui.style().padding.x * 2.0);
+    let (w, gap, pad) = (ui.available_width(), control_gap(ui), ui.style().padding.x * 2.0);
     let mut lines: Vec<(f32, Vec<usize>)> = Vec::new();
     for (i, (text, _)) in items.iter().enumerate() {
         let bw = ui.text_size(&(*text).into()).0 + pad + gap;
@@ -239,13 +322,9 @@ pub fn buttons(ui: &mut Ui, items: &[(&str, bool)]) -> Option<usize> {
         }
     }
     let mut clicked = None;
-    for (k, (_, line)) in lines.iter().enumerate() {
-        if k > 0 {
-            // The next line of the same buttons, not a footer of its own.
-            let up = ui.style().spacing.y - GAP;
-            ui.add_space(up);
-        }
-        footer(ui, |ui| {
+    let rows = footer_rows(ui, lines.len());
+    for (k, ((_, line), row)) in lines.iter().zip(rows).enumerate() {
+        ui.scope_at(row, ("footer", k), |ui| tall(ui, |ui| ui.right_to_left(|ui| {
             for &i in line {
                 let (text, enabled) = items[i];
                 let r = if i == 0 { main_button(ui, text, enabled) } else { Button::new(text).enabled(enabled).show(ui) };
@@ -253,7 +332,7 @@ pub fn buttons(ui: &mut Ui, items: &[(&str, bool)]) -> Option<usize> {
                     clicked = Some(i);
                 }
             }
-        });
+        })));
     }
     clicked
 }
@@ -347,5 +426,84 @@ pub fn tile_title(ui: &mut Ui, name: &str, info: &str, actions: impl FnOnce(&mut
         let x = at.right() + 8.0;
         let ih = p.line_height(fs, Family::Proportional);
         p.text_elided(pos(x, r.center().y - ih * 0.5), info, fs, Family::Proportional, dim);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use guirust::testing::Harness;
+
+    #[derive(Default)]
+    struct T(Vec<(f32, f32)>);
+    impl guirust::App for T {
+        fn update(&mut self, f: &mut guirust::Frame) {
+            f.central_panel(0.0, |ui| {
+                ui.style_mut().spacing = vec2(6.0, 6.0);
+                ui.style_mut().control_gap = Some(1.0);
+                self.0.clear();
+                let mut at = |ui: &Ui| self.0.push((ui.cursor().y, ui.available_width()));
+                at(ui);
+                heading(ui, "Title", |_| {});
+                at(ui);
+                strip(ui, |ui| ui.label("text"));
+                at(ui);
+                footer(ui, |ui| main_button(ui, "OK", true));
+                at(ui);
+                assert_eq!(footer_height(ui), self.0[3].0 - self.0[2].0);
+            });
+        }
+    }
+
+    /// A heading is the top of the card after it, a footer is as tall as it says, and
+    /// everything takes the whole width.
+    #[test]
+    fn cards_follow_each_other() {
+        let mut h = Harness::new(T::default(), (300.0, 200.0));
+        h.step();
+        let v = &h.app.0;
+        assert_eq!(v[0], (0.0, 300.0));
+        assert!(v.iter().all(|x| x.1 == 300.0));
+        assert!(v[1].0 > 0.0 && v[2].0 > v[1].0);
+    }
+
+    #[derive(Default)]
+    struct B(Vec<(f32, Vec<Rect>)>);
+    impl guirust::App for B {
+        fn update(&mut self, f: &mut guirust::Frame) {
+            f.central_panel(0.0, |ui| {
+                ui.style_mut().spacing = vec2(6.0, 6.0);
+                ui.style_mut().control_gap = Some(1.0);
+                self.0.clear();
+                for which in 0..3 {
+                    let top = ui.cursor().y;
+                    let two = |ui: &mut Ui| vec![ui.button("A").rect, ui.button("B").rect];
+                    let r = match which {
+                        0 => heading(ui, "Title", two),
+                        1 => bar(ui, two),
+                        _ => footer(ui, two),
+                    };
+                    self.0.push((top, r));
+                }
+            });
+        }
+    }
+
+    /// Buttons fill a heading, a bar and a footer from edge to edge, a point apart.
+    #[test]
+    fn buttons_reach_the_edges() {
+        let mut h = Harness::new(B::default(), (300.0, 300.0));
+        h.step();
+        let tall = guirust::ui::Style::default().row_height + CARD;
+        for (i, (top, r)) in h.app.0.iter().enumerate() {
+            let (first, second) = (r[0], r[1]);
+            assert_eq!((first.top(), first.height()), (*top, tall), "{i}");
+            assert_eq!(second.height(), tall, "{i}");
+            if i == 1 {
+                assert_eq!((first.left(), second.left() - first.right()), (0.0, 1.0));
+            } else {
+                assert_eq!((first.right(), first.left() - second.right()), (300.0, 1.0), "{i}");
+            }
+        }
     }
 }

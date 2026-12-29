@@ -226,20 +226,22 @@ impl View {
             self.adapter = a;
         });
         if self.adapters.is_empty() {
-            ui.label_wrapped(tr("ns_no_adapter"));
+            look::strip(ui, |ui| ui.label_wrapped(tr("ns_no_adapter")));
             return;
         }
-        if running {
+        if !running {
+            look::heading_end(ui);
+        } else {
             if let Some(st) = &self.scan {
                 let (d, t) = (st.done.load(Ordering::Relaxed), st.total.load(Ordering::Relaxed));
-                ui.progress_bar(d as f32 / t.max(1) as f32, Some(&format!("{d} / {t}")));
+                look::strip(ui, |ui| ui.progress_bar(d as f32 / t.max(1) as f32, Some(&format!("{d} / {t}"))));
             }
         }
         let list = if self.nodes.is_empty() { tr("ns_list").to_string() } else { format!("{} {}", tr("ns_list"), self.nodes.len()) };
         look::sub_tabs(ui, "ns_shown", &mut self.shown, &[&list, tr("ns_map")]);
         let min = sc_api::layout().row_height * MIN_ROWS;
         let node = self.selected.and_then(|ip| self.nodes.iter().find(|n| n.ip == ip)).cloned();
-        let head = look::GAP + ui.style().row_height + ui.style().spacing.y * 2.0;
+        let head = ui.style().tile_gap + look::heading_height(ui);
         let least = if node.is_some() { min * 2.0 } else { min };
         page::rest(ui, bottom, least, |ui| {
             // The details take what they need, but leave half of the room to the list.
@@ -253,6 +255,7 @@ impl View {
             if let Some(n) = &node {
                 let mut r = ui.max_rect();
                 r.min.y = r.bottom() - below;
+                r.min.y += ui.style().tile_gap;
                 ui.scope_at(r, "ns_details", |ui| self.details(ui, n));
             }
         });
@@ -474,6 +477,7 @@ impl View {
         let got = rtts.len() as u32;
         page::heading(ui, tr("ns_replies"), |ui, _| {
             if let Some(loss) = (100 * (sent - got)).checked_div(sent) {
+                ui.add_space(look::INSET);
                 ui.label_dim(trf("ns_ping_stats", &[&sent.to_string(), &got.to_string(), &loss.to_string()]));
             }
         });
@@ -511,6 +515,7 @@ impl View {
         });
         page::heading(ui, tr("ns_result"), |ui, _| {
             if busy {
+                ui.add_space(look::INSET);
                 ui.label_dim(tr("ns_looking"));
             }
         });
@@ -528,7 +533,7 @@ impl View {
 fn go_row(ui: &mut Ui, label: &str, salt: &str, text: &mut String, edit: bool, button: &str, enabled: bool) -> bool {
     look::row(ui, label, |ui| {
         ui.horizontal(|ui| {
-            let b = ui.text_size(&button.into()).0 + ui.style().padding.x * 2.0 + ui.style().spacing.x;
+            let b = ui.text_size(&button.into()).0 + ui.style().padding.x * 2.0 + look::control_gap(ui);
             let w = ui.available_width() - b;
             ui.set_enabled(edit);
             TextEdit::new(text).id(ui.make_id(salt)).width(w).show(ui);
@@ -915,7 +920,7 @@ mod tests {
         h.step();
         let ip = |last| Some(Ipv4Addr::new(192, 168, 1, last));
         // Router first, then this computer, then by address.
-        let y = click_until(&mut h, 300.0, 156..700, |v| v.selected.is_some()).expect("a row selects");
+        let y = click_until(&mut h, 300.0, 110..700, |v| v.selected.is_some()).expect("a row selects");
         assert_eq!(h.app.0.selected, ip(1));
         click_until(&mut h, 300.0, y as i32..700, |v| v.selected != ip(1));
         assert_eq!(h.app.0.selected, ip(20));

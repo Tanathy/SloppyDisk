@@ -283,7 +283,9 @@ impl View {
             ui.set_enabled(!running);
             ui.button(tr("dup_add_folder")).clicked
         });
-        if !self.roots.is_empty() {
+        if self.roots.is_empty() {
+            look::heading_end(ui);
+        } else {
             look::card(ui, |ui| {
                 ui.set_enabled(!running);
                 for (i, r) in self.roots.iter_mut().enumerate() {
@@ -342,6 +344,7 @@ impl View {
                     self.st = None;
                 }
                 beside(ui, |ui| {
+                    ui.add_space(look::INSET);
                     ui.label_dim(&state);
                     if let Some(p) = part {
                         ui.progress_bar(p, None);
@@ -373,12 +376,11 @@ impl View {
         if !self.searched {
             return;
         }
-        ui.add_space(look::GAP);
         if self.failed > 0 {
-            ui.label_wrapped(&trf("dup_failed", &[&self.failed.to_string()]));
+            look::strip(ui, |ui| ui.label_wrapped(&trf("dup_failed", &[&self.failed.to_string()])));
         }
         if self.groups.is_empty() {
-            ui.label(tr("dup_none"));
+            look::strip(ui, |ui| ui.label(tr("dup_none")));
             return;
         }
         let before = self.rules;
@@ -411,6 +413,7 @@ impl View {
             ui.scope_at(Rect::from_min_max(pos(area.right() - side, area.top()), area.max), "dup_preview", |ui| look::card_fill(ui, 0.0, GAP, |ui| self.preview(ui)));
         }
         ui.allocate(area.size());
+        look::follow(ui);
         look::footer(ui, |ui| {
             let ready = !marked.is_empty() && self.asked.is_none() && (self.action == 0 || !self.target.trim().is_empty());
             if look::main_button(ui, tr("dup_run"), ready).clicked {
@@ -618,9 +621,8 @@ impl Pane for Ask {
         tr("dup_ask_title").into()
     }
     fn ui(&mut self, ui: &mut Ui) {
-        ui.label_wrapped(&trf("dup_ask", &[&self.files.len().to_string()]));
-        ui.add_space(4.0);
-        look::card(ui, |ui| {
+        look::strip(ui, |ui| ui.label_wrapped(&trf("dup_ask", &[&self.files.len().to_string()])));
+        look::strip(ui, |ui| {
             ScrollArea::vertical().id("dup_ask_list").max_height(240.0).show(ui, |ui| {
                 for f in &self.files {
                     ui.label_wrapped(&f.to_string_lossy());

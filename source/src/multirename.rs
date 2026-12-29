@@ -348,8 +348,7 @@ impl MultiRename {
                             ui.memory().request_focus(Id::new("mr_name"));
                         }
                         // One line in the usual window.
-                        let (spacing, padding) = (ui.style().spacing.x, ui.style().padding.x);
-                        (ui.style_mut().spacing.x, ui.style_mut().padding.x) = (1.0, 3.0);
+                        let padding = std::mem::replace(&mut ui.style_mut().padding.x, 3.0);
                         ui.horizontal(|ui| {
                             for ph in PLACEHOLDERS {
                                 let b = ui.small_button(ph);
@@ -360,7 +359,7 @@ impl MultiRename {
                                 }
                             }
                         });
-                        (ui.style_mut().spacing.x, ui.style_mut().padding.x) = (spacing, padding);
+                        ui.style_mut().padding.x = padding;
                     });
                     ui.form_row(tr("mr_ext"), LABEL_W, |ui| field(ui, &mut m.ext, "mr_ext"));
                     ui.form_row(tr("mr_case"), LABEL_W, |ui| {
@@ -406,9 +405,8 @@ impl MultiRename {
                     Rect::from_min_max(pos(x + w * cols[i], r.top()), pos(x + w * cols[i + 1] - 12.0, r.bottom()))
                 };
                 {
-                    // The rows end before the scroll bar's strip.
                     let w = ui.available_width();
-                    let r = Rect::from_min_size(ui.allocate(vec2(w, row)).min, vec2(w - ui.style().bar_room(), row));
+                    let r = ui.allocate(vec2(w, row));
                     let mut heads = vec![tr("mr_old"), tr("mr_new"), tr("size"), tr("modified")];
                     if self.several_dirs {
                         heads.push(tr("mr_location"));

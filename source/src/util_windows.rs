@@ -220,6 +220,66 @@ pub fn launch(file: &Path, args: &str, dir: &Path, show: u8, admin: bool) -> Res
     shell_execute(admin.then_some("runas"), file.as_os_str(), args, Some(dir), sw, 0)
 }
 
+/// Sleep, or a shutdown in which programs with unsaved work may still object.
+pub fn power(p: sc_api::Power) -> std::io::Result<()> {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    if p == sc_api::Power::Off {
+        let sys = std::env::var_os("SystemRoot").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("C:\\Windows"));
+        // Any wait but 0 would force the programs to close.
+        let out = std::process::Command::new(sys.join("System32").join("shutdown.exe")).args(["/s", "/t", "0"]).creation_flags(CREATE_NO_WINDOW).output()?;
+        return if out.status.success() { Ok(()) } else { Err(std::io::Error::other(String::from_utf8_lossy(&out.stderr).trim().to_string())) };
+    }
+    shutdown_privilege()?;
+    #[link(name = "powrprof")]
+    extern "system" {
+        fn SetSuspendState(hibernate: u8, force: u8, no_wake: u8) -> u8;
+    }
+    // SAFETY: plain values.
+    if unsafe { SetSuspendState(0, 0, 0) } == 0 { Err(std::io::Error::last_os_error()) } else { Ok(()) }
+}
+
+/// The right to end or suspend the system, which a process has but must turn on.
+fn shutdown_privilege() -> std::io::Result<()> {
+    use std::ffi::c_void;
+    #[repr(C)]
+    #[derive(Default)]
+    struct Privileges {
+        count: u32,
+        luid: [u32; 2],
+        attributes: u32,
+    }
+    #[link(name = "advapi32")]
+    extern "system" {
+        fn OpenProcessToken(process: *mut c_void, access: u32, token: *mut *mut c_void) -> i32;
+        fn LookupPrivilegeValueW(system: *const u16, name: *const u16, luid: *mut [u32; 2]) -> i32;
+        fn AdjustTokenPrivileges(token: *mut c_void, disable_all: i32, new: *const Privileges, len: u32, old: *mut Privileges, old_len: *mut u32) -> i32;
+    }
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GetCurrentProcess() -> *mut c_void;
+        fn CloseHandle(h: *mut c_void) -> i32;
+        fn SetLastError(code: u32);
+    }
+    const TOKEN_ADJUST_PRIVILEGES: u32 = 0x20;
+    const SE_PRIVILEGE_ENABLED: u32 = 2;
+    let name: Vec<u16> = "SeShutdownPrivilege".encode_utf16().chain([0]).collect();
+    let mut p = Privileges { count: 1, attributes: SE_PRIVILEGE_ENABLED, ..Default::default() };
+    let mut token = std::ptr::null_mut();
+    // SAFETY: `name` is NUL-terminated, the out-pointers are valid, the token is closed once.
+    unsafe {
+        if OpenProcessToken(GetCurrentProcess(), TOKEN_ADJUST_PRIVILEGES, &mut token) == 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        // Success with an error code left behind: the process does not have the right.
+        SetLastError(0);
+        let _ = LookupPrivilegeValueW(std::ptr::null(), name.as_ptr(), &mut p.luid) != 0 && AdjustTokenPrivileges(token, 0, &p, 0, std::ptr::null_mut(), std::ptr::null_mut()) != 0;
+        let e = std::io::Error::last_os_error();
+        CloseHandle(token);
+        if e.raw_os_error() == Some(0) { Ok(()) } else { Err(e) }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -232,5 +292,10 @@ mod tests {
         assert_eq!(map_unc(Path::new(r"\\?\UNC\nas\Media\x"), &d), PathBuf::from(r"Z:\x"));
         // Another share whose name only starts the same stays UNC.
         assert_eq!(map_unc(Path::new(r"\\nas\MediaOld\x"), &d), PathBuf::from(r"\\nas\MediaOld\x"));
+    }
+
+    #[test]
+    fn may_suspend_the_system() {
+        shutdown_privilege().unwrap();
     }
 }

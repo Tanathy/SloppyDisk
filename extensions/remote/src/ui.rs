@@ -3,7 +3,7 @@
 use crate::store::{self, Conn, Proto};
 use guirust::geom::{pos, vec2, Rect};
 use guirust::text::Family;
-use guirust::ui::{ScrollArea, Sense, TextEdit, Ui};
+use guirust::ui::{Sense, TextEdit, Ui};
 use sc_api::{look, tr, trf, JobProgress, Outcome, Pane};
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
@@ -148,7 +148,7 @@ impl Manager {
     }
 
     fn locked_ui(&mut self, ui: &mut Ui) {
-        ui.label_wrapped(tr("rm_locked"));
+        look::strip(ui, |ui| ui.label_wrapped(tr("rm_locked")));
         look::footer(ui, |ui| {
             if look::main_button(ui, tr("rm_unlock"), true).clicked {
                 sc_api::vault().ask_unlock();
@@ -160,8 +160,10 @@ impl Manager {
     fn list_ui(&mut self, ui: &mut Ui) {
         let names: Vec<(String, &'static str)> = store::with(|s| s.conns.iter().map(|c| (c.name.clone(), c.proto.label())).collect());
         let online = crate::pool::connected();
-        look::heading(ui, tr("rm_connections"), |_| {});
-        if !names.is_empty() {
+        let new = look::heading(ui, tr("rm_connections"), |ui| ui.button(tr("rm_new")).clicked);
+        if names.is_empty() {
+            look::heading_end(ui);
+        } else {
             let (mut pick, mut open) = (None, false);
             look::card_m(ui, 0.0, |ui| {
                 let gap = std::mem::take(&mut ui.style_mut().spacing.y);
@@ -180,7 +182,7 @@ impl Manager {
                 }
             }
         }
-        if look::on_page(ui, |ui| ui.button(tr("rm_new")).clicked) {
+        if new {
             *self = Manager { below: self.below, ..Manager::new(true) };
         }
     }
@@ -209,7 +211,7 @@ impl Manager {
     fn footer_ui(&mut self, ui: &mut Ui) {
         for m in [self.msg.clone(), crate::status()] {
             if !m.is_empty() {
-                ui.label_wrapped(&m);
+                look::strip(ui, |ui| ui.label_wrapped(&m));
             }
         }
         look::footer(ui, |ui| {
@@ -260,7 +262,7 @@ impl Manager {
         let host_label = if e.proto == Proto::S3 { tr("rm_f_endpoint") } else { tr("rm_f_host") };
         row(ui, host_label, |ui| {
             ui.horizontal(|ui| {
-                let w = ui.available_width() - NUM_W - ui.style().spacing.x;
+                let w = ui.available_width() - NUM_W - look::control_gap(ui);
                 TextEdit::new(&mut e.host).width(w).show(ui);
                 let port = TextEdit::new(&mut self.port).hint(&e.proto.default_port().to_string()).width(NUM_W).show(ui);
                 ui.tooltip(&port, tr("rm_f_port"));
@@ -402,15 +404,16 @@ impl Pane for Manager {
             return self.locked_ui(ui);
         }
         let area = ui.available_rect();
+        let gap = ui.style().tile_gap;
         let split = (area.bottom() - self.below).max(area.top());
-        let part = |x0: f32, x1: f32| Rect::from_min_max(pos(x0, area.top()), pos(x1, split));
+        let part = |x0: f32, x1: f32| Rect::from_min_max(pos(x0, area.top()), pos(x1, split - gap));
         if area.width() >= WIDE {
             let x = area.left() + LIST_W;
-            ui.scope_at(part(area.left(), x), "rm-list", |ui| ScrollArea::vertical().id("rm-list").show(ui, |ui| self.list_ui(ui)));
-            ui.scope_at(part(x + look::GAP, area.right()), "rm-form", |ui| ScrollArea::vertical().id("rm-form").show(ui, |ui| self.form_ui(ui)));
+            ui.scope_at(part(area.left(), x), "rm-list", |ui| look::scroll(ui, "rm-list", |ui| self.list_ui(ui)));
+            ui.scope_at(part(x + gap, area.right()), "rm-form", |ui| look::scroll(ui, "rm-form", |ui| self.form_ui(ui)));
         } else {
             ui.scope_at(part(area.left(), area.right()), "rm-all", |ui| {
-                ScrollArea::vertical().id("rm-all").show(ui, |ui| {
+                look::scroll(ui, "rm-all", |ui| {
                     self.list_ui(ui);
                     self.form_ui(ui);
                 })
@@ -494,6 +497,7 @@ impl Pane for Login {
         self.out.take()
     }
     fn ui(&mut self, ui: &mut Ui) {
+        let enter = look::body(ui, |ui| {
         ui.label_wrapped(&format!("{} ({}:{})", self.conn.proto.label(), self.conn.host, self.conn.port()));
         if !self.why.is_empty() {
             ui.label_wrapped_color(&self.why, sc_api::palette().error);
@@ -509,6 +513,8 @@ impl Pane for Login {
             r.lost_focus && ui.input().key_pressed(&guirust::keyboard::Key::Named(guirust::keyboard::NamedKey::Enter))
         });
         ui.checkbox(&mut self.remember, tr("rm_login_remember"));
+        enter
+        });
         look::footer(ui, |ui| {
             let ready = !self.user.trim().is_empty();
             if look::main_button(ui, tr("rm_connect"), ready).clicked || (enter && ready) {
@@ -616,7 +622,6 @@ impl Pane for Download {
     }
 
     fn ui(&mut self, ui: &mut Ui) {
-        ui.add_space(look::GAP);
         look::card(ui, |ui| {
             field(ui, tr("rm_dl_url"), &mut self.url, false);
             field(ui, tr("rm_dl_dest"), &mut self.dest, false);
@@ -636,7 +641,7 @@ impl Pane for Download {
             }
         }
         if !self.msg.is_empty() {
-            ui.label_wrapped(&self.msg);
+            look::strip(ui, |ui| ui.label_wrapped(&self.msg));
         }
     }
 
@@ -687,7 +692,7 @@ mod tests {
             let connect = h.text_rects(tr("rm_connect")).last().copied().unwrap();
             assert!(connect.bottom() <= 420.0 && connect.top() > 380.0);
             // Room for the gap and a whole button.
-            assert_eq!(h.app.0.below, look::GAP - 6.0 + 24.0, "{w}: cut at the bottom");
+            assert_eq!(h.app.0.below, 24.0 + 6.0, "{w}: cut at the bottom");
             h.click(h.text_rects(tr("rm_new"))[0].center());
             assert_eq!((h.app.0.sel, h.app.0.edit.host.as_str()), (None, ""));
         }

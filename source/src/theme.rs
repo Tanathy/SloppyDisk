@@ -29,6 +29,8 @@ const DARK: Palette = Palette {
     marked: Color::rgb(255, 120, 90),
     error: Color::rgb(218, 222, 230),
     warn: Color::rgb(230, 190, 80),
+    block: Color::rgb(65, 105, 156),
+    block_done: Color::rgb(121, 168, 224),
     button: Color::rgb(32, 36, 45),
 };
 
@@ -66,6 +68,7 @@ const LAYOUT: Layout = Layout {
     fkey_gap: 1.0,
     bottom_margin: 1.0,
     scrollbar_size: 10.0,
+    scrollbar_zone: 24.0,
     popup_center: true,
 };
 
@@ -194,6 +197,7 @@ fn parse_into(text: &str, pal: &mut Palette, lay: &mut Layout, date: &mut String
                 "fkey_gap" => lay.fkey_gap = n,
                 "bottom_margin" => lay.bottom_margin = n,
                 "scrollbar_size" => lay.scrollbar_size = n.max(2.0),
+                "scrollbar_zone" => lay.scrollbar_zone = n.max(2.0),
                 _ => skipped.push(k.to_string()),
             }
             continue;
@@ -216,6 +220,8 @@ fn parse_into(text: &str, pal: &mut Palette, lay: &mut Layout, date: &mut String
             "dir" => pal.dir = c,
             "marked" => pal.marked = c,
             "warn" => pal.warn = c,
+            "block" => pal.block = c,
+            "block_done" => pal.block_done = c,
             "button" => pal.button = c,
             _ => skipped.push(k.to_string()),
         }
@@ -290,11 +296,14 @@ pub fn apply(st: &mut guirust::ui::Style) {
     st.row_height = lay.button_height;
     st.padding = vec2(8.0, 3.0);
     st.spacing = vec2(6.0, 6.0);
+    // Nothing keeps more than a pixel from the edge of its window.
+    (st.window_pad, st.menu_pad, st.submenu_pad, st.popup_pad) = (Some(1.0), Some(1.0), Some(1.0), Some(1.0));
+    (st.terminal_pad, st.menu_window_pad) = (1.0, 1.0);
     // Between the columns of a form.
     st.gutter = 12.0;
     st.scrollbar_width = lay.scrollbar_size;
-    // The layout stays in place when a bar comes or goes.
-    st.scrollbar_room = true;
+    st.scrollbar_hover = Some(lay.scrollbar_zone);
+    st.control_gap = Some(1.0);
 }
 #[cfg(test)]
 mod tests {
@@ -320,7 +329,7 @@ mod tests {
         for n in &styles {
             let (pal, lay) = read(n);
             assert_eq!(pal.accent_text() == pal.accent, n != "dark", "{n}: a grey accent is no text colour, a blue one is");
-            assert!(lay.row_height >= 8.0 && lay.chip_pad_x > 0.0 && lay.scrollbar_size >= 2.0, "{n}");
+            assert!(lay.row_height >= 8.0 && lay.chip_pad_x > 0.0 && lay.scrollbar_size >= 2.0 && lay.scrollbar_zone >= lay.scrollbar_size, "{n}");
         }
         // Every key the parser knows is written out in every shipped style.
         let src = include_str!("theme.rs");

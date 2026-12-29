@@ -214,6 +214,8 @@ mod tests {
         }
         OPEN.store(true, SeqCst);
         until(|| frame(&mut p, 270..300) == 30);
+        // The first ones may still be on their way.
+        until(|| NOW.load(SeqCst) == 0);
         assert_eq!(MOST.load(SeqCst), THREADS);
         let made = MADE.lock().unwrap();
         assert_eq!(made.len(), THREADS + 30, "the first ones and the last page, each once");

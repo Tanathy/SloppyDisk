@@ -2,26 +2,25 @@
 
 use crate::clone::{base, files, look, random, run, tied_to_sector, Done, Fail, Job, Look, Mode, Note, Place, Target};
 use crate::device::{self, Info};
-use crate::engine::{Phase, Step, Watch};
+use crate::engine::Watch;
 use crate::icons::{Icons, Kind};
+use crate::map::{self, Block};
 use crate::plan::{layout, shrink, TooSmall};
+use crate::running::{self, lock, After, Running, Side, Task};
 use crate::table::{Table as Parts, ALIGN};
 use crate::used::Fs;
 use crate::vdisk::{self, Format, Why};
 use crate::is_image;
 use guirust::dialog::FileDialog;
-use guirust::geom::{pos, vec2, Color, Rect};
-use guirust::ui::{Column, RichText, ScrollArea, Table, TextEdit, Ui};
+use guirust::geom::{pos, vec2, Rect};
+use guirust::text::Family;
+use guirust::ui::{Button, Column, RichText, Table, TextEdit, Ui, Window};
 use sc_api::{fmt_size, look, tr, trf, Pane};
 use std::io;
+use std::ops::Range;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
-use std::sync::{Arc, Mutex, MutexGuard};
-use std::time::{Duration, Instant};
-
-fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
-    m.lock().unwrap_or_else(|e| e.into_inner())
-}
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 /// A disk or an image, and what was found on it; None: still being read.
 #[derive(Clone)]
@@ -80,6 +79,12 @@ struct Tile {
     dim: bool,
 }
 
+/// Inside a card with a map.
+const PAD: f32 = 8.0;
+/// Height of a map that is not the page's main thing.
+const MAP: f32 = 118.0;
+/// The least height of one that is.
+const LEAST_MAP: f32 = 83.0;
 /// The least widths of a disk's tile and of one beneath it.
 const DISK_TILE: f32 = 170.0;
 const PART_TILE: f32 = 140.0;
@@ -90,40 +95,6 @@ struct Plan {
     lens: Vec<u64>,
     /// Partitions of `table` that can take what is left over.
     growing: Vec<usize>,
-}
-
-struct Running {
-    step: Mutex<Step>,
-    phase: Mutex<Phase>,
-    done: AtomicU64,
-    total: AtomicU64,
-    since: Mutex<Instant>,
-    stop: AtomicBool,
-    out: Mutex<Option<Result<Done, Fail>>>,
-}
-
-impl Watch for Running {
-    fn step(&self, s: Step) {
-        *lock(&self.step) = s;
-        (sc_api::host().request_repaint)();
-    }
-    fn at(&self, phase: Phase, done: u64, total: u64) {
-        if done == 0 || *lock(&self.phase) != phase {
-            *lock(&self.phase) = phase;
-            *lock(&self.since) = Instant::now();
-        }
-        self.done.store(done, Relaxed);
-        self.total.store(total, Relaxed);
-    }
-    fn stopped(&self) -> bool {
-        self.stop.load(Relaxed)
-    }
-}
-
-impl Running {
-    fn new() -> Running {
-        Running { step: Mutex::new(Step::Prepare), phase: Mutex::new(Phase::Copy), done: AtomicU64::new(0), total: AtomicU64::new(0), since: Mutex::new(Instant::now()), stop: AtomicBool::new(false), out: Mutex::new(None) }
-    }
 }
 
 /// The least sizes asked from the system: per partition of the source.
@@ -153,13 +124,15 @@ pub struct View {
     /// Identifier of a new disk with one partition of the source.
     id: [u8; 16],
     running: Option<Arc<Running>>,
+    /// Whether to stop is being asked.
+    asking_stop: bool,
+    /// What a page needs besides its map, as it was in the frame before.
+    beside: f32,
 }
 
 impl Drop for View {
     fn drop(&mut self) {
-        if let Some(r) = &self.running {
-            r.stop.store(true, Relaxed);
-        }
+        self.leave();
     }
 }
 
@@ -169,6 +142,9 @@ fn read(p: &Place) -> Result<Look, String> {
 
 impl View {
     pub fn open(at: Option<&Path>, other: &Path) -> View {
+        if let Some(r) = running::unseen() {
+            return View::of(r);
+        }
         let mut v = View::new(Vec::new());
         v.file = other.join(format!("disk.{}", v.format.extension())).to_string_lossy().into_owned();
         let image = at.filter(|p| is_image(p));
@@ -178,6 +154,25 @@ impl View {
         }
         v.load(at.filter(|_| image.is_none()).map(Path::to_path_buf));
         v
+    }
+
+    /// The window of a cloning that has begun already.
+    pub fn of(r: Arc<Running>) -> View {
+        let mut v = View::new(Vec::new());
+        v.show(r);
+        v
+    }
+
+    fn show(&mut self, r: Arc<Running>) {
+        self.asking_stop = r.shown();
+        self.running = Some(r);
+    }
+
+    /// The cloning goes on without this window.
+    fn leave(&mut self) {
+        if let Some(r) = self.running.take() {
+            r.hidden();
+        }
     }
 
     fn new(found: Vec<Found>) -> View {
@@ -202,6 +197,8 @@ impl View {
             sure: false,
             id: random(),
             running: None,
+            asking_stop: false,
+            beside: 200.0,
         }
     }
 
@@ -420,24 +417,80 @@ impl View {
     }
 
     fn start(&mut self) {
-        let Some(job) = self.job() else { return };
-        let r = Arc::new(Running::new());
-        self.running = Some(r.clone());
-        std::thread::spawn(move || {
+        let (Some(job), Some(task)) = (self.job(), self.task()) else { return };
+        let r = Running::new(task);
+        self.show(r.clone());
+        r.start(move |r| {
             // Said to go, together with everything on the target.
             let old = match &job.to {
                 Target::File { path, format, dynamic, .. } => files(path, *format, *dynamic),
                 _ => Vec::new(),
             };
-            let gone = old.iter().filter(|p| p.exists()).try_for_each(std::fs::remove_file);
-            let out = gone.map_err(Fail::Io).and_then(|()| run(&job, &*r));
-            *lock(&r.out) = Some(out);
-            (sc_api::host().request_repaint)();
+            old.iter().filter(|p| p.exists()).try_for_each(std::fs::remove_file).map_err(Fail::Io)?;
+            run(&job, r)
         });
     }
 
     fn working(&self) -> bool {
-        self.running.as_ref().is_some_and(|r| lock(&r.out).is_none())
+        self.running.as_ref().is_some_and(|r| !r.over())
+    }
+
+    /// Source and target as they are chosen, without what is on them.
+    fn sides(&self) -> Option<[Side; 2]> {
+        let (f, l, part) = self.source()?;
+        let of = |f: &Found, part: Option<usize>| {
+            let q = part.and_then(|n| f.look()?.parts.get(n));
+            let size = q.map_or(f.size(), |q| q.len);
+            let all = part.map_or(tr("dcl_whole").to_string(), |n| f.part_name(n));
+            let mut facts = vec![("dcl_disk", f.name()), ("dcl_partition", part.map(|n| f.part_name(n)).unwrap_or_default())];
+            match &f.place {
+                Place::Disk(i) => facts.extend([("dcl_serial", i.serial.clone()), ("dcl_path", i.path.clone()), ("dcl_bus", i.bus.into()), ("dcl_sector", format!("{} / {}", i.sector, i.physical))]),
+                Place::Image(p) => facts.push(("dcl_path", p.to_string_lossy().into_owned())),
+            }
+            facts.push(("dcl_size", fmt_size(size)));
+            facts.retain(|f| !f.1.is_empty());
+            Side { name: f.name(), what: format!("{all} · {}", fmt_size(size)), facts, base: q.map_or(0, |q| q.start), size, ..Side::disk(f.info()) }
+        };
+        let mut from = of(&f, part);
+        if part.is_none() {
+            from.borders = l.parts.iter().map(|p| p.start).collect();
+        }
+        let size = self.room()?.0;
+        let to = if self.onto == 1 {
+            let p = Path::new(self.file.trim());
+            let kind = format!("{}, {}", self.format.name(), tr(if self.dynamic { "dcl_dynamic" } else { "dcl_fixed" }));
+            let facts = vec![("dcl_file", p.to_string_lossy().into_owned()), ("dcl_format", kind.clone()), ("dcl_size", fmt_size(size))];
+            Side { name: p.file_name().unwrap_or_default().to_string_lossy().into_owned(), what: format!("{kind} · {}", fmt_size(size)), facts, size, ..Side::disk(None) }
+        } else {
+            let p = self.to?;
+            of(lock(&self.found).get(p.disk)?, p.part)
+        };
+        Some([from, to])
+    }
+
+    /// The target as `plan` lays it out: its partitions' beginnings, and where the data will be.
+    fn laid_out(&self, plan: &Plan) -> Option<(Vec<u64>, Vec<Range<u64>>)> {
+        let (_, l, part) = self.source()?;
+        let starts: Vec<u64> = plan.table.as_ref().map_or(vec![0], |t| t.parts.iter().map(|p| p.start).collect());
+        let mut data = Vec::new();
+        for (i, (start, len)) in starts.iter().zip(&plan.lens).enumerate() {
+            let q = &l.parts[part.unwrap_or(i)];
+            let own = if self.raw { std::iter::once(0..q.len.min(*len)).collect() } else { fit(&q.map, *len) };
+            data.extend(own.into_iter().map(|r| r.start + start..r.end + start));
+        }
+        Some((starts, data))
+    }
+
+    fn task(&self) -> Option<Task> {
+        let (f, l, part) = self.source()?;
+        let plan = self.plan()?.ok()?;
+        let (borders, soon) = self.laid_out(&plan)?;
+        let mut sides = self.sides()?;
+        sides[1].borders = borders;
+        let tidy = self.tidy && self.tidies();
+        let steps = [("dcl_s_shrink", !self.shrinks(&plan).is_empty()), ("dcl_s_prepare", true), ("dcl_s_copy", true), ("dcl_s_verify", self.verify), ("dcl_s_finish", true), ("dcl_s_tidy", tidy)];
+        let parts = l.parts.iter().enumerate().filter(|(n, _)| part.is_none_or(|p| p == *n)).map(|(n, p)| (p.start..p.start + p.len, f.part_name(n))).collect();
+        Some(Task { sides, soon, steps: steps.into_iter().filter(|s| s.1).map(|s| s.0).collect(), verify: self.verify, sector: l.sector as u64, parts })
     }
 
     /// The disks as tiles, and beneath them what is on the open one: all of it, then its
@@ -455,7 +508,6 @@ impl View {
         };
         let why = |p: Pick| if target { self.refused(&found[p.disk], p) } else { "" };
         let sizes = |used: Option<u64>, all: u64| used.map_or(fmt_size(all), |u| format!("{} / {}", fmt_size(u), fmt_size(all)));
-        let words = |v: Vec<String>| v.into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>();
 
         let above: Vec<Tile> = found
             .iter()
@@ -476,6 +528,7 @@ impl View {
             .collect();
         let n = ((ui.available_width() / DISK_TILE) as usize).clamp(1, 6);
         let mut clicked = ui.vertical(|ui| look::tile_grid(ui, &above, n, |t| t.on, |ui, t| self.tile(ui, t, 32.0))).map(|i| (above[i].pick, false));
+        look::follow(ui);
 
         let Some((f, l)) = open.and_then(|d| Some((found.get(d)?, found.get(d)?.look()?))) else { return clicked };
         let beneath: Vec<Tile> = inside(open.unwrap_or(0))
@@ -490,15 +543,31 @@ impl View {
                 Tile { pick, kind, title, lines, on: now == Some(pick), dim: !no.is_empty() }
             })
             .collect();
-        ui.add_space(look::GAP);
         let serial = f.info().map(|i| i.serial.clone()).unwrap_or_default();
-        ui.label_dim(words(vec![f.name(), serial]).join(" · "));
-        let all: Vec<(u64, u64)> = l.parts.iter().map(|p| (p.start, p.len)).collect();
-        bar(ui, l.size, l.size, &all, now.filter(|p| open == Some(p.disk)).and_then(|p| p.part).filter(|_| l.table.is_some()));
+        let name = words(vec![f.name(), serial]).join(" · ");
+        let chosen = now.filter(|p| open == Some(p.disk)).and_then(|p| p.part).filter(|_| l.table.is_some());
+        if target {
+            let all: Vec<(u64, u64)> = l.parts.iter().map(|p| (p.start, p.len)).collect();
+            look::card_m(ui, PAD, |ui| {
+                ends(ui, &name, "", false);
+                bar(ui, &all, l.size, chosen);
+            });
+        } else {
+            let used = in_use(&l.parts).map(|u| trf("dcl_in_use", &[&fmt_size(u)])).unwrap_or_default();
+            look::card_m(ui, PAD, |ui| {
+                ends(ui, &name, &used, false);
+                let n = map::count(ui.available_width(), MAP);
+                let of = |only: Option<usize>| map::filled(n, l.size, l.parts.iter().enumerate().filter(|(i, _)| only.is_none_or(|o| o == *i)).flat_map(|(_, p)| p.map.iter().map(|r| r.start + p.start..r.end + p.start)));
+                let (any, own) = (of(None), of(chosen));
+                let borders: Vec<u64> = l.parts.iter().map(|p| p.start).collect();
+                map::show(ui, MAP, l.size, &borders, |i| if own[i] { Block::Copied } else if any[i] { Block::Waiting } else { Block::Free }.color());
+            });
+        }
         let n = ((ui.available_width() / PART_TILE) as usize).clamp(1, 6);
         if let Some(i) = ui.vertical(|ui| look::tile_grid(ui, &beneath, n, |t| t.on, |ui, t| self.tile(ui, t, 20.0))) {
             clicked = Some((beneath[i].pick, true));
         }
+        look::follow(ui);
         clicked
     }
 
@@ -533,13 +602,10 @@ impl View {
                 self.choose(p);
             }
         }
-        if let Some(p) = self.from {
-            ui.label(self.what(p));
-        }
         // What was read of the chosen one, if it could not be.
         let fault = self.from.and_then(|p| lock(&self.found).get(p.disk).and_then(|f| f.look.clone()?.err()));
         if let Some(e) = fault {
-            ui.label_wrapped(&e);
+            look::strip(ui, |ui| ui.label_wrapped(&e));
         }
         if add {
             let exts: Vec<&str> = Format::ALL.iter().map(|f| f.extension()).collect();
@@ -555,14 +621,14 @@ impl View {
     }
 
     fn target_page(&mut self, ui: &mut Ui) {
-        ui.add_space(look::GAP);
         if look::sub_tabs(ui, "dcl_onto", &mut self.onto, &[tr("dcl_onto_disk"), tr("dcl_onto_file")]) {
             self.changed();
         }
         let from = self.from.map(|p| self.what(p)).unwrap_or_default();
         if self.onto == 0 {
             // No card follows the tabs here: the tiles stand apart from them.
-            ui.add_space(look::GAP);
+            let gap = ui.style().tile_gap;
+            ui.add_space(gap);
             if let Some((p, beneath)) = self.disks(ui, true) {
                 let other = self.to.map_or(self.shown, |t| Some(t.disk)) != Some(p.disk);
                 let fine = Some(p).filter(|p| self.allowed(*p));
@@ -576,7 +642,7 @@ impl View {
                     self.shown = Some(p.disk);
                 }
             }
-            ui.label(format!("{from} → {}", self.to.map(|p| self.what(p)).unwrap_or_default()).trim_end());
+            look::strip(ui, |ui| ui.label_wrapped(format!("{from} → {}", self.to.map(|p| self.what(p)).unwrap_or_default()).trim_end()));
             return;
         }
         let before = (self.format, self.dynamic, self.file.clone());
@@ -613,14 +679,12 @@ impl View {
         if before != (self.format, self.dynamic, self.file.clone()) {
             self.changed();
         }
-        match self.file_fault() {
-            Some(e) => ui.label_wrapped(&e),
-            None => _ = ui.label(format!("{from} → {}", self.file.trim())),
-        }
+        let line = self.file_fault().unwrap_or_else(|| format!("{from} → {}", self.file.trim()));
+        look::strip(ui, |ui| ui.label_wrapped(&line));
     }
 
     fn layout_page(&mut self, ui: &mut Ui) {
-        let (Some((f, l, part)), Some(plan), Some((size, ..))) = (self.source(), self.plan(), self.room()) else { return };
+        let (Some((f, l, part)), Some(plan)) = (self.source(), self.plan()) else { return };
         look::section(ui, tr("dcl_copy"), |ui| {
             look::row(ui, tr("dcl_what"), |ui| {
                 ui.horizontal(|ui| {
@@ -648,17 +712,19 @@ impl View {
                 });
             });
         });
-        let old: Vec<(u64, u64)> = l.parts.iter().map(|p| (p.start, p.len)).collect();
         match &plan {
             Ok(p) => {
                 let new: Vec<(u64, u64)> = p.table.as_ref().map_or(vec![(0, p.lens[0])], |t| t.parts.iter().map(|p| (p.start, p.len)).collect());
-                look::section(ui, tr("dcl_layout"), |ui| {
-                    // Both on one scale, so that a larger target looks larger.
-                    let most = l.size.max(size);
-                    look::row(ui, tr("dcl_source"), |ui| bar(ui, most, l.size, &old, part));
-                    look::row(ui, tr("dcl_target"), |ui| bar(ui, most, size, &new, None));
+                let (Some([from, mut to]), Some((borders, data))) = (self.sides(), self.laid_out(p)) else { return };
+                to.borders = borders;
+                let own = l.parts.iter().enumerate().filter(|(n, _)| part.is_none_or(|q| q == *n));
+                let old: Vec<Range<u64>> = own.flat_map(|(_, q)| q.map.iter().map(|r| r.start + q.start - from.base..r.end + q.start - from.base)).collect();
+                look::heading(ui, tr("dcl_layout"), |_| {});
+                look::tile_grid(ui, &[(tr("dcl_source"), from, old), (tr("dcl_target"), to, data)], 2, |_| false, |ui, (title, side, data)| {
+                    ends(ui, title, &fmt_size(side.size), true);
+                    let v = map::filled(map::count(ui.available_width(), MAP), side.size, data.iter().cloned());
+                    map::show(ui, MAP, side.size, &side.borders, |i| if v[i] { Block::Copied } else { Block::Free }.color());
                 });
-                ui.add_space(look::GAP);
                 look::card_m(ui, 0.0, |ui| {
                     let cols = [Column::new(tr("dcl_partition"), 150.0).fill(1.0).min(130.0), Column::new(tr("dcl_fs"), 90.0), Column::new(tr("dcl_start"), 90.0).right(), Column::new(tr("dcl_size_old"), 110.0).right(), Column::new(tr("dcl_size_new"), 110.0).right()];
                     let cols = cols.map(Column::fixed_order);
@@ -687,7 +753,7 @@ impl View {
             }
         }
         if !self.msg.is_empty() {
-            ui.label_wrapped(&self.msg);
+            look::strip(ui, |ui| ui.label_wrapped(&self.msg));
         }
     }
 
@@ -738,40 +804,12 @@ impl View {
 
     fn summary_page(&mut self, ui: &mut Ui) {
         let Some(job) = self.job() else { return };
-        let facts = |ui: &mut Ui, f: &Found, part: Option<usize>| {
-            look::row(ui, tr("dcl_disk"), |ui| look::value(ui, &f.name()));
-            if let Some(n) = part {
-                look::row(ui, tr("dcl_partition"), |ui| look::value(ui, &f.part_name(n)));
-            }
-            match &f.place {
-                Place::Disk(i) => {
-                    if !i.serial.is_empty() {
-                        look::row(ui, tr("dcl_serial"), |ui| look::value(ui, &i.serial));
-                    }
-                    look::row(ui, tr("dcl_path"), |ui| look::value(ui, &i.path));
-                    look::row(ui, tr("dcl_bus"), |ui| look::value(ui, i.bus));
-                    look::row(ui, tr("dcl_sector"), |ui| look::value(ui, &format!("{} / {}", i.sector, i.physical)));
-                }
-                Place::Image(p) => look::row(ui, tr("dcl_path"), |ui| look::value(ui, &p.to_string_lossy())),
-            }
-            let size = part.and_then(|n| f.look()?.parts.get(n)).map_or(f.size(), |p| p.len);
-            look::row(ui, tr("dcl_size"), |ui| look::value(ui, &fmt_size(size)));
-        };
-        let from = self.source().map(|s| (s.0, s.2));
-        let to = self.to.filter(|_| self.onto == 0).and_then(|p| Some((lock(&self.found).get(p.disk)?.clone(), p.part)));
-        look::sections(ui, &[tr("dcl_source"), tr("dcl_target")], |ui, i| match (i, &from, &to) {
-            (0, Some((f, part)), _) | (1, _, Some((f, part))) => facts(ui, f, *part),
-            (1, ..) => {
-                look::row(ui, tr("dcl_file"), |ui| look::value(ui, self.file.trim()));
-                look::row(ui, tr("dcl_format"), |ui| look::value(ui, &format!("{}, {}", self.format.name(), tr(if self.dynamic { "dcl_dynamic" } else { "dcl_fixed" }))));
-                look::row(ui, tr("dcl_size"), |ui| look::value(ui, &fmt_size(self.room().map_or(0, |r| r.0))));
-            }
-            _ => {}
+        let Some(sides) = self.sides() else { return };
+        look::tile_grid(ui, &sides, 2, |_| false, |ui, s| {
+            let of = |key: &str| s.facts.iter().find(|f| f.0 == key).map(|f| f.1.clone()).unwrap_or_default();
+            let place = if s.facts.iter().any(|f| f.0 == "dcl_file") { of("dcl_file") } else { words(vec![of("dcl_serial"), of("dcl_path"), of("dcl_bus")]).join(" · ") };
+            self.tile(ui, &Tile { pick: Pick { disk: 0, part: None }, kind: s.icon(), title: s.name.clone(), lines: vec![s.what.clone(), place], on: false, dim: false }, 32.0);
         });
-        let warn = self.warnings(&job);
-        if !warn.is_empty() {
-            look::section(ui, tr("dcl_warnings"), |ui| warn.iter().for_each(|w| look::full(ui, |ui| look::value(ui, w))));
-        }
         let erased = self.erased();
         look::section(ui, tr("dcl_erased"), |ui| {
             for l in if erased.is_empty() { tr("dcl_nothing") } else { &erased }.lines() {
@@ -779,39 +817,129 @@ impl View {
             }
             look::line(ui, |ui| ui.checkbox(&mut self.sure, tr(if erased.is_empty() { "dcl_sure_new" } else { "dcl_sure" })));
         });
+        let warn = self.warnings(&job);
+        if !warn.is_empty() {
+            look::section(ui, tr("dcl_warnings"), |ui| warn.iter().for_each(|w| look::full(ui, |ui| look::value(ui, w))));
+        }
     }
 
-    fn run_page(&mut self, ui: &mut Ui, r: &Running) {
-        let (step, phase) = (*lock(&r.step), *lock(&r.phase));
-        let (done, total) = (r.done.load(Relaxed), r.total.load(Relaxed));
-        let text = match (step, phase) {
-            (Step::Shrink, _) => "dcl_s_shrink",
-            (Step::Prepare, _) => "dcl_s_prepare",
-            (Step::Copy, Phase::Copy) => "dcl_s_copy",
-            (Step::Copy, Phase::Verify) => "dcl_s_verify",
-            (Step::Finish, _) => "dcl_s_finish",
-            (Step::Tidy, _) => "dcl_s_tidy",
-        };
-        look::section(ui, tr(text), |ui| {
-            if step == Step::Copy {
-                let secs = lock(&r.since).elapsed().as_secs_f64();
-                look::full(ui, |ui| ui.progress_bar(if total > 0 { done as f32 / total as f32 } else { 0.0 }, None));
-                look::row(ui, tr("dcl_done_bytes"), |ui| look::value(ui, &format!("{} / {}", fmt_size(done), fmt_size(total))));
-                if secs > 1.0 {
-                    look::row(ui, tr("dcl_speed"), |ui| look::value(ui, &format!("{}/s", fmt_size((done as f64 / secs) as u64))));
-                }
+    fn run_page(&self, ui: &mut Ui, r: &Running, h: f32) {
+        let step = r.now();
+        let state = if r.stopped() { tr("dcl_stopping") } else if r.paused() { tr("job_paused") } else { "" };
+        match step {
+            // No percentage for these: the system does them, or they are short.
+            "dcl_s_shrink" | "dcl_s_prepare" => {
+                titled(ui, tr("dcl_name"), state);
+                steps(ui, r);
+                let to = &r.task.sides[1];
+                look::card_m(ui, PAD, |ui| {
+                    let v = map::filled(map::count(ui.available_width(), h), to.size, r.task.soon.iter().cloned());
+                    map::show(ui, h, to.size, &to.borders, |i| if v[i] { Block::Waiting } else { Block::Free }.color());
+                });
             }
-            if r.stopped() {
-                look::full(ui, |ui| look::value(ui, tr("dcl_stopping")));
+            "dcl_s_tidy" => {
+                titled(ui, tr(step), &if state.is_empty() { clock(r.took(step).unwrap_or_default()) } else { state.into() });
+                look::card_m(ui, PAD, |ui| target_map(ui, r, h));
+                legend(ui, r);
+            }
+            _ => {
+                let (done, total) = r.bytes();
+                let part = format!("{}%", (done as f64 / total.max(1) as f64 * 100.0) as u32);
+                titled(ui, tr(step), &if state.is_empty() { part } else { format!("{state} · {part}") });
+                look::tile_grid(ui, &[0, 1], 2, |_| false, |ui, &i| {
+                    let s = &r.task.sides[i];
+                    who(ui, &self.icons, s, i == 1);
+                    let v = r.blocks(i, map::count(ui.available_width(), h));
+                    // The source runs empty while the target fills.
+                    let turned = |b: Block| match b {
+                        Block::Waiting => Block::Copied,
+                        Block::Copied | Block::Verified => Block::Free,
+                        b => b,
+                    };
+                    map::show(ui, h, s.size, &s.borders, |n| if i == 0 { turned(v[n]) } else { v[n] }.color());
+                });
+                let left = r.left().map_or("–".to_string(), clock);
+                let speed = r.speed().map_or("–".to_string(), |v| format!("{}/s", fmt_size(v as u64)));
+                let unread = r.state().unread;
+                let all = [(left, "dcl_time_left"), (speed, "dcl_speed"), (format!("{} / {}", fmt_size(done), fmt_size(total)), "dcl_done_bytes"), (fmt_size(unread), "dcl_unread_n")];
+                let n = if ui.available_width() < 560.0 { 2 } else { 4 };
+                look::tile_grid(ui, &all, n, |_| false, |ui, (v, label)| {
+                    ui.label(RichText::new(v.as_str()).medium());
+                    ui.label_dim(tr(label));
+                });
+                legend(ui, r);
+            }
+        }
+    }
+
+    fn run_buttons(&mut self, ui: &mut Ui, r: &Arc<Running>) {
+        let copying = matches!(r.now(), "dcl_s_copy" | "dcl_s_verify");
+        let free = !r.stopped();
+        look::footer(ui, |ui| {
+            if Button::new(tr("dcl_stop")).enabled(free).show(ui).clicked {
+                // Without the last step it is a clone all the same.
+                if r.now() == "dcl_s_tidy" { r.stop() } else { self.asking_stop = true }
+            }
+            let on = r.paused();
+            if Button::new(tr(if on { "resume" } else { "pause" })).enabled(free && copying).show(ui).clicked {
+                r.pause(!on);
+            }
+            let now = r.state().after;
+            let names = After::ALL.map(After::name);
+            let mut new = now;
+            let w = look::combo_width(ui, &names, 0.0);
+            ui.combo_box("dcl_after", now.name(), w, |ui| {
+                for a in After::ALL {
+                    ui.selectable_value(&mut new, a, a.name());
+                }
+            });
+            if new != now {
+                r.state().after = new;
             }
         });
     }
 
-    fn report_page(&self, ui: &mut Ui, out: &Result<Done, Fail>) {
+    fn stop_dialog(&mut self, ui: &mut Ui) {
+        let Some(r) = self.running.clone().filter(|r| self.asking_stop && !r.over() && !r.stopped()) else {
+            self.asking_stop = false;
+            return;
+        };
+        let (mut open, mut answer) = (true, None);
+        look::dialog(ui, Window::new(tr("dcl_stop_title")).id("dcl_stop").open(&mut open).width(360.0), |ui| {
+            look::body(ui, |ui| ui.label_wrapped(tr("dcl_stop_ask")));
+            answer = look::buttons(ui, &[(tr("dcl_stop"), true), (tr("resume"), true)]);
+        });
+        if answer == Some(0) {
+            r.stop();
+        }
+        self.asking_stop = open && answer.is_none();
+    }
+
+    /// What is known of the end, in lines: label, value.
+    fn told(r: &Running, d: &Done) -> Vec<(&'static str, String)> {
+        let rep = &d.report;
+        let mut v = vec![("dcl_copied", fmt_size(rep.copied)), ("dcl_verify", tr(if !rep.verified { "dcl_r_unverified" } else if rep.differs.is_empty() { "dcl_r_same" } else { "dcl_r_differs" }).to_string())];
+        if !rep.unread.is_empty() {
+            v.push(("dcl_unread_n", fmt_size(rep.unread.iter().map(|r| r.end - r.start).sum())));
+        }
+        v.push(("dcl_took", clock(r.took_all())));
+        v
+    }
+
+    fn title_of(out: &Result<Done, Fail>) -> &'static str {
+        tr(match out {
+            Ok(d) if d.report.whole() => "dcl_r_whole",
+            Ok(_) => "dcl_r_partial",
+            Err(Fail::Stopped) => "dcl_r_stopped",
+            Err(_) => "dcl_r_failed",
+        })
+    }
+
+    fn report_page(&self, ui: &mut Ui, r: &Running, out: &Result<Done, Fail>, h: f32) {
         let d = match out {
             Ok(d) => d,
             Err(e) => {
-                look::section(ui, tr(if matches!(e, Fail::Stopped) { "dcl_r_stopped" } else { "dcl_r_failed" }), |ui| {
+                look::section(ui, Self::title_of(out), |ui| {
                     if !matches!(e, Fail::Stopped) {
                         look::full(ui, |ui| look::value(ui, &said(e)));
                     }
@@ -820,45 +948,215 @@ impl View {
                 return;
             }
         };
-        let (r, sum) = (&d.report, |v: &[std::ops::Range<u64>]| v.iter().map(|r| r.end - r.start).sum::<u64>());
-        look::section(ui, tr(if r.whole() { "dcl_r_whole" } else { "dcl_r_partial" }), |ui| {
-            look::row(ui, tr("dcl_copied"), |ui| look::value(ui, &fmt_size(r.copied)));
-            look::row(ui, tr("dcl_verify"), |ui| look::value(ui, tr(if !r.verified { "dcl_r_unverified" } else if r.differs.is_empty() { "dcl_r_same" } else { "dcl_r_differs" })));
-            if !r.unread.is_empty() {
-                look::row(ui, tr("dcl_unread_n"), |ui| look::value(ui, &fmt_size(sum(&r.unread))));
+        look::section(ui, Self::title_of(out), |ui| {
+            for (label, value) in Self::told(r, d) {
+                look::row(ui, tr(label), |ui| look::value(ui, &value));
             }
             for n in &d.notes {
-                let s = match n {
-                    Note::Grow(e) => trf("dcl_n_grow", &[e]),
-                    Note::Tidy(e) if e.is_empty() => tr("dcl_n_tidy_stopped").into(),
-                    Note::Tidy(e) => trf("dcl_n_tidy", &[e]),
-                    Note::Offline => tr("dcl_n_offline").into(),
-                    Note::Twins => tr("dcl_n_twins").into(),
-                };
-                look::full(ui, |ui| look::value(ui, &s));
+                look::full(ui, |ui| look::value(ui, &note(n)));
             }
         });
-        let bad: Vec<(&str, &std::ops::Range<u64>)> = r.unread.iter().map(|x| ("dcl_unread", x)).chain(r.differs.iter().map(|x| ("dcl_differs", x))).collect();
+        let bad = faults(r, d);
+        if !bad.is_empty() {
+            look::heading(ui, tr("dcl_places"), |_| {});
+        }
+        look::card_m(ui, PAD, |ui| target_map(ui, r, h));
         if bad.is_empty() {
             return;
         }
-        let sector = self.source().map_or(512, |s| s.1.sector as u64);
-        look::heading(ui, tr("dcl_places"), |_| {});
         look::card_m(ui, 0.0, |ui| {
             let fault_w = look::column_width(ui, &[tr("dcl_unread"), tr("dcl_differs")], 190.0);
             let cols = [Column::new(tr("dcl_fault"), fault_w).fill(1.0).min(fault_w), Column::new(tr("dcl_partition"), 150.0), Column::new(tr("dcl_first_sector"), 130.0).right(), Column::new(tr("dcl_sectors"), 100.0).right()];
             let cols = cols.map(Column::fixed_order);
-            let parts = self.source().map(|s| (s.0, s.1.parts));
             table_box(ui, "dcl_bad", bad.len().clamp(1, 12), |ui| {
-                Table::new("dcl_bad", &cols).inset(look::INSET).show(ui, bad.len(), |_| false, |i| {
-                    let (what, x) = bad[i];
-                    // Unread ones are places on the source, the others on the target.
-                    let part = parts.as_ref().filter(|_| what == "dcl_unread").and_then(|(f, p)| Some(f.part_name(p.iter().position(|p| (p.start..p.start + p.len).contains(&x.start))?))).unwrap_or_default();
-                    vec![tr(what).into(), part.into(), sc_api::grouped(x.start / sector).into(), sc_api::grouped((x.end - x.start) / sector).into()]
-                });
+                Table::new("dcl_bad", &cols).inset(look::INSET).show(ui, bad.len(), |_| false, |i| bad[i].clone().map(Into::into).into());
             });
         });
     }
+
+    fn save_report(&mut self, r: &Running) {
+        let Some(p) = FileDialog::new().filter("TXT", &["txt"]).file_name(&format!("{}.txt", r.task.sides[0].name.replace(['\\', '/', ':', '*', '?', '"', '<', '>', '|'], "_"))).save_file() else { return };
+        self.msg.clear();
+        let text = lock(&r.out).as_ref().map(|out| report_text(r, out)).unwrap_or_default();
+        if let Err(e) = std::fs::write(&p, text) {
+            self.msg = e.to_string();
+        }
+    }
+}
+
+fn words(v: Vec<String>) -> Vec<String> {
+    v.into_iter().filter(|s| !s.is_empty()).collect()
+}
+
+/// `used` put into `len` bytes: what lies beyond goes into the first gaps, as a system
+/// that makes a partition smaller moves it.
+fn fit(used: &[Range<u64>], len: u64) -> Vec<Range<u64>> {
+    let mut beyond: u64 = used.iter().map(|r| r.end.max(len) - r.start.max(len)).sum();
+    let mut v = Vec::new();
+    let mut at = 0;
+    for r in used.iter().map(|r| r.start.min(len)..r.end.min(len)).chain(std::iter::once(len..len)) {
+        let gap = (r.start - at).min(beyond);
+        beyond -= gap;
+        v.extend([at..at + gap, r.clone()].into_iter().filter(|r| r.start < r.end));
+        at = r.end;
+    }
+    v
+}
+
+/// Hours only if there are any.
+fn clock(d: Duration) -> String {
+    let s = d.as_secs();
+    let (h, m, s) = (s / 3600, s / 60 % 60, s % 60);
+    if h > 0 { format!("{h}:{m:02}:{s:02}") } else { format!("{m}:{s:02}") }
+}
+
+/// Heading of a running step with how it stands at the right.
+fn titled(ui: &mut Ui, title: &str, state: &str) {
+    look::heading_text(ui, title, state);
+}
+
+/// Bytes in use on all of `parts`, if known of any; one of unknown use counts whole, as
+/// it is copied whole.
+fn in_use(parts: &[crate::clone::Piece]) -> Option<u64> {
+    parts.iter().any(|p| p.used.is_some()).then(|| parts.iter().map(|p| p.used.unwrap_or(p.len)).sum())
+}
+
+/// A line with a text at each end.
+fn ends(ui: &mut Ui, left: &str, right: &str, strong: bool) {
+    let c = sc_api::palette();
+    let (fs, h) = (ui.style().font_size, ui.style().row_height);
+    let r = ui.allocate(vec2(ui.available_width(), h));
+    let p = ui.painter();
+    let (family, color) = if strong { (Family::Strong, c.text) } else { (Family::Proportional, c.text_dim) };
+    let y = r.center().y - p.line_height(fs, family) * 0.5;
+    p.text(pos(r.left(), y), left, fs, family, color);
+    p.text(pos(r.right() - p.text_width(right, fs, family), y), right, fs, family, color);
+}
+
+/// A side of the cloning: its picture, its name, how much of it; `arrow` before the target.
+fn who(ui: &mut Ui, icons: &Icons, s: &Side, arrow: bool) {
+    const ICON: f32 = 24.0;
+    let c = sc_api::palette();
+    let r = ui.available_rect();
+    let fs = ui.style().font_size;
+    let mut x = r.left();
+    if arrow {
+        let y = r.top() + (ICON - ui.painter().line_height(fs, Family::Strong)) * 0.5;
+        x = ui.painter().text(pos(x, y), "→", fs, Family::Strong, c.text).right() + 8.0;
+    }
+    let icon = Rect::from_min_size(pos(x, r.top()), vec2(ICON, ICON));
+    ui.painter().image_tinted(icon, &icons.get(s.icon(), (ICON * ui.scale()).round() as u32), c.text);
+    let (x, mut y) = (icon.right() + 8.0, r.top());
+    for (text, family, color) in [(&s.name, Family::Medium, c.text), (&s.what, Family::Proportional, c.text_dim)] {
+        for l in ui.wrap_family(text, fs, r.right() - x, family) {
+            ui.painter().text(pos(x, y), &l, fs, family, color);
+            y += ui.painter().line_height(fs, family);
+        }
+    }
+    ui.allocate(vec2(r.width(), (y - r.top()).max(ICON).ceil()));
+}
+
+/// The steps of the cloning, each with a block of the map: done, at work, to come.
+fn steps(ui: &mut Ui, r: &Running) {
+    let c = sc_api::palette();
+    let (fs, h) = (ui.style().font_size, ui.style().table_row_height);
+    let now = r.now();
+    let at = r.task.steps.iter().position(|s| *s == now).unwrap_or(0);
+    look::card_m(ui, 0.0, |ui| {
+        ui.style_mut().spacing.y = 0.0;
+        for (i, s) in r.task.steps.iter().enumerate() {
+            let row = ui.allocate(vec2(ui.available_width(), h));
+            let p = ui.painter();
+            let (block, color) = match i.cmp(&at) {
+                std::cmp::Ordering::Less => (Block::Copied, c.text_dim),
+                std::cmp::Ordering::Equal => (Block::Now, c.text),
+                std::cmp::Ordering::Greater => (Block::Waiting, c.text_dim),
+            };
+            if i == at {
+                p.rect(row, 0.0, ui.style().active_bg);
+            }
+            let y = row.center().y - p.line_height(fs, Family::Proportional) * 0.5;
+            let x = row.left() + look::INSET;
+            map::sample(ui, x, row.center().y, block.color());
+            p.text(pos(x + map::SAMPLE, y), tr(s), fs, Family::Proportional, color);
+            if let Some(t) = r.took(s).filter(|_| i <= at) {
+                let t = clock(t);
+                p.text(pos(row.right() - look::INSET - p.text_width(&t, fs, Family::Proportional), y), &t, fs, Family::Proportional, color);
+            }
+        }
+        ui.style_mut().spacing.y = 6.0;
+    });
+}
+
+fn target_map(ui: &mut Ui, r: &Running, h: f32) {
+    let to = &r.task.sides[1];
+    let v = r.blocks(1, map::count(ui.available_width(), h));
+    map::show(ui, h, to.size, &to.borders, |i| v[i].color());
+}
+
+fn legend(ui: &mut Ui, r: &Running) {
+    let c = sc_api::palette();
+    look::strip(ui, |ui| ui.horizontal(|ui| {
+        for b in Block::ALL.into_iter().filter(|b| *b != Block::Verified || r.task.verify) {
+            let text = tr(match b {
+                Block::Free => "dcl_b_free",
+                Block::Waiting => "dcl_b_waiting",
+                Block::Now => "dcl_b_now",
+                Block::Copied => "dcl_copied",
+                Block::Verified => "dcl_b_verified",
+                Block::Faulty => "dcl_b_faulty",
+            });
+            let fs = ui.style().font_size;
+            let (w, h) = (ui.painter().text_width(text, fs, Family::Proportional), ui.painter().line_height(fs, Family::Proportional));
+            let at = ui.allocate(vec2((map::SAMPLE + w + 8.0).ceil(), h));
+            map::sample(ui, at.left(), at.center().y, b.color());
+            ui.painter().text(pos(at.left() + map::SAMPLE, at.top()), text, fs, Family::Proportional, c.text_dim);
+        }
+    }));
+}
+
+fn note(n: &Note) -> String {
+    match n {
+        Note::Grow(e) => trf("dcl_n_grow", &[e]),
+        Note::Tidy(e) if e.is_empty() => tr("dcl_n_tidy_stopped").into(),
+        Note::Tidy(e) => trf("dcl_n_tidy", &[e]),
+        Note::Offline => tr("dcl_n_offline").into(),
+        Note::Twins => tr("dcl_n_twins").into(),
+    }
+}
+
+/// Each fault in words: what, the source's partition, first sector, how many.
+fn faults(r: &Running, d: &Done) -> Vec<[String; 4]> {
+    // Unread ones are places on the source, the others on the target.
+    let part = |x: &Range<u64>| r.task.parts.iter().find(|p| p.0.contains(&x.start)).map(|p| p.1.clone()).unwrap_or_default();
+    let unread = d.report.unread.iter().map(|x| ("dcl_unread", part(x), x));
+    let differs = d.report.differs.iter().map(|x| ("dcl_differs", String::new(), x));
+    let s = r.task.sector.max(1);
+    unread.chain(differs).map(|(what, part, x)| [tr(what).into(), part, sc_api::grouped(x.start / s), sc_api::grouped((x.end - x.start) / s)]).collect()
+}
+
+fn report_text(r: &Running, out: &Result<Done, Fail>) -> String {
+    let mut v = vec![format!("{}: {}", tr("dcl_name"), View::title_of(out))];
+    let line = |(k, x): &(&'static str, String)| format!("{}: {x}", tr(k));
+    for (title, s) in ["dcl_source", "dcl_target"].into_iter().zip(&r.task.sides) {
+        v.extend([String::new(), tr(title).to_string()]);
+        v.extend(s.facts.iter().map(line));
+    }
+    v.push(String::new());
+    match out {
+        Ok(d) => {
+            v.extend(View::told(r, d).iter().map(line));
+            v.extend(d.notes.iter().map(note));
+            let bad = faults(r, d);
+            if !bad.is_empty() {
+                v.extend([String::new(), tr("dcl_places").to_string(), ["dcl_fault", "dcl_partition", "dcl_first_sector", "dcl_sectors"].map(tr).join("\t")]);
+                v.extend(bad.iter().map(|b| b.join("\t")));
+            }
+        }
+        Err(Fail::Stopped) => v.push(tr("dcl_r_useless").into()),
+        Err(e) => v.extend([said(e), tr("dcl_r_useless").into()]),
+    }
+    v.join(if cfg!(windows) { "\r\n" } else { "\n" }) + if cfg!(windows) { "\r\n" } else { "\n" }
 }
 
 /// Room for `rows` rows of a table, its heading and a bar for scrolling sideways.
@@ -896,21 +1194,16 @@ fn said(e: &Fail) -> String {
     }
 }
 
-fn mix(a: Color, b: Color, t: f32) -> Color {
-    let m = |x: u8, y: u8| (x as f32 + (y as f32 - x as f32) * t).round() as u8;
-    Color::rgb(m(a.r, b.r), m(a.g, b.g), m(a.b, b.b))
-}
-
-/// A disk of `size` bytes where `most` fill the width: its partitions where they lie, `sel` lighter.
-fn bar(ui: &mut Ui, most: u64, size: u64, parts: &[(u64, u64)], sel: Option<usize>) {
+/// A disk of `size` bytes: its partitions where they lie, `sel` lighter.
+fn bar(ui: &mut Ui, parts: &[(u64, u64)], size: u64, sel: Option<usize>) {
     let c = sc_api::palette();
     let h = ui.style().row_height;
     let r = ui.allocate(vec2(ui.available_width(), h));
-    let x = |at: u64| r.left() + (at as f64 / most.max(1) as f64 * r.width() as f64) as f32;
+    let x = |at: u64| r.left() + (at as f64 / size.max(1) as f64 * r.width() as f64) as f32;
     let p = ui.painter();
-    p.rect(Rect::from_min_max(r.min, pos(x(size), r.bottom())), 2.0, mix(c.button, c.text, 0.08));
+    p.rect(r, 2.0, map::mix(c.button, c.text, 0.08));
     for (i, (start, len)) in parts.iter().enumerate() {
-        let fill = mix(c.button, c.text, if sel.is_none_or(|s| s == i) { 0.45 } else { 0.22 });
+        let fill = map::mix(c.button, c.text, if sel.is_none_or(|s| s == i) { 0.45 } else { 0.22 });
         let (x0, x1) = (x(*start), x(start + len));
         p.rect(Rect::from_min_max(pos(x0, r.top()), pos((x1 - 1.0).max(x0 + 1.0), r.bottom())), 0.0, fill);
     }
@@ -935,11 +1228,21 @@ impl Pane for View {
         let page = Rect::from_min_max(area.min, pos(area.right(), area.bottom() - below));
         let running = self.running.clone();
         ui.scope_at(page, "dcl_page", |ui| {
-            ScrollArea::vertical().id(&format!("dcl{}", self.page)).show(ui, |ui| {
+            look::scroll(ui, &format!("dcl{}", self.page), |ui| {
                 if let Some(r) = &running {
+                    let top = ui.available_rect().top();
+                    let map = map::whole((page.height() - self.beside).max(LEAST_MAP));
                     match &*lock(&r.out) {
-                        None => self.run_page(ui, r),
-                        Some(out) => self.report_page(ui, out),
+                        None => self.run_page(ui, r, map),
+                        Some(out) => self.report_page(ui, r, out, map),
+                    }
+                    if !self.msg.is_empty() {
+                        look::strip(ui, |ui| ui.label_wrapped(&self.msg));
+                    }
+                    let beside = ui.min_rect().bottom() - top - map;
+                    if (beside - self.beside).abs() > 0.5 {
+                        self.beside = beside;
+                        ui.request_repaint();
                     }
                     return;
                 }
@@ -958,17 +1261,22 @@ impl Pane for View {
         });
         let foot = Rect::from_min_max(pos(area.left(), area.bottom() - below), area.max);
         ui.scope_at(foot, "dcl_foot", |ui| {
-            let gap = ui.style().spacing.y;
+            let gap = ui.style().tile_gap;
             ui.add_space(gap);
             if let Some(r) = &running {
                 if self.working() {
-                    if look::buttons(ui, &[(tr("dcl_stop"), !r.stopped())]).is_some() {
-                        r.stop.store(true, Relaxed);
+                    self.run_buttons(ui, r);
+                } else {
+                    match look::buttons(ui, &[(tr("dcl_again"), true), (tr("dcl_save"), true)]) {
+                        Some(0) => {
+                            self.leave();
+                            (self.page, self.from, self.to, self.shown) = (0, None, None, None);
+                            self.changed();
+                            self.load(None);
+                        }
+                        Some(_) => self.save_report(r),
+                        None => {}
                     }
-                } else if look::buttons(ui, &[(tr("dcl_again"), true)]).is_some() {
-                    (self.running, self.page, self.from, self.to, self.shown) = (None, 0, None, None, None);
-                    self.changed();
-                    self.load(None);
                 }
                 return;
             }
@@ -980,6 +1288,7 @@ impl Pane for View {
                 None => {}
             }
         });
+        self.stop_dialog(ui);
     }
 }
 
@@ -988,7 +1297,8 @@ mod tests {
     use super::*;
     use crate::clone::Piece;
     use crate::device::Vol;
-    use crate::engine::Report;
+    use crate::engine::{Phase, Report, Run, Step};
+    use crate::running::tests::{at_work, fine};
     use crate::table::tests::gpt_table;
     use guirust::testing::Harness;
 
@@ -997,7 +1307,7 @@ mod tests {
     struct A(View);
     impl guirust::App for A {
         fn update(&mut self, fr: &mut guirust::Frame) {
-            fr.central_panel(8.0, |ui| self.0.ui(ui));
+            fr.central_panel(1.0, |ui| self.0.ui(ui));
         }
     }
 
@@ -1005,10 +1315,10 @@ mod tests {
         let places: Vec<(u64, u64)> = parts.iter().map(|p| (p.0, p.1)).collect();
         let vols = parts.iter().filter(|p| !p.3.is_empty()).map(|p| Vol { start: p.0, len: p.1, at: p.3.into() }).collect();
         let info = Info { path: format!(r"\\.\PhysicalDrive{n}"), model: model.into(), serial: format!("S4EV-00{n}"), bus: "SATA", size, sector: 512, physical: 4096, spins: Some(n == 2), read_only: false, system, vols };
-        let mut look = Look { size, sector: 512, physical: 4096, table: None, parts: vec![Piece { start: 0, len: size, fs: None, used: None, needs: size }] };
+        let mut look = Look { size, sector: 512, physical: 4096, table: None, parts: vec![Piece { start: 0, len: size, fs: None, used: None, needs: size, map: Arc::default() }] };
         if !parts.is_empty() {
             look.table = Some(gpt_table(&places));
-            look.parts = parts.iter().map(|p| Piece { start: p.0, len: p.1, fs: p.2, used: p.2.map(|_| p.1 / 3), needs: p.1 }).collect();
+            look.parts = parts.iter().map(|p| Piece { start: p.0, len: p.1, fs: p.2, used: p.2.map(|_| p.1 / 3), needs: p.1, map: vec![0..p.1 / 5, p.1 / 4..p.1 / 4 + p.1 / 3 - p.1 / 5].into() }).collect();
         }
         Found { place: Place::Disk(info), look: Some(Ok(look)) }
     }
@@ -1079,14 +1389,11 @@ mod tests {
     #[test]
     fn all_of_a_disk_or_one_partition() {
         let mut h = window(view());
-        let said = |h: &Harness<A>, what: &str| h.texts().iter().any(|t| t.starts_with(what) && t.contains("Beta 500GB"));
         press(&mut h, "Beta 500GB");
         assert_eq!(h.app.0.from, Some(Pick { disk: 1, part: None }));
-        assert!(said(&h, tr("dcl_whole")), "{:?}", h.texts());
         let second = lock(&h.app.0.found)[1].part_name(1);
         press(&mut h, &second);
         assert_eq!(h.app.0.from, Some(Pick { disk: 1, part: Some(1) }));
-        assert!(said(&h, &second) && !said(&h, tr("dcl_whole")));
         // The disk's own tile leaves the partition chosen; the tile beneath takes all of it.
         press(&mut h, "Beta 500GB");
         assert_eq!(h.app.0.from, Some(Pick { disk: 1, part: Some(1) }));
@@ -1187,21 +1494,120 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
-    fn report(unread: Vec<std::ops::Range<u64>>) -> Arc<Running> {
-        let r = Running::new();
-        *lock(&r.out) = Some(Ok(Done { report: Report { copied: 163 * GB, unread, differs: Vec::new(), verified: true }, notes: vec![Note::Offline] }));
-        Arc::new(r)
+    /// "Beta" onto "Gamma", chosen in the window.
+    fn chosen() -> View {
+        let mut v = view();
+        (v.from, v.to, v.page) = (Some(Pick { disk: 1, part: None }), Some(Pick { disk: 2, part: None }), 3);
+        v
+    }
+
+    /// The data of both partitions, copied up to `done`.
+    fn at(v: &View, phase: Phase, done: u64) -> Arc<Running> {
+        let task = v.task().unwrap();
+        let runs = task.soon.iter().map(|r| Run { from: r.start, to: r.start, len: r.end - r.start }).collect();
+        at_work(task, runs, phase, done, 60)
+    }
+
+    fn ended(v: &View, unread: Vec<Range<u64>>) -> Arc<Running> {
+        let r = at(v, Phase::Verify, u64::MAX);
+        for u in &unread {
+            r.fault(Phase::Copy, u.start, u.end - u.start);
+        }
+        r.end(Ok(Done { report: Report { copied: 163 * GB, unread, differs: Vec::new(), verified: true }, notes: vec![Note::Offline] }));
+        r
+    }
+
+    fn has(h: &Harness<A>, text: &str) -> bool {
+        h.texts().iter().any(|t| t == text)
     }
 
     #[test]
     fn unread_places_are_no_success() {
-        let mut v = view();
-        v.from = Some(Pick { disk: 1, part: None });
-        v.running = Some(report(std::iter::once(3 * GB..3 * GB + 1024).collect()));
+        let mut v = chosen();
+        let r = ended(&v, std::iter::once(3 * GB..3 * GB + 1024).collect());
+        v.show(r.clone());
         let h = window(v);
-        let t = h.texts();
-        assert!(t.iter().any(|t| t == tr("dcl_r_partial")) && !t.iter().any(|t| t == tr("dcl_r_whole")));
-        assert!(t.contains(&sc_api::grouped(3 * GB / 512)), "{t:?}");
+        assert!(has(&h, tr("dcl_r_partial")) && !has(&h, tr("dcl_r_whole")));
+        assert!(has(&h, &sc_api::grouped(3 * GB / 512)), "{:?}", h.texts());
+        let text = report_text(&r, lock(&r.out).as_ref().unwrap());
+        for t in ["Beta 500GB", "S4EV-001", "Gamma 2TB", tr("dcl_r_partial"), &sc_api::grouped(3 * GB / 512), tr("dcl_n_offline")] {
+            assert!(text.contains(t), "{t}: {text}");
+        }
+    }
+
+    #[test]
+    fn stopping_has_to_be_said_twice() {
+        let mut v = chosen();
+        let r = at(&v, Phase::Copy, 20 * GB);
+        v.show(r.clone());
+        let mut h = window(v);
+        press(&mut h, tr("dcl_stop"));
+        assert!(has(&h, tr("dcl_stop_ask")) && !r.stopped());
+        press(&mut h, tr("resume"));
+        assert!(!has(&h, tr("dcl_stop_ask")) && !r.stopped());
+        press(&mut h, tr("dcl_stop"));
+        press(&mut h, tr("dcl_stop"));
+        assert!(r.stopped());
+        h.step();
+        assert!(!has(&h, tr("dcl_stop_ask")));
+
+        // The clone is complete before the files are put in order.
+        let mut v = chosen();
+        let r = at(&v, Phase::Copy, 163 * GB);
+        r.step(Step::Tidy);
+        v.show(r.clone());
+        let mut h = window(v);
+        press(&mut h, tr("dcl_stop"));
+        assert!(r.stopped());
+    }
+
+    #[test]
+    fn it_rests_and_goes_on() {
+        let mut v = chosen();
+        let r = at(&v, Phase::Copy, 20 * GB);
+        v.show(r.clone());
+        let mut h = window(v);
+        press(&mut h, tr("pause"));
+        assert!(r.paused());
+        press(&mut h, tr("resume"));
+        assert!(!r.paused());
+        // Nothing to pause while the table is written.
+        r.step(Step::Finish);
+        h.step();
+        press(&mut h, tr("pause"));
+        assert!(!r.paused());
+        press(&mut h, After::Stay.name());
+        press(&mut h, After::Off.name());
+        assert_eq!(r.state().after, After::Off);
+    }
+
+    #[test]
+    fn the_window_goes_the_cloning_stays() {
+        let mut v = chosen();
+        let r = at(&v, Phase::Copy, 20 * GB);
+        v.show(r.clone());
+        drop(window(v));
+        assert!(!r.stopped() && !r.over());
+        let mut h = window(View::of(r.clone()));
+        assert!(has(&h, tr("dcl_s_copy")));
+        r.end(fine());
+        h.step();
+        assert!(has(&h, tr("dcl_r_whole")));
+    }
+
+    #[test]
+    fn what_is_beyond_the_end_moves_into_the_gaps() {
+        assert_eq!(fit(&[0..10, 20..30, 90..100], 50), [0..10, 10..20, 20..30]);
+        assert_eq!(fit(&[5..10, 40..70], 50), [0..5, 5..10, 10..25, 40..50]);
+        assert_eq!(fit(&[5..10, 20..30], 50), [5..10, 20..30]);
+    }
+
+    /// A partition of unknown use counts whole; with none known there is no sum.
+    #[test]
+    fn what_is_in_use_is_known_with_an_unread_partition() {
+        let p = |used| Piece { start: 0, len: 16, fs: None, used, needs: 16, map: Arc::default() };
+        assert_eq!(in_use(&[p(Some(5)), p(None)]), Some(21));
+        assert_eq!(in_use(&[p(None)]), None);
     }
 
     /// Pictures of the window: SC_PICS=<folder> cargo test -p ext_disk_clone pictures -- --ignored
@@ -1210,8 +1616,8 @@ mod tests {
     fn pictures() {
         let dir = PathBuf::from(std::env::var_os("SC_PICS").unwrap());
         sc_net::testing::host();
-        for w in [900.0, 560.0] {
-            let mut h = Harness::new(A(view()), (w, 640.0));
+        for (w, height) in [(900.0, 640.0), (760.0, 560.0), (420.0, 320.0)] {
+            let mut h = Harness::new(A(view()), (w, height));
             let shot = |h: &mut Harness<A>, name: &str| {
                 h.step();
                 h.save_png(&dir.join(format!("dcl_{name}_{w}.png")));
@@ -1234,13 +1640,27 @@ mod tests {
             h.app.0.least = vec![(1, 170 * GB)];
             h.app.0.page = 3;
             shot(&mut h, "4");
-            let r = Running::new();
-            (*lock(&r.step), *lock(&r.since)) = (Step::Copy, Instant::now() - Duration::from_secs(60));
-            r.at(Phase::Copy, 20 * GB, 163 * GB);
-            h.app.0.running = Some(Arc::new(r));
-            shot(&mut h, "5");
-            h.app.0.running = Some(report(vec![3 * GB..3 * GB + 1024, 70 * GB..70 * GB + 4096]));
-            shot(&mut h, "6");
+            h.app.0.to = Some(Pick { disk: 2, part: None });
+            h.app.0.tidy = true;
+            let v = &h.app.0;
+            let r = at(v, Phase::Copy, 40 * GB);
+            r.fault(Phase::Copy, 30 * GB, 4096);
+            let begun = Running::new(v.task().unwrap());
+            begun.step(Step::Prepare);
+            let tidy = at(v, Phase::Verify, u64::MAX);
+            tidy.step(Step::Tidy);
+            let (again, fine, bad) = (at(v, Phase::Verify, 40 * GB), ended(v, Vec::new()), ended(v, vec![3 * GB..3 * GB + 1024, 70 * GB..70 * GB + 4096]));
+            let failed = Running::new(v.task().unwrap());
+            failed.end(Err(Fail::Gone));
+            for (r, name) in [(begun, "5a"), (r, "5"), (again, "5v"), (tidy, "5t"), (fine, "6"), (bad, "6bad"), (failed, "6fail")] {
+                h.app.0.running = Some(r);
+                (0..4).for_each(|_| h.step());
+                shot(&mut h, name);
+            }
+            h.app.0.running = Some(at(&h.app.0, Phase::Copy, 40 * GB));
+            h.app.0.asking_stop = true;
+            h.step();
+            shot(&mut h, "5stop");
         }
     }
 }

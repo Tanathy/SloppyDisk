@@ -154,7 +154,7 @@ fn note(ui: &mut Ui, n: &Option<(bool, String)>) {
 
 /// Width of a button with this text, and the gap beside it.
 fn button_w(ui: &Ui, text: &str) -> f32 {
-    ui.text_size(&text.into()).0 + ui.style().padding.x * 2.0 + ui.style().spacing.x
+    ui.text_size(&text.into()).0 + ui.style().padding.x * 2.0 + look::control_gap(ui)
 }
 
 /// What is left of a line for a field once `used` is taken; a whole line when that is too little.
@@ -206,17 +206,19 @@ fn kv_rows(ui: &mut Ui, salt: &str, list: &mut Vec<Kv>, files: bool, secrets: bo
     let check = |ui: &Ui, t: &str| ui.style().font_size + ui.style().label_gap + ui.text_size(&t.into()).0 + gap;
     let on = ui.style().row_height;
     let extra = if files { check(ui, tr("at_file")) } else if secrets { check(ui, tr("at_secret")) } else { 0.0 };
-    let w = ui.available_width() - on - button_w(ui, "×") - gap;
+    let near = look::control_gap(ui);
+    // Beside a switch the button is as far as from a text.
+    let w = ui.available_width() - on - button_w(ui, "×") - gap - if files || secrets { gap - near } else { 0.0 };
     // On a narrow pane the switch goes to a second line.
     let w = if w - extra >= NUM_W * 2.0 { w - extra } else { w };
     let kw = (w * 0.4).round();
-    let vw = (w - kw - gap).max(40.0);
+    let vw = (w - kw - near).max(40.0);
     if !list.is_empty() {
         let size = guirust::geom::vec2(ui.available_width(), ui.style().font_size * 1.4);
         let r = ui.allocate(size);
         let (p, fs, dim) = (ui.painter().clone(), ui.style().font_size, ui.style().text_dim);
         let x = r.left() + on + gap;
-        for (x, t) in [(x, tr("at_name_label")), (x + kw + gap, tr("at_value"))] {
+        for (x, t) in [(x, tr("at_name_label")), (x + kw + near, tr("at_value"))] {
             p.text(guirust::geom::pos(x, r.top()), t, fs, guirust::text::Family::Proportional, dim);
         }
     }
@@ -571,8 +573,8 @@ impl Bench {
             let where_ = o.origin.as_ref().and_then(|(c, _)| ws.collections.get(*c)).map(|c| c.name.clone());
             let gap = ui.style().spacing.x;
             let mut used = match &where_ {
-                Some(n) => button_w(ui, tr("at_save")) + ui.text_size(&n.as_str().into()).0 + gap,
-                None => to_w + gap,
+                Some(n) => button_w(ui, tr("at_save")) + ui.text_size(&n.as_str().into()).0 + gap * 2.0 - look::control_gap(ui),
+                None => to_w + look::control_gap(ui),
             };
             if several {
                 used += button_w(ui, "×");
@@ -649,7 +651,7 @@ impl Bench {
         }
         let mut act = None;
         if ws.collections.is_empty() {
-            look::card(ui, |ui| look::full(ui, |ui| ui.label_dim(tr("at_no_collections"))));
+            look::strip(ui, |ui| ui.label_dim(tr("at_no_collections")));
         } else {
             look::card(ui, |ui| look::full(ui, |ui| {
                 for (ci, c) in ws.collections.iter().enumerate() {
@@ -869,7 +871,9 @@ impl Bench {
                 ws.active_env = None;
             }
         }
-        note(ui, &self.msg);
+        if self.msg.is_some() {
+            look::strip(ui, |ui| note(ui, &self.msg));
+        }
         look::heading(ui, tr("at_globals"), |_| {});
         look::card(ui, |ui| kv_table(ui, "at-globals", &mut ws.globals, false, true));
     }
@@ -946,7 +950,7 @@ impl Bench {
     fn runner_ui(&mut self, ui: &mut Ui, ws: &mut Workspace, bottom: f32) {
         let r = &mut self.runner;
         if ws.collections.is_empty() {
-            ui.label_dim(tr("at_no_collections"));
+            look::strip(ui, |ui| ui.label_dim(tr("at_no_collections")));
             return;
         }
         r.coll = r.coll.min(ws.collections.len() - 1);
@@ -1003,11 +1007,12 @@ impl Bench {
         });
         page::heading(ui, tr("at_results"), |ui, _| {
             if let Some(t) = &summary {
+                ui.add_space(look::INSET);
                 ui.label_dim(t);
             }
         });
         if let Some(p) = progress.as_ref().filter(|p| !p.done) {
-            ui.progress_bar(p.rows.len() as f32 / p.total.max(1) as f32, None);
+            look::strip(ui, |ui| ui.progress_bar(p.rows.len() as f32 / p.total.max(1) as f32, None));
         }
         let pal = sc_api::palette();
         page::rest(ui, bottom, LIST_MIN, |ui| {
@@ -1329,7 +1334,7 @@ fn response_ui(ui: &mut Ui, o: &mut Open, bottom: f32) {
         ui.label_dim(state);
     });
     if let Some(e) = &o.error {
-        ui.info_note(Note::Error, e);
+        look::strip(ui, |ui| ui.info_note(Note::Error, e));
     }
     if o.resp.is_none() {
         page::rest(ui, bottom, RESPONSE_MIN, |ui| look::card_fill(ui, 0.0, 0.0, |_| {}));
@@ -1454,7 +1459,7 @@ impl Pane for Bench {
             return;
         }
         if let Some(e) = g.error.clone() {
-            ui.info_note(Note::Error, &e);
+            look::strip(ui, |ui| ui.info_note(Note::Error, &e));
         }
         let titles = [tr("at_tab_request"), tr("at_tab_collections"), tr("at_tab_envs"), tr("at_tab_history"), tr("at_tab_runner"), tr("at_tab_cookies")];
         let before = self.tab;

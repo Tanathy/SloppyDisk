@@ -355,57 +355,55 @@ impl Pane for HexView {
         let mut go = false;
         let mut find = false;
         let enter = ui.input().key_pressed(&Key::Named(NamedKey::Enter));
-        look::card(ui, |ui| {
-            look::line(ui, |ui| {
-                let r = TextEdit::new(&mut self.goto).id(ui.make_id("hex_goto")).hint(tr("hex_goto")).width(GOTO_W).show(ui);
-                go = r.lost_focus && enter;
-                // The search field takes what the buttons leave; too little, and they go under it.
-                let (pad, gap) = (ui.style().padding.x * 2.0, ui.style().spacing.x);
-                let buttons: f32 = [tr("hex_next"), "↶", "↷", tr("hex_save"), tr("hex_save_as")].into_iter().map(|t| ui.text_size(&t.into()).0 + pad + gap).sum();
-                let left = ui.available_width();
-                let w = if left - buttons >= FIND_MIN { left - buttons } else { left };
-                let r = TextEdit::new(&mut self.find).id(ui.make_id("hex_find")).hint(tr("hex_find")).width(w).show(ui);
-                find = r.lost_focus && enter;
-                find |= ui.button(tr("hex_next")).clicked;
-                ui.set_enabled(!self.undo.is_empty());
-                if ui.button("↶").clicked {
-                    self.undo();
-                }
-                ui.set_enabled(!self.redo.is_empty());
-                if ui.button("↷").clicked {
-                    self.redo();
-                }
-                ui.set_enabled(self.dirty());
-                if ui.button(tr("hex_save")).clicked {
-                    self.save();
-                }
-                ui.set_enabled(true);
-                if ui.button(tr("hex_save_as")).clicked {
-                    if self.naming {
-                        self.naming = false;
-                    } else {
-                        self.name_file();
-                    }
-                }
-            });
-            if self.naming {
-                let mut ok = false;
-                look::line(ui, |ui| {
-                    let label = if self.overwrite.is_some() { tr("hex_overwrite_btn") } else { tr("hex_save") };
-                    let button = ui.text_size(&label.into()).0 + look::GAP * 4.0;
-                    let w = ui.available_width() - button;
-                    let id = ui.make_id("hex_save_as");
-                    if std::mem::take(&mut self.focus_path) {
-                        ui.memory().request_focus(id);
-                    }
-                    let r = TextEdit::new(&mut self.save_as).id(id).width(w).show(ui);
-                    ok = r.lost_focus && enter || ui.button(label).clicked;
-                });
-                if ok {
-                    self.save_as();
+        look::bar(ui, |ui| {
+            let r = TextEdit::new(&mut self.goto).id(ui.make_id("hex_goto")).hint(tr("hex_goto")).width(GOTO_W).show(ui);
+            go = r.lost_focus && enter;
+            // The search field takes what the buttons leave; too little, and they go under it.
+            let (pad, gap) = (ui.style().padding.x * 2.0, look::control_gap(ui));
+            let buttons: f32 = [tr("hex_next"), "↶", "↷", tr("hex_save"), tr("hex_save_as")].into_iter().map(|t| ui.text_size(&t.into()).0 + pad + gap).sum();
+            let left = ui.available_width() + ui.style().spacing.x - gap;
+            let w = if left - buttons >= FIND_MIN { left - buttons } else { ui.available_width() };
+            let r = TextEdit::new(&mut self.find).id(ui.make_id("hex_find")).hint(tr("hex_find")).width(w).show(ui);
+            find = r.lost_focus && enter;
+            find |= ui.button(tr("hex_next")).clicked;
+            ui.set_enabled(!self.undo.is_empty());
+            if ui.button("↶").clicked {
+                self.undo();
+            }
+            ui.set_enabled(!self.redo.is_empty());
+            if ui.button("↷").clicked {
+                self.redo();
+            }
+            ui.set_enabled(self.dirty());
+            if ui.button(tr("hex_save")).clicked {
+                self.save();
+            }
+            ui.set_enabled(true);
+            if ui.button(tr("hex_save_as")).clicked {
+                if self.naming {
+                    self.naming = false;
+                } else {
+                    self.name_file();
                 }
             }
         });
+        if self.naming {
+            let mut ok = false;
+            look::bar(ui, |ui| {
+                let label = if self.overwrite.is_some() { tr("hex_overwrite_btn") } else { tr("hex_save") };
+                let button = ui.text_size(&label.into()).0 + ui.style().padding.x * 2.0 + look::control_gap(ui);
+                let w = ui.available_width() - button;
+                let id = ui.make_id("hex_save_as");
+                if std::mem::take(&mut self.focus_path) {
+                    ui.memory().request_focus(id);
+                }
+                let r = TextEdit::new(&mut self.save_as).id(id).width(w).show(ui);
+                ok = r.lost_focus && enter || ui.button(label).clicked;
+            });
+            if ok {
+                self.save_as();
+            }
+        }
         if go {
             let t = self.goto.trim().to_lowercase();
             let v = match t.strip_prefix("0x") {
@@ -425,7 +423,7 @@ impl Pane for HexView {
         let id = ui.make_id(("hex_view", self.path.to_string_lossy().as_ref()));
         let card = look::card_fill(ui, self.status_h, 0.0, |ui| ui.max_rect());
         let resp = ui.interact(card, id, Sense::FOCUS);
-        let area = Rect::from_min_max(card.min + vec2(PAD, PAD), card.max - vec2(0.0, PAD));
+        let area = Rect::from_min_max(card.min + vec2(look::INSET, PAD), card.max - vec2(0.0, PAD));
         if resp.has_focus {
             // Tab switches columns here, not focus.
             ui.memory().keep_tab();
@@ -443,7 +441,7 @@ impl Pane for HexView {
         let cw = p.text_width(&"0".repeat(100), fs, Family::Monospace) / 100.0;
         let lh = p.line_height(fs, Family::Monospace).ceil() + 2.0;
         // The widest row that fits: offset, per x "XX ", a gap, text. Nothing is cut.
-        let fits = |n: usize| (13 + 4 * n) as f32 * cw + ui.style().scrollbar_width + 4.0 <= area.width();
+        let fits = |n: usize| (13 + 4 * n) as f32 * cw <= area.width();
         let per = [16, 8, 4, 2].into_iter().find(|&n| fits(n)).unwrap_or(1);
         self.per_row = per;
         let rows = (self.data.len() + usize::from(self.insert)).div_ceil(per).max(1);
@@ -507,8 +505,9 @@ impl Pane for HexView {
             }
         }));
         let mut below = room;
-        below.min.y = card.bottom() + ui.style().spacing.y;
+        below.min.y = card.bottom() + ui.style().tile_gap;
         let h = ui.scope_at(below, "hex_status", |ui| {
+            look::strip(ui, |ui| {
             let mode = if self.text_col { tr("hex_mode_text") } else { tr("hex_mode_hex") };
             let edit = if self.insert { tr("hex_mode_ins") } else { tr("hex_mode_ovr") };
             ui.label_dim(format!("{}  •  0x{:08X} ({})  •  {mode}, {edit}", sc_api::fmt_size(self.data.len() as u64), self.cursor, self.cursor));
@@ -517,8 +516,9 @@ impl Pane for HexView {
                 let m = self.msg.clone();
                 ui.label_wrapped(&m);
             }
+            });
             ui.min_rect().height()
-        }) + ui.style().spacing.y;
+        }) + ui.style().tile_gap;
         if (h - self.status_h).abs() > 0.5 {
             self.status_h = h;
             ui.request_repaint();

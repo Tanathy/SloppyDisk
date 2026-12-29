@@ -862,7 +862,6 @@ impl Find {
                     });
                 });
             } else {
-                ui.add_space(look::GAP);
                 look::card(ui, |ui| {
                     let time = |ui: &mut Ui, on: &mut bool, n: &mut String, unit: &mut usize, salt: &str| {
                         ui.horizontal(|ui| {
@@ -966,6 +965,7 @@ impl Find {
             let rows = 12;
             let h = (rows + 1) as f32 * st.table_row_height + st.spacing.y + st.scrollbar_width.max(2.0) + 2.0;
             let area = ui.allocate(vec2(ui.available_width(), h));
+            ui.add_space(st.tile_gap - st.spacing.y);
             let (results, sel, reveal) = (&mut self.results, &mut self.sel, std::mem::take(&mut self.reveal));
             ui.scope_at(area, "find_results", |ui| look::card_fill(ui, 0.0, 0.0, |ui| {
                 let t = Table::new("find_results", &cols).inset(look::INSET).reveal(reveal.then_some(*sel)).show(ui, results.len(), |i| i == *sel, |i| {

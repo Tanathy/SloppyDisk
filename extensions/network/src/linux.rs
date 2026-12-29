@@ -283,6 +283,7 @@ impl Pane for Ask {
         self.out.take()
     }
     fn ui(&mut self, ui: &mut Ui) {
+        let enter = look::body(ui, |ui| {
         if !self.why.is_empty() {
             ui.label_wrapped(&self.why);
             ui.add_space(4.0);
@@ -297,6 +298,8 @@ impl Pane for Ask {
             r.lost_focus && ui.input().key_pressed(&guirust::keyboard::Key::Named(guirust::keyboard::NamedKey::Enter))
         });
         ui.checkbox(&mut self.login.remember, tr("net_remember"));
+        enter
+        });
         look::footer(ui, |ui| {
             let ready = !self.login.user.trim().is_empty();
             if look::main_button(ui, tr("net_connect"), ready).clicked || (enter && ready) {

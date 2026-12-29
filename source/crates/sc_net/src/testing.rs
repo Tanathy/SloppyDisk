@@ -41,6 +41,8 @@ fn pal() -> sc_api::Palette {
         marked: c(240, 90, 90),
         error: c(240, 90, 90),
         warn: c(230, 190, 80),
+        block: c(65, 105, 156),
+        block_done: c(121, 168, 224),
         button: c(40, 40, 50),
     }
 }
@@ -79,6 +81,7 @@ fn lay() -> sc_api::Layout {
         fkey_gap: 1.0,
         bottom_margin: 1.0,
         scrollbar_size: 10.0,
+        scrollbar_zone: 24.0,
         popup_center: true,
     }
 }

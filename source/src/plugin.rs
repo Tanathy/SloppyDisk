@@ -13,7 +13,7 @@ use guirust::RepaintHandle;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
 
-pub use sc_api::{ColumnJob, Command, Ctx, Outcome, Pane, Plugin, PreviewJob, RemoteFs, VEntry, Viewer};
+pub use sc_api::{ColumnJob, Command, Ctx, Outcome, Pane, Plugin, Power, PreviewJob, RemoteFs, VEntry, Viewer};
 
 /// The app's services for extensions (`sc_api::host()`), in the app and in every library.
 static HOST: sc_api::Host = sc_api::Host {

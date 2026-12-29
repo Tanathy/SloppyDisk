@@ -4,12 +4,14 @@
 use crate::block::Disk;
 use crate::device::{self, Hold, Info};
 use crate::engine::{copy, Report, Step, Stretch, Watch};
+use crate::map::coarse;
 use crate::table::{self, Kind, Scheme, Table, ALIGN};
 use crate::used::{Fs, Volume};
 use crate::vdisk::{self, Format};
 use std::io;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 #[derive(Clone, Debug)]
 pub struct Piece {
@@ -18,6 +20,8 @@ pub struct Piece {
     pub fs: Option<Fs>,
     /// Bytes in use; None: not known, all of it is copied.
     pub used: Option<u64>,
+    /// Where they are, counted from `start`, as fine as a map of the disk shows it.
+    pub map: Arc<[Range<u64>]>,
     /// The room it needs as it is: its file system may be shorter than the partition.
     pub needs: u64,
 }
@@ -42,15 +46,17 @@ pub fn look(d: &mut dyn Disk) -> io::Result<Look> {
         let gone = |e: &io::Error| e.kind() == io::ErrorKind::NotConnected;
         // An unreadable beginning says nothing of the rest: it is copied as it is.
         let fs = v.detect().or_else(|e| if gone(&e) { Err(e) } else { Ok(None) })?;
-        let used = match fs {
-            Some(fs) => v.used(fs)?.map(|u| u.iter().map(|r| r.end - r.start).sum()),
+        let held = match fs {
+            Some(fs) => v.used(fs)?,
             None => None,
         };
+        let used = held.as_ref().map(|u| u.iter().map(|r| r.end - r.start).sum());
+        let map = held.map_or(one(0..len), |u| coarse(&u, size)).into();
         let needs = match fs {
             Some(fs) if used.is_some() => v.length(fs)?.min(len),
             _ => len,
         };
-        parts.push(Piece { start, len, fs, used, needs });
+        parts.push(Piece { start, len, fs, used, map, needs });
     }
     Ok(Look { size, sector, physical, table, parts })
 }

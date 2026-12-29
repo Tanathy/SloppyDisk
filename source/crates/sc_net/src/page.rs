@@ -3,13 +3,13 @@
 //! card out.
 
 use guirust::geom::{vec2, Rect};
-use guirust::ui::{RichText, ScrollArea, TextArea, Ui};
+use guirust::ui::{RichText, TextArea, Ui};
 use sc_api::look;
 
 /// Runs `f` in a page as tall as the pane; `f` gets the y where the pane ends, for `rest`.
 pub fn page(ui: &mut Ui, salt: &str, f: impl FnOnce(&mut Ui, f32)) {
     let h = ui.available_height();
-    ScrollArea::vertical().id(salt).show(ui, |ui| {
+    look::scroll(ui, salt, |ui| {
         let bottom = ui.cursor().y + h;
         f(ui, bottom);
     });
@@ -32,29 +32,15 @@ pub struct Fit {
     pub slack: f32,
 }
 
-/// Fields outside the cards in the cards' colour, as `look::on_page` does with buttons.
-fn fields_on_page<R>(ui: &mut Ui, f: impl FnOnce(&mut Ui) -> R) -> R {
-    let input = ui.style().input;
-    let card = ui.style().surface[1];
-    ui.style_mut().input = card;
-    let out = f(ui);
-    ui.style_mut().input = input;
-    out
-}
-
 /// `look::heading` whose actions go under the title where they do not fit beside it.
 pub fn heading<R>(ui: &mut Ui, title: &str, actions: impl FnOnce(&mut Ui, &mut Fit) -> R) -> R {
-    fields_on_page(ui, |ui| heading_row(ui, title, actions))
-}
-
-fn heading_row<R>(ui: &mut Ui, title: &str, actions: impl FnOnce(&mut Ui, &mut Fit) -> R) -> R {
     let id = ui.make_id(("heading-need", title));
     let title_w = title_width(ui, title);
     let need = *ui.memory().data::<f32>(id);
-    let mut fit = Fit { beside: title_w + need <= ui.available_width(), slack: 0.0 };
+    let mut fit = Fit { beside: title_w + need <= ui.available_width() - look::INSET, slack: 0.0 };
     if !fit.beside {
         look::heading(ui, title, |_| {});
-        return look::on_page(ui, |ui| ui.horizontal(|ui| actions(ui, &mut fit)));
+        return look::heading_line(ui, |ui| actions(ui, &mut fit));
     }
     let (out, used) = look::heading(ui, title, |ui| (actions(ui, &mut fit), ui.min_rect().width()));
     let now = used - fit.slack;
@@ -67,12 +53,16 @@ fn heading_row<R>(ui: &mut Ui, title: &str, actions: impl FnOnce(&mut Ui, &mut F
 
 /// Room the title of a heading takes, with the gap after it.
 pub fn title_width(ui: &Ui, title: &str) -> f32 {
-    ui.text_size(&RichText::new(title).size((ui.style().font_size * 1.2).round()).strong()).0 + look::GAP
+    ui.text_size(&RichText::new(title).strong()).0 + look::GAP
 }
 
 /// An editor that is a card of its own: what follows is as far from it as from a card.
 pub fn editor(ui: &mut Ui, area: TextArea) {
-    fields_on_page(ui, |ui| area.show(ui));
+    let (input, pad) = (ui.style().input, ui.style().input_padding);
+    let card = ui.style().surface[1];
+    (ui.style_mut().input, ui.style_mut().input_padding.x) = (card, look::INSET);
+    area.show(ui);
+    (ui.style_mut().input, ui.style_mut().input_padding) = (input, pad);
     let gap = ui.style().tile_gap - ui.style().spacing.y;
     ui.add_space(gap);
 }

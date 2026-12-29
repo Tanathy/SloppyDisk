@@ -488,6 +488,8 @@ struct App {
     modal: Modal,
     modal_focus: bool,
     message: Option<String>,
+    /// What an extension asked for, done when nothing runs any more.
+    power: Option<plugin::Power>,
     // Reused every frame to avoid per-frame allocation.
     actions: Vec<(usize, PanelAction)>,
     scratch: Vec<PanelAction>,
@@ -602,6 +604,7 @@ impl App {
             modal: Modal::None,
             modal_focus: false,
             message: None,
+            power: None,
             actions: Vec::new(),
             scratch: Vec::new(),
             langs: i18n::available(),
@@ -711,6 +714,7 @@ impl App {
                 let _ = self.act().load(&d, None);
             }
             plugin::Outcome::Job { label, open, work } => self.jobs.add(JobKind::Copy, label, open, move |p| work(p)),
+            plugin::Outcome::Power(p) => self.power = Some(p),
         }
     }
 
@@ -721,6 +725,12 @@ impl App {
         asks.extend(plugin::enabled().filter_map(|p| p.take_outcome()));
         for o in asks {
             self.apply_outcome(o);
+        }
+        if let Some(p) = self.power.filter(|_| self.running_work().is_empty()) {
+            self.power = None;
+            if let Err(e) = util::power(p) {
+                self.message = Some(e.to_string());
+            }
         }
     }
 
@@ -1583,7 +1593,6 @@ impl App {
         }
         if sources.first().is_some_and(|s| remote::is_remote(s)) {
             self.jobs.add(JobKind::Delete, job_label(&sources), None, remote::delete(sources));
-            self.jobs.placed();
             return;
         }
         match self.arc_of(self.active) {
@@ -1593,7 +1602,6 @@ impl App {
             }
             None => self.jobs.add_delete(job_label(&sources), sources, trash),
         }
-        self.jobs.placed();
     }
 
     /// Drop target under `at` in a visible panel (not one covered by quick view).
@@ -2204,6 +2212,7 @@ impl App {
             let field = |ui: &mut Ui, s: &mut String, salt: &str, password: bool| field_h(ui, s, salt, password, &[]);
             // Two halves with the usual gap of a form between them.
             let pair = |ui: &mut Ui, f: &mut dyn FnMut(&mut Ui, usize)| ui.columns(2, |cols| cols.iter_mut().enumerate().for_each(|(i, ui)| f(ui, i)));
+            look::body(ui, |ui| {
             if let Some(about) = &about {
                 ui.label_wrapped(about);
             }
@@ -2309,7 +2318,7 @@ impl App {
                             let n = if cur.is_some_and(|f| f.separate) { 3 } else { 2 };
                             const SIZE: (f32, f32) = (60.0, 60.0);
                             let sized = vol.mode > 0;
-                            let gap = ui.style().spacing.x;
+                            let gap = look::control_gap(ui);
                             ui.horizontal(|ui| {
                                 ui.combo_box("pack_vol", modes[vol.mode], if sized { w - SIZE.0 - SIZE.1 - gap * 2.0 } else { w }, |ui| {
                                     for (i, m) in modes.iter().enumerate().take(n) {
@@ -2423,6 +2432,7 @@ impl App {
                     }
                 }
             }
+            });
             look::footer(ui, |ui| {
                 let ok_label = match self.modal {
                     Modal::Quit { .. } => tr("quit_anyway"),
@@ -2545,7 +2555,7 @@ impl App {
         look::dialog(ui, Window::new(title.as_str()).id("pick_window").detached(crate::detached()).open(&mut open).width(460.0), |ui| {
             let st = ui.style().clone();
             let th = ui.painter().line_height(st.font_size, guirust::text::Family::Proportional);
-            let w = ui.available_width() - st.scrollbar_width - st.input_padding.x * 2.0 - 2.0;
+            let w = ui.available_width() - st.input_padding.x * 2.0;
             // A long path wraps; each row starts where the one before it ends.
             let lines: Vec<Vec<String>> = items.iter().map(|(l, _)| ui.wrap(l, st.font_size, w)).collect();
             let mut tops = vec![0.0];
@@ -2556,7 +2566,7 @@ impl App {
             if moved {
                 sa = sa.keep_visible(tops[*sel], tops[*sel + 1]);
             }
-            sa.show(ui, |ui| {
+            look::card_m(ui, 0.0, |ui| sa.show(ui, |ui| {
                 let all = ui.allocate(vec2(ui.available_width(), tops[n]));
                 for (i, l) in lines.iter().enumerate() {
                     let r = Rect::from_min_max(pos(all.left(), all.top() + tops[i]), pos(all.right(), all.top() + tops[i + 1]));
@@ -2576,7 +2586,7 @@ impl App {
                         choose = true;
                     }
                 }
-            });
+            }));
         });
         if choose {
             let act = items[*sel].1.clone();
@@ -2631,7 +2641,10 @@ impl App {
             if focus {
                 ui.memory().request_focus(id);
             }
-            TextEdit::new(query).id(id).hint(tr("search")).show(ui);
+            look::strip(ui, |ui| {
+                let w = ui.available_width();
+                TextEdit::new(query).id(id).hint(tr("search")).width(w).show(ui);
+            });
             let row = ui.style().row_height;
             // Another search starts at its best match.
             let salt = made.as_ref().map(|m| m.0.as_str()).unwrap_or_default();
@@ -2647,7 +2660,7 @@ impl App {
                             let r = ui.allocate(vec2(r.width(), row));
                             let size = (theme::l().font_size * 1.1).round();
                             let th = ui.painter().line_height(size, guirust::text::Family::Strong);
-                            ui.painter().text(pos(r.left(), r.center().y - th * 0.5), g, size, guirust::text::Family::Strong, theme::p().text);
+                            ui.painter().text(pos(r.left() + look::INSET, r.center().y - th * 0.5), g, size, guirust::text::Family::Strong, theme::p().text);
                             continue;
                         }
                         ColRow::Standard(k) => (cols[*k], tr(STANDARD_COLS[*k]), ""),
@@ -2657,8 +2670,7 @@ impl App {
                     let fill = if i == *sel { theme::p().cursor_inactive } else { ui.style().surface[1] };
                     ui.painter().rect(r, 0.0, fill);
                     ui.allocate(r.size());
-                    let pad = ui.style().padding.x;
-                    let inner = Rect::from_min_max(pos(r.left() + pad, r.top()), pos(r.right() - pad, r.bottom()));
+                    let inner = Rect::from_min_max(pos(r.left() + look::INSET, r.top()), pos(r.right() - look::INSET, r.bottom()));
                     if ui.scope_at(inner, ("column", i), |ui| ui.checkbox(&mut on, label)).changed {
                         *sel = i;
                         toggle = Some(i);
@@ -2758,6 +2770,7 @@ impl App {
         let mut open = true;
         let (mut again, mut close) = (false, false);
         look::dialog(ui, Window::new(tr("summary_title")).id("summary_window").detached(crate::detached()).open(&mut open).width(620.0), |ui| {
+            look::body(ui, |ui| {
             ui.label(trf("summary_count", &[&report.len().to_string()]));
             ScrollArea::vertical().id("summary_list").max_height(300.0).show(ui, |ui| {
                 for (path, why) in report.iter() {
@@ -2781,6 +2794,7 @@ impl App {
                     }
                 });
             }
+            });
             look::footer(ui, |ui| {
                 again = !failed.is_empty() && look::main_button(ui, tr("retry_failed"), true).clicked;
                 close = ui.button(tr("close")).clicked;
@@ -2904,12 +2918,11 @@ impl App {
                 let mut st = ui.style_mut();
                 (st.row_height, st.spacing.y) = (h, gap);
             });
-            let body = Rect::from_min_max(pos(full.left() + nav_w + 16.0, full.top()), full.max);
+            let body = Rect::from_min_max(pos(full.left() + nav_w + lay.gap, full.top()), full.max);
             ui.scope_at(body, "prefs_body", |ui| {
             let h = ui.available_height().max(100.0);
-            ScrollArea::vertical().id("prefs_scroll").max_height(h).edge(1.0).show(ui, |ui| {
+            ScrollArea::vertical().id("prefs_scroll").max_height(h).show(ui, |ui| {
                 if let Some(p) = tab.checked_sub(TABS.len()).and_then(|i| ext_pages.get(i)) {
-                    ui.add_space(look::GAP);
                     look::card(ui, |ui| p.settings_ui(ui));
                     return;
                 }
@@ -3067,9 +3080,12 @@ impl App {
                     }
                     "pref_shortcuts" => {
                         let field = ui.style().surface[2];
-                        ui.add_space(look::GAP);
-                        let w = ui.available_width().min(LW + 200.0);
-                        TextEdit::new(key_filter).id(ui.make_id("key_filter")).hint(tr("search")).width(w).show(ui);
+                        look::card(ui, |ui| {
+                            look::full(ui, |ui| {
+                                let w = ui.available_width().min(LW + 200.0);
+                                TextEdit::new(key_filter).id(ui.make_id("key_filter")).hint(tr("search")).width(w).show(ui);
+                            });
+                        });
                         let q = key_filter.trim().to_lowercase();
                         for (cat, ids) in KEY_CATEGORIES {
                             let hit = |i: usize| q.is_empty() || tr(ACTIONS[i].1).to_lowercase().contains(&q) || keys::list_label(&keymap[i]).to_lowercase().contains(&q);
@@ -3097,6 +3113,8 @@ impl App {
                                                 *capture = Some(i);
                                             }
                                             if !keymap[i].is_empty() {
+                                                let nearer = look::control_gap(ui) - ui.style().spacing.x;
+                                                ui.add_space(nearer);
                                                 let x = ui.small_button("×");
                                                 ui.tooltip(&x, tr("clear"));
                                                 if x.clicked {
@@ -3138,6 +3156,8 @@ impl App {
                                                 *capture = Some(i);
                                             }
                                             if !cur.is_empty() {
+                                                let nearer = look::control_gap(ui) - ui.style().spacing.x;
+                                                ui.add_space(nearer);
                                                 let x = ui.small_button("×");
                                                 ui.tooltip(&x, tr("clear"));
                                                 if x.clicked {
@@ -3150,8 +3170,7 @@ impl App {
                                 }
                             });
                         }
-                        ui.add_space(8.0);
-                        if look::on_page(ui, |ui| ui.button(tr("reset_keys"))).clicked {
+                        if look::bar(ui, |ui| ui.button(tr("reset_keys"))).clicked {
                             s.keys.clear();
                             *keymap = build_keymap(s);
                             *capture = None;
@@ -3161,7 +3180,7 @@ impl App {
                     "pref_extensions" => {
                         // Native libraries that failed to load (missing DLL, ABI mismatch).
                         for e in plugin::load_errors().iter().filter(|e| !e.ends_with(": ok")) {
-                            ui.label(e.as_str());
+                            look::card(ui, |ui| look::full(ui, |ui| look::value(ui, e)));
                         }
                         look::heading(ui, tr("pref_extensions"), |ui| {
                             if !util::packaged() && ui.button(tr("ext_check")).clicked {
@@ -3172,7 +3191,7 @@ impl App {
                             }
                         });
                         if let update::Check::Failed(e) = update::state() {
-                            ui.label_wrapped(&e);
+                            look::card(ui, |ui| look::full(ui, |ui| look::value(ui, &e)));
                         }
                         // Installed ones, then the ones the release offers that are not here yet.
                         let installed = plugin::all();
@@ -3703,7 +3722,7 @@ impl guirust::App for App {
                 _ => tr("mr_title").into(),
             };
             let tool = matches!(id.as_str(), "find_window" | "mr_window");
-            let close = if tool { chrome::title_bar(f, &title) } else { chrome::dialog_bar(f, &title) };
+            let close = if tool { chrome::tool_bar(f, &title) } else { chrome::dialog_bar(f, &title) };
             if close {
                 self.close_window(&id);
                 if let Some(h) = &self.repaint {
@@ -3722,8 +3741,8 @@ impl guirust::App for App {
         if let Some(i) = self.ext_windows.iter().position(|w| w.0 == f.viewport()) {
             theme::apply(&mut f.style());
             let title = self.ext_windows[i].1.title();
-            let close = chrome::title_bar(f, &title);
-            f.central_panel_m(guirust::Margins { left: 8.0, top: 8.0, right: 8.0, bottom: 8.0 }, |ui| self.ext_windows[i].1.ui(ui));
+            let close = chrome::tool_bar(f, &title);
+            f.central_panel_m(guirust::Margins { left: 1.0, top: 1.0, right: 1.0, bottom: 1.0 }, |ui| self.ext_windows[i].1.ui(ui));
             chrome::outline(f);
             if close {
                 self.ext_windows.remove(i);
@@ -3736,11 +3755,10 @@ impl guirust::App for App {
         // Preferences: own window, own title bar and frame (no OS decoration).
         if f.viewport() == "prefs" {
             theme::apply(&mut f.style());
-            if chrome::title_bar(f, tr("preferences")) {
+            if chrome::dialog_bar(f, tr("preferences")) {
                 self.prefs_open = false;
                 self.capture = None;
             }
-            // No right margin: the page's scroll bar sits at the window edge.
             f.central_panel_m(guirust::Margins { left: 1.0, top: 1.0, right: 1.0, bottom: 1.0 }, |ui| self.prefs_ui(ui));
             chrome::outline(f);
             if !self.prefs_open {
@@ -4194,6 +4212,8 @@ fn side_tabs(ui: &mut Ui, side: &[plugin::Tab], cur: &mut usize) -> Option<usize
 /// Third column: the tab strip, then the shown view. Returns a tab to close.
 fn side_ui(ui: &mut Ui, side: &mut [plugin::Tab], cur: &mut usize) -> Option<usize> {
     let close = side_tabs(ui, side, cur);
+    let up = theme::l().gap - ui.style().spacing.y;
+    ui.add_space(up);
     *cur = (*cur).min(side.len().saturating_sub(1));
     match side.get_mut(*cur) {
         Some(plugin::Tab::Term(t)) => {
@@ -4201,11 +4221,8 @@ fn side_ui(ui: &mut Ui, side: &mut [plugin::Tab], cur: &mut usize) -> Option<usi
             ui.terminal(t, size);
         }
         Some(plugin::Tab::Pane(p)) => {
-            // The same inner margin as the Preferences pages, on every side.
-            let m = 8.0;
             let r = ui.available_rect();
-            let inner = Rect::from_min_max(pos(r.left() + m, r.top() + m), pos(r.right() - m, r.bottom() - m));
-            ui.scope_at(inner, "pane_body", |ui| p.ui(ui));
+            ui.scope_at(r, "pane_body", |ui| p.ui(ui));
         }
         None => {}
     }
@@ -4498,6 +4515,7 @@ mod interaction_tests {
         let wait = |h: &mut guirust::testing::Harness<App>| {
             for _ in 0..200 {
                 h.step();
+                assert!(!h.app.jobs.window_open(), "a delete shows on the toolbar only");
                 if h.app.jobs.is_empty() {
                     break;
                 }
@@ -4728,6 +4746,25 @@ mod interaction_tests {
         };
         let few = look(1);
         assert_eq!(few, look(200));
+        // The bar shows while the pointer is near the right edge, over the rows; it scrolls them.
+        let (_, y, left, right) = h.app.panels[0].header_borders();
+        let first = |h: &guirust::testing::Harness<App>| h.text_rects("f000").iter().any(|r| r.left() < right);
+        let (x, top) = (right - theme::l().scrollbar_size * 0.5, y + theme::l().row_height);
+        let mut strip = |x: f32| {
+            h.move_to(pos(x, top + 300.0));
+            h.step();
+            (0..200).map(|dy| h.pixel((right - 3.0) as usize, top as usize + dy)).collect::<Vec<_>>()
+        };
+        let away = strip((left + right) * 0.5);
+        assert_eq!(away, strip(right - theme::l().scrollbar_zone - 4.0));
+        assert_ne!(away, strip(right - theme::l().scrollbar_zone + 4.0));
+        if let Some(d) = std::env::var_os("SC_PICS") {
+            h.save_png(&PathBuf::from(d).join("bar.png"));
+        }
+        assert!(first(&h));
+        h.drag(pos(x, top + 8.0), pos(x, top + 300.0));
+        h.step();
+        assert!(!first(&h), "dragging the bar scrolls the list");
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

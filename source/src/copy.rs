@@ -536,7 +536,7 @@ fn run(sources: &[PathBuf], dest: &Path, mv: bool, rules: &RuleSet, opts: &Opts,
     t.permissions = opts.permissions;
     // A limit set in the progress window before the start wins.
     if s.limit.load(Ordering::Relaxed) == 0 {
-        s.limit.store(t.speed_limit as u64 * 1_000_000, Ordering::Relaxed);
+        s.limit.store((t.speed_limit as u64) << 20, Ordering::Relaxed);
     }
     *lock(&s.tuning) = t;
     *lock(&s.feed) = lock(&s.cache).take().map(|c| {

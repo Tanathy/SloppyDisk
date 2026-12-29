@@ -188,7 +188,7 @@ impl LogView {
             TextEdit::new(&mut self.filter).id(id).hint(tr("nt_filter")).width(w).show(ui);
         });
         let rh = sc_api::layout().row_height;
-        let detail = if self.sel.is_some() { DETAIL_H + look::GAP } else { 0.0 };
+        let detail = if self.sel.is_some() { DETAIL_H + ui.style().tile_gap } else { 0.0 };
         page::rest(ui, bottom, rh * MIN_ROWS + detail, |ui| {
             look::card_fill(ui, detail, 0.0, |ui| self.list(ui, log, salt));
             if self.sel.is_some() {

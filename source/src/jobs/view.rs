@@ -29,6 +29,8 @@ const DRIVE_W: f32 = 170.0;
 const STACK_W: f32 = 700.0;
 /// Rows listed in an open job (existing files, sources); the rest is counted.
 const LISTED: usize = 50;
+/// The "MB" of `util::fmt_size`, so a limit is the speed the graph shows.
+const MB: f64 = (1 << 20) as f64;
 /// The table keeps this much of the window beside many cards, but only `LIST_MIN` where
 /// the first row of cards would be cut; the cards keep `CARDS_H`.
 const LIST_H: f32 = 240.0;
@@ -197,13 +199,31 @@ fn hairline(ui: &Ui, x0: f32, x1: f32, y: f32) {
     ui.painter().hline(x0, x1, y, 1.0, c);
 }
 
+/// Lines to keep for a text that changes (`n` now) in `room`: the most it has had, so
+/// what is under it stays in place.
+fn held(ui: &mut Ui, salt: impl Hash, room: f32, n: usize) -> usize {
+    let id = ui.make_id(("held", salt));
+    let mut memory = ui.memory();
+    let (at, most) = memory.data::<(f32, usize)>(id);
+    *most = if *at == room { n.max(*most) } else { n };
+    *at = room;
+    *most
+}
+
 /// Wrapped text between `x0` and `x1`, after a lead in its own face on the first
 /// line; the following lines hang under the text. Returns the block's rect.
-fn hang(ui: &mut Ui, (x0, x1): (f32, f32), (lead, fam, lead_c): (&str, Family, Color), text: &str, c: Color) -> Rect {
+fn hang(ui: &mut Ui, x: (f32, f32), lead: (&str, Family, Color), text: &str, c: Color) -> Rect {
+    hang_held(ui, x, lead, text, c, None::<()>)
+}
+
+/// `hang` for a text that changes while it is shown (see `held`).
+fn hang_held(ui: &mut Ui, (x0, x1): (f32, f32), (lead, fam, lead_c): (&str, Family, Color), text: &str, c: Color, hold: Option<impl Hash>) -> Rect {
     let lh = gfx::line_height(ui.painter());
     let lw = if lead.is_empty() { 0.0 } else { ui.painter().text_width(lead, fs(), fam) + 8.0 };
     let lines = if text.is_empty() { Vec::new() } else { ui.wrap(text, fs(), (x1 - x0 - lw).max(40.0)) };
-    let r = ui.allocate(vec2(ui.available_width(), lines.len().max(1) as f32 * lh));
+    let n = lines.len().max(1);
+    let n = hold.map_or(n, |salt| held(ui, salt, x1 - x0, n));
+    let r = ui.allocate(vec2(ui.available_width(), n as f32 * lh));
     let p = ui.painter();
     p.text(pos(x0, r.top()), lead, fs(), fam, lead_c);
     for (i, l) in lines.iter().enumerate() {
@@ -213,12 +233,12 @@ fn hang(ui: &mut Ui, (x0, x1): (f32, f32), (lead, fam, lead_c): (&str, Family, C
 }
 
 /// A label with its percentage at the right and a bar under them.
-fn bar_row(ui: &mut Ui, (x0, x1): (f32, f32), label: &str, frac: f32, fill: Color, thick: f32) {
+fn bar_row(ui: &mut Ui, (x0, x1): (f32, f32), salt: impl Hash, label: &str, frac: f32, fill: Color, thick: f32) {
     let c = theme::p();
     let frac = frac.clamp(0.0, 1.0);
     let pct = format!("{:.0}%", (frac * 100.0).floor());
     let pw = gfx::width(ui.painter(), "100%") + 8.0;
-    let r = hang(ui, (x0, x1 - pw), ("", Family::Proportional, c.text), label, c.text);
+    let r = hang_held(ui, (x0, x1 - pw), ("", Family::Proportional, c.text), label, c.text, Some(salt));
     gfx::text_top(ui.painter(), pos(x1 - gfx::width(ui.painter(), &pct), r.top()), &pct, c.text);
     track(ui, (x0, x1), frac, fill, thick);
 }
@@ -231,20 +251,20 @@ fn track(ui: &mut Ui, (x0, x1): (f32, f32), frac: f32, fill: Color, thick: f32) 
     p.rect(Rect::from_min_size(bar.min, vec2(bar.width() * frac.clamp(0.0, 1.0), thick)), 0.0, fill);
 }
 
-/// A speed limit field (MB/s as typed); true when it changed.
-fn limit_field(ui: &mut Ui, r: Rect, salt: impl Hash + Copy, text: &mut String) -> bool {
+/// A speed limit field (MB/s as typed), `hint` in it while there is none; true when it changed.
+fn limit_field(ui: &mut Ui, r: Rect, salt: impl Hash + Copy, hint: &str, text: &mut String) -> bool {
     let id = ui.make_id(("limit", salt));
     // Its fill comes from the card, which this scope is not known to be on.
     let fill = ui.style().surface[2];
     let input = std::mem::replace(&mut ui.style_mut().input, fill);
-    let changed = ui.scope_at(r, ("limit-at", salt), |ui| TextEdit::new(text).id(id).width(r.width()).compact().lead(4.0).hint(tr("no_limit")).show(ui).changed);
+    let changed = ui.scope_at(r, ("limit-at", salt), |ui| TextEdit::new(text).id(id).width(r.width()).compact().lead(4.0).hint(hint).show(ui).changed);
     ui.style_mut().input = input;
     changed
 }
 
 /// "12,5" or "12.5" MB/s as bytes per second; anything else is no limit.
 fn mbps(text: &str) -> u64 {
-    (text.trim().replace(',', ".").parse::<f64>().unwrap_or(0.0).max(0.0) * 1_000_000.0) as u64
+    (text.trim().replace(',', ".").parse::<f64>().unwrap_or(0.0).max(0.0) * MB) as u64
 }
 
 fn file_name(path: &str) -> &str {
@@ -283,6 +303,16 @@ impl Task {
         }
     }
 
+    /// The highest speed on the graph, per second.
+    fn peak(&self) -> f32 {
+        self.speed.iter().copied().fold(0.0, f32::max)
+    }
+
+    /// `peak` in MB as the limit fields count; empty: none yet, or not measured in bytes.
+    fn peak_mb(&self) -> String {
+        if self.bytes() && self.peak() > 0.0 { format!("{:.1}", self.peak() as f64 / MB) } else { String::new() }
+    }
+
     /// The open conflicts: all ids, and the first `LISTED` in full.
     fn clashes(&self) -> (Vec<u64>, Vec<Clash>) {
         let v = self.progress.engine.conflicts.lock().unwrap_or_else(|e| e.into_inner());
@@ -308,9 +338,10 @@ impl Task {
 }
 
 impl Jobs {
-    /// The queue layout: more than one job, or none running.
+    /// The queue layout: more than one job, or one that waits. A job whose devices are
+    /// still looked up is about to start.
     fn wide(&self) -> bool {
-        self.tasks.len() > 1 || !self.tasks.iter().any(Task::live)
+        self.tasks.len() > 1 || !self.tasks.iter().any(|t| t.live() || t.route.is_some() && t.path.is_none())
     }
 
     fn window_title(&self, wide: bool) -> String {
@@ -332,15 +363,10 @@ impl Jobs {
                 return true;
             }
             let wide = self.wide();
-            if crate::chrome::title_bar(f, &self.window_title(wide)) {
+            if crate::chrome::put_away_bar(f, &self.window_title(wide)) {
                 self.window = false;
             }
-            if self.wide.is_some_and(|w| w != wide) {
-                let s = if wide { WIDE } else { NARROW };
-                f.request_size(vec2(s.0, s.1));
-            }
-            self.wide = Some(wide);
-            f.central_panel_m(guirust::Margins { left: 8.0, top: 0.0, right: 1.0, bottom: 8.0 }, |ui| {
+            f.central_panel_m(guirust::Margins { left: 1.0, top: 1.0, right: 1.0, bottom: 1.0 }, |ui| {
                 if ui.input().key_pressed(&Key::Named(NamedKey::Escape)) && !ui.memory().wants_keyboard() {
                     self.window = false;
                 }
@@ -353,10 +379,9 @@ impl Jobs {
             self.window = false;
         }
         if self.window && !self.tasks.is_empty() {
-            let size = if self.wide.unwrap_or_else(|| self.wide()) { WIDE } else { NARROW };
+            // Only where it opens: jobs that come and go do not resize it.
+            let size = if self.tasks.len() > 1 { WIDE } else { NARROW };
             f.show_viewport(VIEWPORT, ViewportOptions { title: tr("jobs").into(), size, min_size: Some((420.0, 260.0)), resizable: true, placement: if theme::l().popup_center { guirust::Placement::OverMain } else { guirust::Placement::Os }, decorations: false, modal: false, ..Default::default() });
-        } else {
-            self.wide = None;
         }
         false
     }
@@ -367,6 +392,8 @@ impl Jobs {
         if wide {
             self.overview(ui, &live, &mut todo);
         } else {
+            let (all, fill) = (ui.available_rect(), ui.style().surface[1]);
+            ui.painter().rect(all, 0.0, fill);
             ScrollArea::vertical().id("jobs_scroll").show(ui, |ui| cells(ui, 1, 1, |ui, _| card(ui, &mut self.tasks[0], Look::Single, &mut todo)));
         }
         for t in todo {
@@ -423,6 +450,8 @@ impl Jobs {
                 now.fixed = ui.cursor().y - top;
                 cols
             });
+            let spacing = ui.style().spacing.y;
+            ui.add_space(-spacing);
             if let Some(cols) = cols.inner {
                 let at = ui.make_id("jobs_reveal");
                 let mut area = ScrollArea::vertical().id("jobs_rows");
@@ -526,7 +555,7 @@ impl Jobs {
         } else {
             tr("not_started").into()
         };
-        hang(ui, (x0, x1), ("", Family::Proportional, c.text), &state, if over { c.warn } else { c.text_dim });
+        hang_held(ui, (x0, x1), ("", Family::Proportional, c.text), &state, if over { c.warn } else { c.text_dim }, Some(("state", &d.key)));
         track(ui, (x0, x1), if learned > 0.0 { (rate / learned) as f32 } else { 0.0 }, if over { c.warn } else { c.accent }, 3.0);
         let fixed = crate::volume::fixed(d.kind);
         let by_hand = matches!(d.limit, Limit::Hand(_));
@@ -609,7 +638,8 @@ impl Jobs {
         let c = theme::p();
         let lh = gfx::line_height(ui.painter());
         let w = ui.available_width();
-        let (left, right) = (ui.max_rect().left(), ui.max_rect().left() + w);
+        let left = ui.max_rect().left();
+        let right = left + w;
         let count = |s: State| self.tasks.iter().filter(|t| t.state() == s).count().to_string();
         let mut sum = trf("queue_summary", &[&self.tasks.len().to_string(), &count(State::Waiting), &count(State::Held)]);
         let ask = self.tasks.iter().filter(|t| t.conflicts() > 0).count();
@@ -617,13 +647,14 @@ impl Jobs {
             sum += &format!(", {}", trf("queue_to_decide", &[&ask.to_string()]));
         }
         // Header: fold arrow, title, counts; the two buttons at the right.
-        let bw = button_w(ui, tr("queue_start_all")) + button_w(ui, tr("queue_pause_all")) + ui.style().spacing.x;
+        let bw = button_w(ui, tr("queue_start_all")) + button_w(ui, tr("queue_pause_all")) + sc_api::look::control_gap(ui);
         let size = (fs() * 1.2).round();
         let tw = ui.painter().text_width(tr("queue_title"), size, Family::Strong);
         let sx = left + PAD + 20.0 + tw + 10.0;
         let lines = ui.wrap(&sum, fs(), (right - bw - 10.0 - sx).max(60.0));
-        let h = (lines.len() as f32 * lh + 14.0).max(ui.style().row_height + 10.0);
-        ui.add_space(4.0);
+        let bh = ui.style().row_height + 10.0;
+        let h = (lines.len() as f32 * lh + 14.0).max(bh);
+        let (under, top) = (ui.painter().mark(), ui.cursor().y);
         let r = ui.allocate(vec2(w, h));
         let line_y = r.top() + 7.0;
         if icon_button(ui, Rect::from_min_size(pos(left + PAD - 4.0, line_y + lh * 0.5 - 10.0), vec2(20.0, 20.0)), "queue_fold", if self.folded { Icon::Right } else { Icon::Down }, c.text_dim, "") {
@@ -634,9 +665,8 @@ impl Jobs {
         for (i, l) in lines.iter().enumerate() {
             gfx::text_top(ui.painter(), pos(sx, line_y + i as f32 * lh), l, c.text_dim);
         }
-        let bh = ui.style().row_height;
-        ui.scope_at(Rect::from_min_size(pos(right - bw, r.top() + 5.0), vec2(bw, bh)), "queue_buttons", |ui| {
-            sc_api::look::on_page(ui, |ui| ui.right_to_left(|ui| {
+        ui.scope_at(Rect::from_min_size(pos(right - bw, r.top()), vec2(bw, bh)), "queue_buttons", |ui| {
+            sc_api::look::of_height(ui, bh, |ui| ui.right_to_left(|ui| {
                 if button(ui, tr("queue_pause_all"), true) {
                     todo.push(Todo::PauseAll);
                 }
@@ -645,10 +675,17 @@ impl Jobs {
                 }
             }));
         });
+        let spacing = ui.style().spacing.y;
+        let end = |ui: &mut Ui| {
+            ui.add_space(-spacing);
+            behind(ui, under, Rect::from_min_max(pos(left, top), pos(left + w, ui.cursor().y)));
+            ui.add_space(theme::l().gap);
+        };
         if self.folded {
+            end(ui);
             return None;
         }
-        let cols = Cols::new(left, right, self.act_w(ui), limit_w(ui), w < STACK_W);
+        let cols = Cols::new(left, right, self.act_w(ui), limit_w(ui), ui.style().row_height, right - left < STACK_W);
         if !cols.stacked {
             let r = ui.allocate(vec2(w, lh + 6.0));
             let p = ui.painter();
@@ -660,6 +697,7 @@ impl Jobs {
             gfx::text_top(p, pos(cols.max.0, y), tr("queue_col_max"), c.text_dim);
             gfx::text_top(p, pos(cols.status.0, y), tr("queue_col_status"), c.text_dim);
         }
+        end(ui);
         Some(cols)
     }
 
@@ -714,18 +752,18 @@ impl Jobs {
 }
 
 /// A line that needs the user (`mark`: its colour, with a warning sign) or tells
-/// what happened: bold lead, wrapped text, an optional button at the right. True
+/// what happened: bold lead, wrapped text, an optional button at the right edge. True
 /// when the button was clicked.
 fn banner(ui: &mut Ui, mark: Option<Color>, lead: &str, text: &str, action: Option<&str>, salt: impl Hash) -> bool {
     let c = theme::p();
     let lh = gfx::line_height(ui.painter());
     let w = ui.available_width();
     let (left, right) = (ui.max_rect().left(), ui.max_rect().left() + w);
-    let bw = action.map_or(0.0, |b| button_w(ui, b) + 10.0);
+    let bw = action.map_or(0.0, |b| button_w(ui, b));
     let x0 = left + PAD + if mark.is_some() { 24.0 } else { 0.0 };
     let (under, top) = (ui.painter().mark(), ui.cursor().y);
     ui.add_space(6.0);
-    let r = hang(ui, (x0, right - PAD - bw), (lead, Family::Strong, mark.unwrap_or(c.accent_text())), text, c.text);
+    let r = hang(ui, (x0, right - bw - PAD), (lead, Family::Strong, mark.unwrap_or(c.accent_text())), text, c.text);
     let spacing = ui.style().spacing.y;
     ui.add_space(6.0 - spacing);
     let bottom = ui.cursor().y;
@@ -734,10 +772,9 @@ fn banner(ui: &mut Ui, mark: Option<Color>, lead: &str, text: &str, action: Opti
     if let Some(m) = mark {
         draw_icon(ui.painter(), pos(left + PAD + 8.0, r.top() + lh * 0.5), Icon::Warn, m);
     }
-    let bh = ui.style().row_height;
     let Some(b) = action else { return false };
-    let at = Rect::from_min_size(pos(right - PAD - bw + 10.0, ((top + bottom - bh) * 0.5).round()), vec2(bw - 10.0, bh));
-    ui.scope_at(at, ("banner", salt), |ui| button(ui, b, true))
+    let at = Rect::from_min_max(pos(right - bw, top), pos(right, bottom));
+    ui.scope_at(at, ("banner", salt), |ui| sc_api::look::of_height(ui, at.height(), |ui| button(ui, b, true)))
 }
 
 /// One running job: what it does, the file in work, its speed over the last minute
@@ -773,24 +810,23 @@ fn card(ui: &mut Ui, t: &mut Task, look: Look, todo: &mut Vec<Todo>) {
     if engine {
         if look != Look::Tiny {
             ui.add_space(4.0);
-            bar_row(ui, (x0, x1), file_name(&current), ld(&e.file_done) as f32 / ld(&e.file_total).max(1) as f32, fill, thick);
+            bar_row(ui, (x0, x1), ("file", t.id), file_name(&current), ld(&e.file_done) as f32 / ld(&e.file_total).max(1) as f32, fill, thick);
         }
         if look == Look::Single {
             ui.add_space(4.0);
-            bar_row(ui, (x0, x1), &items_text(t), t.frac(), fill, thick);
+            bar_row(ui, (x0, x1), ("items", t.id), &items_text(t), t.frac(), fill, thick);
         }
     } else if look != Look::Tiny || !t.bytes() {
         ui.add_space(4.0);
-        bar_row(ui, (x0, x1), file_name(&current), t.frac(), fill, thick);
+        bar_row(ui, (x0, x1), ("file", t.id), file_name(&current), t.frac(), fill, thick);
     }
     if !t.bytes() {
         not_deleted(ui, (x0, x1), t, look);
     }
     if t.bytes() {
-        let peak = t.speed.iter().copied().fold(0.0_f32, f32::max);
         if look != Look::Tiny {
             ui.add_space(6.0);
-            hang(ui, (x0, x1), ("", Family::Proportional, c.text), &trf("graph_max", &[&format!("{}/s", t.amount(peak as f64))]), c.text_dim);
+            hang(ui, (x0, x1), ("", Family::Proportional, c.text), &trf("graph_max", &[&format!("{}/s", t.amount(t.peak() as f64))]), c.text_dim);
         }
         let h = match look {
             Look::Single => 130.0,
@@ -812,7 +848,7 @@ fn card(ui: &mut Ui, t: &mut Task, look: Look, todo: &mut Vec<Todo>) {
     let lh = gfx::line_height(ui.painter());
     let (lw, aw) = (strong_w(ui.painter(), &left), gfx::width(ui.painter(), &amount));
     // Side by side while both fit; else the amount goes under the time.
-    let two = lw + aw + 10.0 > x1 - x0;
+    let two = held(ui, ("left", t.id), x1 - x0, if lw + aw + 10.0 > x1 - x0 { 2 } else { 1 }) == 2;
     let r = ui.allocate(vec2(ui.available_width(), if two { lh * 2.0 } else { lh }));
     strong(ui.painter(), pos(x0, r.top()), &left, c.text);
     gfx::text_top(ui.painter(), if two { pos(x0, r.top() + lh) } else { pos(x1 - aw, r.top()) }, &amount, c.text_dim);
@@ -823,7 +859,7 @@ fn card(ui: &mut Ui, t: &mut Task, look: Look, todo: &mut Vec<Todo>) {
         let gap = ui.style().spacing.x;
         let mut bw = button_w(ui, tr("abort"));
         if t.pausable() {
-            bw += button_w(ui, &sources) + button_w(ui, pause) + gap * 2.0;
+            bw += button_w(ui, &sources) + button_w(ui, pause) + sc_api::look::control_gap(ui) * 2.0;
         }
         // The limit at the left, the buttons at the right; on two lines if they do not fit on one.
         let left_w = if engine { gfx::width(ui.painter(), tr("job_max_speed")) + limit_w(ui) + gfx::width(ui.painter(), "MB/s") + gap * 3.0 } else { 0.0 };
@@ -834,7 +870,7 @@ fn card(ui: &mut Ui, t: &mut Task, look: Look, todo: &mut Vec<Todo>) {
             limit_ui(ui, r, t);
             ui.label_dim("MB/s");
         };
-        let one = left_w + bw <= x1 - x0;
+        let one = left_w + bw <= x1 + PAD - x0;
         if engine && !one {
             ui.horizontal(|ui| {
                 ui.add_space(PAD);
@@ -847,7 +883,6 @@ fn card(ui: &mut Ui, t: &mut Task, look: Look, todo: &mut Vec<Todo>) {
                 limit(ui, t);
             }
             ui.right_to_left(|ui| {
-                ui.add_space(PAD);
                 // Abort: the job stops at once and removes its half-written file.
                 if button(ui, tr("abort"), true) {
                     todo.push(Todo::Cancel(t.id));
@@ -900,15 +935,16 @@ fn items_text(t: &Task) -> String {
 }
 
 /// The job's own speed limit field, kept in step with the engine while not edited
-/// (the preference sets the start value).
+/// (the preference sets the start value). Without a limit it shows the graph's peak.
 fn limit_ui(ui: &mut Ui, r: Rect, t: &mut Task) {
     let e = &t.progress.engine;
     let id = ui.make_id(("limit", t.id));
     if !ui.memory().has_focus(id) && mbps(&t.limit_text) != e.limit.load(Ordering::Relaxed) {
-        let mb = e.limit.load(Ordering::Relaxed) as f64 / 1_000_000.0;
+        let mb = e.limit.load(Ordering::Relaxed) as f64 / MB;
         t.limit_text = if mb > 0.0 { format!("{mb}") } else { String::new() };
     }
-    if limit_field(ui, r, t.id, &mut t.limit_text) {
+    let peak = t.peak_mb();
+    if limit_field(ui, r, t.id, if peak.is_empty() { tr("no_limit") } else { &peak }, &mut t.limit_text) {
         e.limit.store(mbps(&t.limit_text), Ordering::Relaxed);
     }
 }
@@ -967,26 +1003,26 @@ struct Cols {
     size: f32,
     max: (f32, f32),
     status: (f32, f32),
-    /// Left edge of the two buttons.
-    btn: f32,
+    /// Left edges of the two buttons; the second ends at the right edge.
+    btn: [f32; 2],
 }
 
 impl Cols {
-    const BTN: f32 = 60.0;
-
-    fn new(left: f32, right: f32, act_w: f32, limit: f32, stacked: bool) -> Cols {
-        let (act, btn) = (left + PAD, right - PAD - Self::BTN);
+    /// `ctl`: width of a button.
+    fn new(left: f32, right: f32, act_w: f32, limit: f32, ctl: f32, stacked: bool) -> Cols {
+        let (act, both) = (left + PAD, [right - ctl * 2.0 - 1.0, right - ctl]);
+        let btn = both[0];
         if stacked {
             let mid = ((act + act_w + right - PAD) * 0.5).round();
             let size = act + act_w + 70.0;
-            return Cols { stacked, act, from: (act + act_w, mid - 6.0), to: (mid + 6.0, right - PAD), size, max: (size + 12.0, size + 12.0 + limit), status: (size + 24.0 + limit, btn - 8.0), btn };
+            return Cols { stacked, act, from: (act + act_w, mid - 6.0), to: (mid + 6.0, right - PAD), size, max: (size + 12.0, size + 12.0 + limit), status: (size + 24.0 + limit, btn - 8.0), btn: both };
         }
         let status = (btn - 150.0, btn - 8.0);
         let max = (status.0 - 12.0 - limit, status.0 - 12.0);
         let size = max.0 - 12.0;
         let flex = (act + act_w, size - 84.0);
         let mid = ((flex.0 + flex.1) * 0.5).round();
-        Cols { stacked, act, from: (flex.0, mid - 6.0), to: (mid + 6.0, flex.1), size, max, status, btn }
+        Cols { stacked, act, from: (flex.0, mid - 6.0), to: (mid + 6.0, flex.1), size, max, status, btn: both }
     }
 }
 
@@ -1049,7 +1085,10 @@ fn row(ui: &mut Ui, cols: &Cols, t: &mut Task, status: &str, hot: bool, todo: &m
     if t.retry.is_some() {
         let r = Rect::from_min_max(pos(cols.max.0, cy(y2) - ctl * 0.5), pos(cols.max.1, cy(y2) + ctl * 0.5));
         limit_ui(ui, r, t);
+    } else {
+        gfx::text_top(&p, pos(cols.max.0 + 4.0, y2), &t.peak_mb(), c.text_dim);
     }
+    let tall = |x: f32| Rect::from_min_size(pos(x, y2 - inset), vec2(ctl, lh + inset * 2.0));
     if st != State::Ask && t.pausable() {
         let (icon, tip) = match st {
             State::Running => (Icon::Pause, "pause"),
@@ -1057,11 +1096,11 @@ fn row(ui: &mut Ui, cols: &Cols, t: &mut Task, status: &str, hot: bool, todo: &m
             State::Held if t.work.is_some() => (Icon::Play, "queue_start"),
             _ => (Icon::Play, "resume"),
         };
-        if icon_box(ui, square(cols.btn, y2, ctl), ("toggle", t.id), icon, c.text, tr(tip)) {
+        if icon_box(ui, tall(cols.btn[0]), ("toggle", t.id), icon, c.text, tr(tip)) {
             t.toggle();
         }
     }
-    if icon_box(ui, square(cols.btn + Cols::BTN - ctl, y2, ctl), ("cancel", t.id), Icon::Cross, c.text, tr(if t.work.is_some() { "queue_remove" } else { "abort" })) {
+    if icon_box(ui, tall(cols.btn[1]), ("cancel", t.id), Icon::Cross, c.text, tr(if t.work.is_some() { "queue_remove" } else { "abort" })) {
         todo.push(Todo::Cancel(t.id));
     }
 }
@@ -1131,7 +1170,7 @@ fn sub(ui: &mut Ui, t: &mut Task) {
         let fx = sx + pct_w + 10.0;
         gfx::text_top(&p, pos(fx + field + 6.0, y), "MB/s", c.text_dim);
         let fr = Rect::from_min_max(pos(fx, y + lh * 0.5 - ctl * 0.5), pos(fx + field, y + lh * 0.5 + ctl * 0.5));
-        if limit_field(ui, fr, (t.id, i), &mut t.item_limits[i]) {
+        if limit_field(ui, fr, (t.id, i), tr("no_limit"), &mut t.item_limits[i]) {
             e.set_root_limit(i, mbps(&t.item_limits[i]));
         }
     }
@@ -1456,6 +1495,64 @@ mod tests {
         end(h, &stop);
     }
 
+    /// Its one window button puts the window away: the job goes on, and one that joins
+    /// it does not bring the window back. The first job opens it.
+    #[test]
+    fn the_window_is_put_away() {
+        let stop = Arc::new(AtomicBool::new(false));
+        let one: &[(&str, Kind)] = &[("view-away-r", Kind::Hdd)];
+        let mut h = host(&[one], &stop);
+        h.viewport_text_rects(VIEWPORT, NARROW, tr("abort"));
+        h.viewport_click(VIEWPORT, NARROW, pos(NARROW.0 - 20.0, 12.0));
+        h.step();
+        assert!(!h.app.0.window);
+        assert_eq!(states(&h), [State::Running]);
+        h.app.0.add(JobKind::Copy, "y".into(), None, |_| Ok(()));
+        h.app.0.placed();
+        assert!(!h.app.0.window);
+        end(h, &stop);
+        let mut jobs = Jobs::default();
+        jobs.add(JobKind::Copy, "x".into(), None, |_| Ok(()));
+        jobs.placed();
+        assert!(jobs.window);
+    }
+
+    /// Long and short file names take turns: what is under them stays in place.
+    #[test]
+    fn file_names_move_no_bar() {
+        let stop = Arc::new(AtomicBool::new(false));
+        let mut h = host(&[&[("view-name-r", Kind::Hdd)]], &stop);
+        h.app.0.tasks[0].progress.engine.files_total.store(9, Ordering::Relaxed);
+        let mut y = |name: &str| {
+            *h.app.0.tasks[0].progress.current.lock().unwrap() = name.into();
+            h.viewport_texts(VIEWPORT, NARROW);
+            let items = items_text(&h.app.0.tasks[0]);
+            h.viewport_text_rects(VIEWPORT, NARROW, &items)[0].top()
+        };
+        let (short, long) = (y("a.txt"), y(&"long name ".repeat(20)));
+        assert!(long > short, "a long name wraps");
+        assert_eq!([y("b.txt"), y(&"long name ".repeat(12)), y("")], [long; 3]);
+        end(h, &stop);
+    }
+
+    /// Without a limit the "Max." column tells the graph's peak, also for a job that
+    /// takes no limit; a typed limit replaces it.
+    #[test]
+    fn the_peak_stands_for_no_limit() {
+        let stop = Arc::new(AtomicBool::new(false));
+        let mut h = host(&[&[("view-peak-r", Kind::Hdd)], &[("view-peak-s", Kind::Hdd)]], &stop);
+        assert!(h.viewport_texts(VIEWPORT, WIDE).iter().any(|t| t == tr("no_limit")));
+        for (t, mb) in h.app.0.tasks.iter_mut().zip([64.0, 32.0]) {
+            t.speed = [mb * 0.5, mb, mb * 0.75].map(|v| (v * MB) as f32).into();
+        }
+        h.app.0.tasks[1].retry = None;
+        let shown = |h: &mut Harness<Host>, t: &str| h.viewport_texts(VIEWPORT, WIDE).iter().any(|x| x == t);
+        assert!(shown(&mut h, "64.0") && shown(&mut h, "32.0"));
+        h.app.0.tasks[0].progress.engine.limit.store(mbps("7"), Ordering::Relaxed);
+        assert!(shown(&mut h, "7") && !shown(&mut h, "64.0"));
+        end(h, &stop);
+    }
+
     /// Review scrolls the table to the job that asks.
     #[test]
     fn review_scrolls_to_the_job() {
@@ -1490,7 +1587,6 @@ mod tests {
         std::fs::create_dir_all(&out).unwrap();
         crate::i18n::load("en");
         const GB: u64 = 1 << 30;
-        const MB: f64 = (1 << 20) as f64;
         let nvme = ("view-pic-d", Kind::Nvme);
         // (from, to, target, file, its part done, items done, items, GB, part done, MB/s)
         type Job = (&'static str, &'static str, (&'static str, Kind), &'static str, f64, u64, u64, u64, f64, f64);
@@ -1559,8 +1655,8 @@ mod tests {
 
     #[test]
     fn speed_limit_text() {
-        assert_eq!(mbps("12,5"), 12_500_000);
-        assert_eq!(mbps(" 3 "), 3_000_000);
+        assert_eq!(mbps("12,5"), 12_800 << 10);
+        assert_eq!(mbps(" 3 "), 3 << 20);
         assert_eq!(mbps("x"), 0);
         assert_eq!(mbps("-4"), 0);
         assert_eq!(file_name(r"C:\a\b.txt"), "b.txt");

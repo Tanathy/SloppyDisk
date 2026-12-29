@@ -1,5 +1,19 @@
 # Release notes
 
+## 0.94a
+
+2026-12-29
+
+- Disk cloning shows both disks as a map of blocks while it runs: free, waiting, copied, verified, faulty. It can be paused, can put the machine to sleep or shut it down when done, and saves a report.
+- The file operations window has one button, which puts it away; the job goes on in the toolbar. A delete no longer opens the window, and a new job does not bring it back or resize it.
+- Progress bars stay in place when the file names change length.
+- Max. MB/s shows the peak of the graph while no limit is set, for packing and unpacking too. A speed limit now counts MB the way the graph does.
+- The vertical scroll bar takes no room. It appears over the content near the right edge.
+- One pixel between cards, buttons and the edge of the window, in every window but the main one.
+- Tool windows can no longer be minimized to a stub above the taskbar.
+- The file list no longer jumps back to the cursor when the folder is reread during scrolling.
+- Linux: the app talks to Wayland and X11 with its own code. The program is a quarter smaller, and `libxkbcommon-x11` is no longer needed.
+
 ## 0.93a
 
 2026-12-26

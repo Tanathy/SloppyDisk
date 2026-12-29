@@ -1043,8 +1043,7 @@ impl View {
         let sources = self.sources();
         if sources.is_empty() {
             if let Err(e) = &self.disk {
-                ui.add_space(look::GAP);
-                ui.label_wrapped(e);
+                look::strip(ui, |ui| ui.label_wrapped(e));
             }
             return;
         }
@@ -1237,8 +1236,7 @@ impl View {
 
     fn results_tab(&mut self, ui: &mut Ui) {
         let Some(run) = &self.run else {
-            ui.add_space(look::GAP);
-            ui.label(tr("rec_no_results"));
+            look::strip(ui, |ui| ui.label(tr("rec_no_results")));
             return;
         };
         let (job, session) = (run.job.clone(), run.session);
@@ -1249,7 +1247,6 @@ impl View {
         let ctrl = ui.input().mods.ctrl;
         let fmt = sc_api::host().fmt_size;
         let pal = sc_api::palette();
-        ui.add_space(look::GAP);
         let s = lock(&job.store);
         let flat = self.flat();
         let here = if flat { tr("rec_search_all").to_string() } else { format!("\\{}", s.path(self.cwd).join("\\")) };
@@ -1328,6 +1325,7 @@ impl View {
         let tree_h = if side { list_h + st.row_height } else { 200.0 };
         let gap = sc_api::layout().gap;
         let area = ui.allocate(vec2(w, if side { tree_h } else { tree_h + gap + list_h + st.row_height }));
+        look::follow(ui);
         let tree_r = Rect::from_min_size(area.min, vec2(tree_w, tree_h));
         let list_r = if side {
             Rect::from_min_max(pos(tree_r.right() + gap, area.top()), area.max)
@@ -1387,7 +1385,7 @@ impl View {
                 _ => {}
             }
         }
-        look::on_page(ui, |ui| ui.horizontal(|ui| {
+        look::bar(ui, |ui| {
             if up && ui.button(tr("rec_up")).clicked {
                 self.go_up(&job);
             }
@@ -1400,10 +1398,10 @@ impl View {
             if ui.button(tr("rec_open_panel")).clicked {
                 self.out = Some(Outcome::Navigate(vfs::path_of(session, &lock(&job.store).path(self.cwd))));
             }
-        }));
+        });
         if (files == 0 || job.deep) && !busy {
             if let Some(e) = lock(&job.error).as_deref() {
-                ui.label_wrapped(e);
+                look::strip(ui, |ui| ui.label_wrapped(e));
             }
         }
         self.preview_ui(ui, &job);
@@ -1520,13 +1518,11 @@ impl View {
         let fmt = sc_api::host().fmt_size;
         let (size, scheme, disk_facts) = match &self.disk {
             Err(e) => {
-                ui.add_space(look::GAP);
-                ui.label_wrapped(e);
+                look::strip(ui, |ui| ui.label_wrapped(e));
                 return;
             }
             Ok(d) => (d.size, d.scheme, d.facts.clone()),
         };
-        ui.add_space(look::GAP);
         look::card(ui, |ui| {
             field(ui, tr("rec_scheme"), |ui| look::value(ui, if scheme.is_empty() { tr("rec_no_table") } else { scheme }));
             for (k, v) in &disk_facts {
@@ -1581,9 +1577,9 @@ impl View {
         }
         if let Some(s) = self.search.clone().filter(|_| !busy) {
             if let Some(e) = lock(&s.error).as_deref() {
-                ui.label_wrapped(e);
+                look::strip(ui, |ui| ui.label_wrapped(e));
             } else if self.lost().is_empty() {
-                ui.label_wrapped(tr("rec_no_lost"));
+                look::strip(ui, |ui| ui.label_wrapped(tr("rec_no_lost")));
             }
         }
         if search && busy {
@@ -1602,14 +1598,13 @@ impl View {
                 let deep = ui.button(tr("rec_deep")).clicked;
                 (ui.button(tr("rec_quick")).clicked, deep)
             };
-            let buttons = [tr("rec_deep"), tr("rec_quick")].iter().map(|t| ui.text_size(&(*t).into()).0 + ui.style().padding.x * 2.0 + ui.style().spacing.x).sum::<f32>();
-            // Strong and larger than the texts of the page.
-            let title_w = ui.text_size(&RichText::new(title.as_str()).size((ui.style().font_size * 1.2).round()).strong()).0;
-            let (quick, deep) = if title_w + buttons <= ui.available_width() {
+            let buttons = [tr("rec_deep"), tr("rec_quick")].iter().map(|t| ui.text_size(&(*t).into()).0 + ui.style().padding.x * 2.0 + look::control_gap(ui)).sum::<f32>();
+            let title_w = ui.text_size(&RichText::new(title.as_str()).strong()).0;
+            let (quick, deep) = if title_w + buttons + look::GAP <= ui.available_width() - look::INSET {
                 look::heading(ui, &title, actions)
             } else {
                 look::heading(ui, &title, |_| {});
-                look::on_page(ui, |ui| ui.horizontal(actions))
+                look::heading_line(ui, actions)
             };
             let mut open = None;
             look::card(ui, |ui| {
@@ -1849,10 +1844,8 @@ impl Pane for View {
         }
         let found = self.run.as_ref().map_or(0, |r| lock(&r.job.store).files);
         let results = trf("rec_tab_results", &[&found.to_string()]);
-        ScrollArea::vertical().id("rec").show(ui, |ui| {
+        look::scroll(ui, "rec", |ui| {
             self.disk_picker(ui);
-            let gap = look::GAP - ui.style().spacing.y;
-            ui.add_space(gap);
             look::tabs(ui, "rec_tabs", &mut self.tab, &[tr("rec_tab_scan"), &results, tr("rec_tab_parts"), tr("rec_tab_surface")]);
             match self.tab {
                 0 => self.scan_tab(ui),
@@ -1967,7 +1960,7 @@ fn sector_map(ui: &mut Ui, job: &Job, done: u64) {
 /// Width of each of three combo boxes that show any of `texts` whole, and whether the three
 /// fit beside each other; if not, each takes a line.
 fn thirds(ui: &Ui, texts: &[String]) -> (f32, bool) {
-    let (room, gap) = (ui.available_width(), ui.style().spacing.x);
+    let (room, gap) = (ui.available_width(), look::control_gap(ui));
     let third = ((room - gap * 2.0) / 3.0).floor();
     let texts: Vec<&str> = texts.iter().map(String::as_str).collect();
     if look::combo_width(ui, &texts, 0.0) <= third { (third, true) } else { (room, false) }
@@ -1982,7 +1975,7 @@ fn field<R>(ui: &mut Ui, label: &str, f: impl FnOnce(&mut Ui) -> R) -> R {
 /// A long reason wraps on its own line instead of running off the row.
 fn msg_row(ui: &mut Ui, msg: &str) {
     if !msg.is_empty() {
-        ui.label_wrapped(msg);
+        look::strip(ui, |ui| ui.label_wrapped(msg));
     }
 }
 
@@ -2054,7 +2047,7 @@ fn table_box(ui: &mut Ui, salt: &str, rows: usize, f: impl FnOnce(&mut Ui)) {
     let h = (rows + 1) as f32 * st.table_row_height + st.spacing.y + st.scrollbar_width.max(2.0) + 2.0;
     let r = ui.allocate(vec2(ui.available_width(), h));
     ui.scope_at(r, salt, |ui| look::card_fill(ui, 0.0, 0.0, f));
-    ui.add_space(st.tile_gap - st.spacing.y);
+    look::follow(ui);
 }
 
 #[cfg(test)]

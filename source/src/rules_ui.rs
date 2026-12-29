@@ -47,7 +47,7 @@ const ANSWERS: [Do; 4] = [Do::Ask, Do::Overwrite, Do::Skip, Do::Rename];
 fn widths(ui: &Ui, room: f32, rows: &[&str], cols: &[&str], answers: &[&str]) -> (f32, f32) {
     let (sp, pad) = (ui.style().spacing.x, ui.style().padding.x);
     let w = |s: &&str| crate::gfx::width(ui.painter(), s).ceil();
-    let cell = cols.iter().map(w).fold(look::combo_width(ui, answers, 92.0), f32::max);
+    let cell = cols.iter().map(|s| w(s) + ui.style().input_padding.x).fold(look::combo_width(ui, answers, 92.0), f32::max);
     let least = rows.iter().map(w).fold(60.0, f32::max) + pad;
     let cell = cell.min((room - least) / 3.0 - sp).max(40.0);
     ((LABEL_W + pad - sp).min(room - 3.0 * (cell + sp)).max(60.0), cell)
@@ -59,6 +59,13 @@ fn side(ui: &mut Ui, text: &str, w: f32) {
     let h = ui.style().row_height;
     let r = ui.allocate(guirust::geom::vec2(w, h));
     crate::gfx::text_left(ui.painter(), r.left() + ui.style().padding.x, r.center().y, text, crate::theme::p().text);
+}
+
+/// A text of a grid cell, in line with those of the combo boxes.
+fn cell_text(ui: &mut Ui, text: &str, w: f32) {
+    let h = ui.style().row_height;
+    let r = ui.allocate(guirust::geom::vec2(w, h));
+    crate::gfx::text_left(ui.painter(), r.left() + ui.style().input_padding.x, r.center().y, text, crate::theme::p().text_dim);
 }
 
 fn grid_ui(ui: &mut Ui, salt: &str, g: &mut Grid) -> bool {
@@ -73,11 +80,13 @@ fn grid_ui(ui: &mut Ui, salt: &str, g: &mut Grid) -> bool {
     let cols = [tr("larger"), tr("smaller"), tr("same_size")];
     let rows = [tr("newer"), tr("older"), tr("same_date")];
     let room = ui.available_width() - ui.style().padding.x;
+    let gap = look::control_gap(ui);
+    let spacing = std::mem::replace(&mut ui.style_mut().spacing.x, gap);
     let (side_w, cell_w) = widths(ui, room, &rows, &[cols[0], cols[1], cols[2], tr("rule_compare")], &ANSWERS.map(do_label));
     ui.grid(&format!("{salt}_grid"), |ui| {
         side(ui, "", side_w);
         for c in cols {
-            ui.label_dim(c);
+            cell_text(ui, c, cell_w);
         }
         ui.end_row();
         for (r, row) in rows.iter().enumerate() {
@@ -85,7 +94,7 @@ fn grid_ui(ui: &mut Ui, salt: &str, g: &mut Grid) -> bool {
             for (c, cell) in g.cells[r].iter_mut().enumerate() {
                 if r == 2 && c == 2 {
                     // Same date and size: content is compared; equal files are skipped.
-                    ui.label_dim(tr("rule_compare"));
+                    cell_text(ui, tr("rule_compare"), cell_w);
                     continue;
                 }
                 let id = format!("{salt}_{r}_{c}");
@@ -98,12 +107,12 @@ fn grid_ui(ui: &mut Ui, salt: &str, g: &mut Grid) -> bool {
             ui.end_row();
         }
     });
+    ui.style_mut().spacing.x = spacing;
     changed
 }
 
 pub fn rules_ui(ui: &mut Ui, book: &mut RuleBook) -> bool {
     let mut changed = false;
-    ui.add_space(look::GAP);
     look::card(ui, |ui| {
         ui.form_row(tr("rule_set"), LABEL_W, |ui| {
             let w = ui.available_width().min(320.0);
@@ -319,7 +328,7 @@ mod tests {
                     let (side, cell) = widths(ui, 525.0, &r, &c, &a);
                     let w = |s: &&str| crate::gfx::width(ui.painter(), s);
                     assert!(look::combo_width(ui, &a, 0.0) <= cell + 0.5, "{code}: an answer is cut");
-                    assert!(c.iter().all(|s| w(s) <= cell + 0.5), "{code}: a column name sticks out");
+                    assert!(c.iter().all(|s| w(s) + ui.style().input_padding.x <= cell + 0.5), "{code}: a column name sticks out");
                     assert!(r.iter().all(|s| w(s) + ui.style().padding.x <= side + 0.5), "{code}: a row name sticks out");
                 }
             });

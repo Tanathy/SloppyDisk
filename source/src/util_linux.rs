@@ -165,6 +165,12 @@ pub fn launch(file: &Path, args: &str, dir: &Path, _show: u8, admin: bool) -> Re
     detach(&mut c).map_err(|e| format!("{}: {e}", file.display()))
 }
 
+/// Sleep or shutdown, as systemd and its inhibitors allow it.
+pub fn power(p: sc_api::Power) -> std::io::Result<()> {
+    let out = Command::new("systemctl").arg(if p == sc_api::Power::Off { "poweroff" } else { "suspend" }).output()?;
+    if out.status.success() { Ok(()) } else { Err(std::io::Error::other(String::from_utf8_lossy(&out.stderr).trim().to_string())) }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

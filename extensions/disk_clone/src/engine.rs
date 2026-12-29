@@ -24,6 +24,14 @@ pub struct Stretch {
     pub used: Vec<Range<u64>>,
 }
 
+/// So many bytes from one place of the source to one of the target.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct Run {
+    pub from: u64,
+    pub to: u64,
+    pub len: u64,
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Phase {
     Copy,
@@ -45,6 +53,12 @@ pub enum Step {
 pub trait Watch: Sync {
     fn step(&self, _: Step) {}
     fn at(&self, phase: Phase, done: u64, total: u64);
+    /// All that will be copied, in this order, before the first of it is.
+    fn laid(&self, _: Vec<Run>) {}
+    /// `len` bytes from `at`, counted as `done` is, are lost.
+    fn fault(&self, _: Phase, _at: u64, _len: u64) {}
+    /// Comes back when the work may go on.
+    fn rest(&self) {}
     fn stopped(&self) -> bool;
 }
 
@@ -145,12 +159,25 @@ fn blocks(stretches: &[Stretch], unit: u64) -> Vec<Block> {
     v
 }
 
+/// `blocks` with those in one that follow each other on both disks.
+fn runs(blocks: &[Block]) -> Vec<Run> {
+    let mut v: Vec<Run> = Vec::new();
+    for b in blocks {
+        match v.last_mut() {
+            Some(r) if r.from + r.len == b.from && r.to + r.len == b.to => r.len += b.len as u64,
+            _ => v.push(Run { from: b.from, to: b.to, len: b.len as u64 }),
+        }
+    }
+    v
+}
+
 /// Err: it was stopped, a disk went away or the target could not be written; the target is
 /// then of no use.
 pub fn copy(src: &mut dyn Disk, dst: &mut dyn Disk, stretches: &[Stretch], verify: bool, watch: &dyn Watch) -> io::Result<Report> {
     let mut blocks = blocks(stretches, src.sector().max(dst.sector()) as u64);
     let total: u64 = blocks.iter().map(|b| b.len as u64).sum();
     let mut report = Report { verified: verify, ..Default::default() };
+    watch.laid(runs(&blocks));
     watch.at(Phase::Copy, 0, total);
 
     std::thread::scope(|scope| -> io::Result<()> {
@@ -159,10 +186,17 @@ pub fn copy(src: &mut dyn Disk, dst: &mut dyn Disk, stretches: &[Stretch], verif
         let (src, unread) = (&mut *src, &mut report.unread);
         let list: Vec<(u64, usize)> = blocks.iter().map(|b| (b.from, b.len as usize)).collect();
         scope.spawn(move || {
+            let mut done = 0;
             for (at, len) in list {
                 let mut buf = empty.try_recv().unwrap_or_default();
                 buf.resize(len, 0);
-                let r = read(src, at, &mut buf, unread, watch).map(|()| buf);
+                let mut bad = Vec::new();
+                let r = read(src, at, &mut buf, &mut bad, watch).map(|()| buf);
+                for b in bad {
+                    watch.fault(Phase::Copy, done + b.start - at, b.end - b.start);
+                    add(unread, b);
+                }
+                done += len as u64;
                 let last = r.is_err();
                 // Nobody takes it: the writing has ended.
                 if full.send(r).is_err() || last {
@@ -171,6 +205,7 @@ pub fn copy(src: &mut dyn Disk, dst: &mut dyn Disk, stretches: &[Stretch], verif
             }
         });
         for b in &mut blocks {
+            watch.rest();
             if watch.stopped() {
                 return Err(stop());
             }
@@ -190,6 +225,7 @@ pub fn copy(src: &mut dyn Disk, dst: &mut dyn Disk, stretches: &[Stretch], verif
 
     let (mut done, mut buf) = (0, Vec::new());
     for b in &blocks {
+        watch.rest();
         if watch.stopped() {
             return Err(stop());
         }
@@ -200,6 +236,7 @@ pub fn copy(src: &mut dyn Disk, dst: &mut dyn Disk, stretches: &[Stretch], verif
             let again = crc32fast::hash(&buf) == b.sum && dst.write(b.to, &buf).and_then(|()| dst.flush()).is_ok() && same(dst, b, &mut buf)?;
             if !again {
                 add(&mut report.differs, b.to..b.to + b.len as u64);
+                watch.fault(Phase::Verify, done, b.len as u64);
             }
         }
         done += b.len as u64;
@@ -227,12 +264,20 @@ mod tests {
         done: AtomicU64,
         /// Stops once so much is copied.
         until: Option<u64>,
+        laid: std::sync::Mutex<Vec<Run>>,
+        faults: std::sync::Mutex<Vec<(Phase, u64, u64)>>,
     }
 
     impl Watch for Quiet {
         fn at(&self, _: Phase, done: u64, total: u64) {
             assert!(done <= total);
             self.done.store(done, Relaxed);
+        }
+        fn laid(&self, r: Vec<Run>) {
+            *self.laid.lock().unwrap() = r;
+        }
+        fn fault(&self, p: Phase, at: u64, len: u64) {
+            self.faults.lock().unwrap().push((p, at, len));
         }
         fn stopped(&self) -> bool {
             self.until.is_some_and(|u| self.done.load(Relaxed) >= u)
@@ -311,7 +356,9 @@ mod tests {
         let (mut a, mut b) = (noise(8 * MB), Mem::new(8 * MB, 4096));
         // The parts touch once they are on the target's sectors: nothing goes twice.
         let s = [Stretch { from: MB, to: 2 * MB, len: 5 * MB, used: vec![0..1000, 5000..9000, 3 * MB..5 * MB] }];
-        let r = copy(&mut a, &mut b, &s, true, &Quiet::default()).unwrap();
+        let w = Quiet::default();
+        let r = copy(&mut a, &mut b, &s, true, &w).unwrap();
+        assert_eq!(*w.laid.lock().unwrap(), [Run { from: MB, to: 2 * MB, len: 12288 }, Run { from: 4 * MB, to: 5 * MB, len: 2 * MB }]);
         assert_eq!((r.copied, r.whole(), r.verified), (12288 + 2 * MB, true, true));
         let (at, n) = (2 * MB as usize, MB as usize);
         assert_eq!(b.data[at..at + 12288], a.data[n..n + 12288]);
@@ -324,6 +371,12 @@ mod tests {
         let mut a = Hurt::new(noise(3 * MB));
         a.bad = vec![5, 6, 3000];
         let mut b = Mem::new(3 * MB, 512);
+        // Told where they are among what is copied, not on the disk.
+        let s = vec![Stretch { from: 0, to: 0, len: 3 * MB, used: vec![0..MB / 2, MB..3 * MB] }];
+        let w = Quiet::default();
+        copy(&mut a, &mut Mem::new(3 * MB, 512), &s, false, &w).unwrap();
+        assert_eq!(*w.faults.lock().unwrap(), [(Phase::Copy, 5 * 512, 1024), (Phase::Copy, 3000 * 512 - MB / 2, 512)]);
+        a.tries.clear();
         let r = copy(&mut a, &mut b, &whole(3 * MB), true, &Quiet::default()).unwrap();
         assert_eq!(r.unread, [5 * 512..7 * 512, 3000 * 512..3001 * 512]);
         assert!(!r.whole() && r.differs.is_empty());
@@ -340,8 +393,10 @@ mod tests {
         for (times, differs) in [(1, vec![]), (9, std::iter::once(MB..2 * MB).collect())] {
             let mut b = Hurt::new(Mem::new(3 * MB, 512));
             b.spoils = (MB + 77, times);
-            let r = copy(&mut a, &mut b, &whole(3 * MB), true, &Quiet::default()).unwrap();
+            let w = Quiet::default();
+            let r = copy(&mut a, &mut b, &whole(3 * MB), true, &w).unwrap();
             assert_eq!(r.differs, differs);
+            assert_eq!(*w.faults.lock().unwrap(), differs.iter().map(|d| (Phase::Verify, d.start, d.end - d.start)).collect::<Vec<_>>());
             assert_eq!(b.disk.data == a.data, differs.is_empty());
         }
     }

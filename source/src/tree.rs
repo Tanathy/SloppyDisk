@@ -228,7 +228,7 @@ impl Tree {
         let mut open = true;
         let mut go = false;
         sc_api::look::dialog(ui, Window::new(tr("tree_title")).id("tree_window").detached(crate::detached()).open(&mut open).width(480.0), |ui| {
-            if let Out::Go(p) = self.body(ui, hidden, 420.0, true) {
+            if let Out::Go(p) = sc_api::look::card_m(ui, 0.0, |ui| self.body(ui, hidden, 420.0, true)) {
                 out = Out::Go(p);
             }
             sc_api::look::footer(ui, |ui| {

@@ -300,8 +300,6 @@ pub struct Panel {
     /// Last drawn geometry, for drag & drop hit tests.
     full_rect: Rect,
     list_rect: Rect,
-    /// The list without the scroll bar's strip, which stays free without a bar too.
-    rows_rect: Rect,
     /// During Shift+movement: the state every passed row gets (the first row's new state).
     shift_mark: Option<bool>,
     /// During a right-button drag: the state painted onto the rows under the pointer.
@@ -595,7 +593,6 @@ impl Panel {
             pending: None,
             full_rect: Rect::NOTHING,
             list_rect: Rect::NOTHING,
-            rows_rect: Rect::NOTHING,
             shift_mark: None,
             right_mark: None,
             saved: Vec::new(),
@@ -1680,13 +1677,12 @@ impl Panel {
         let head = take(row);
         let status = Rect::from_min_max(pos(inner.min.x, inner.max.y - row), inner.max);
         let list = Rect::from_min_max(pos(inner.min.x, head.max.y), pos(inner.max.x, status.min.y));
-        let rows = Rect::from_min_max(list.min, pos((list.max.x - ui.style().bar_room()).max(list.min.x), list.max.y));
-        (self.full_rect, self.list_rect, self.rows_rect) = (full, list, rows);
+        (self.full_rect, self.list_rect) = (full, list);
         self.tabs_ui(ui, tabs, &tab_slots, id, active, icons);
         self.drives_ui(ui, drives, &drive_slots, id, roots, active, icons, out);
         self.crumbs_ui(ui, crumbs, &crumb_slots, id, active, out);
         self.measure(ui);
-        self.hoff = self.hoff.clamp(0.0, (self.content_w(rows.width()) - rows.width()).max(0.0));
+        self.hoff = self.hoff.clamp(0.0, (self.content_w(list.width()) - list.width()).max(0.0));
         self.header(ui, head, id, out);
         self.pics.get_mut().begin();
         ui.scope_at(list, ("list-area", id), |ui| self.list(ui, id, active, icons, out));
@@ -2107,22 +2103,22 @@ impl Panel {
     /// header's middle y, and the list's left and right edge.
     #[cfg(test)]
     pub fn header_borders(&self) -> ([f32; 4], f32, f32, f32) {
-        let c = self.columns(self.wide(self.rows_rect));
+        let c = self.columns(self.wide(self.list_rect));
         let xs = [c[1].left() - 4.0, c[2].left() - 4.0, c[3].left() - 4.0, c[4].left() - 4.0];
-        (xs, self.list_rect.top() - theme::l().row_height * 0.5, self.rows_rect.left(), self.rows_rect.right())
+        (xs, self.list_rect.top() - theme::l().row_height * 0.5, self.list_rect.left(), self.list_rect.right())
     }
 
     /// For interaction tests: the width each header has, and what its label and arrow take.
     #[cfg(test)]
     pub fn header_room(&self) -> [(f32, f32); 5] {
-        let c = self.columns(self.wide(self.rows_rect));
+        let c = self.columns(self.wide(self.list_rect));
         let pad = theme::l().cell_pad_x * 2.0 + 4.0;
         std::array::from_fn(|i| (c[i].width(), self.head[i] - pad))
     }
 
     fn header(&mut self, ui: &mut Ui, head: Rect, id: usize, out: &mut Vec<PanelAction>) {
         let c = theme::p();
-        let vis = Rect::from_min_max(head.min, pos(self.rows_rect.right(), head.bottom()));
+        let vis = Rect::from_min_max(head.min, pos(self.list_rect.right(), head.bottom()));
         let r = self.wide(vis);
         let cols = self.columns(r);
         // Draggable borders before Ext, Size, Date, Attr; registered first so the
@@ -2406,7 +2402,7 @@ impl Panel {
             _ => {}
         }
         let area = ui.available_rect();
-        let vis = self.rows_rect.width();
+        let vis = self.list_rect.width();
         let need = self.content_w(vis);
         let sb = if need > vis + 0.5 { theme::l().scrollbar_size } else { 0.0 };
         let list_h = (area.height() - sb).max(row_h);
@@ -2414,7 +2410,7 @@ impl Panel {
         if let Some(t) = self.scroll_top.take() {
             sa = sa.offset(t as f32 * row_h);
         }
-        if std::mem::take(&mut self.scroll_to_cursor) {
+        if self.follow_cursor(ui) {
             let top = self.cursor as f32 * row_h;
             sa = sa.keep_visible(top, top + row_h);
         }
@@ -2513,7 +2509,7 @@ impl Panel {
         if let Some(t) = self.scroll_top.take() {
             self.brief_first = t / rows;
         }
-        if std::mem::take(&mut self.scroll_to_cursor) {
+        if self.follow_cursor(ui) {
             let cc = self.cursor / rows;
             if cc < self.brief_first {
                 self.brief_first = cc;
@@ -2542,11 +2538,18 @@ impl Panel {
     }
 
     /// Ctrl+Shift+F1: a grid of pictures; only visible ones are decoded, on a thread.
+    /// The cursor has to come into view; a reread that asks for it while the user scrolls does not.
+    fn follow_cursor(&mut self, ui: &Ui) -> bool {
+        let inp = ui.input();
+        let scrolls = inp.scroll != vec2(0.0, 0.0) && inp.pointer.is_some_and(|p| self.list_rect.contains(p));
+        std::mem::take(&mut self.scroll_to_cursor) && !scrolls
+    }
+
     fn list_thumbs(&mut self, ui: &mut Ui, id: usize, active: bool, icons: &mut Icons, out: &mut Vec<PanelAction>) {
         let (c, lay) = (theme::p(), theme::l());
         let box_s = THUMB as f32;
         let cell_h = box_s + lay.row_height + 12.0;
-        let width = self.rows_rect.width();
+        let width = self.list_rect.width();
         let cols = ((width / (box_s + 24.0)).floor() as usize).max(1);
         let colw = width / cols as f32;
         let n = self.entries.len();
@@ -2557,7 +2560,7 @@ impl Panel {
         if let Some(t) = self.scroll_top.take() {
             sa = sa.offset((t / cols) as f32 * cell_h);
         }
-        if std::mem::take(&mut self.scroll_to_cursor) {
+        if self.follow_cursor(ui) {
             let top = (self.cursor / cols) as f32 * cell_h;
             sa = sa.keep_visible(top, top + cell_h);
         }
@@ -2918,7 +2921,7 @@ mod touch_tests {
         h.step();
         let p = &mut h.app.panels[0];
         // Columns at their full width, wider than the panel.
-        assert!(p.content_w(p.rows_rect.width()) > p.rows_rect.width(), "the list is wide enough to scroll");
+        assert!(p.content_w(p.list_rect.width()) > p.list_rect.width(), "the list is wide enough to scroll");
         p.hoff = 0.0;
         pan(&mut h, vec2(-60.0, 0.0));
         assert!(h.app.panels[0].hoff > 20.0, "full view: {}", h.app.panels[0].hoff);
@@ -2955,6 +2958,8 @@ mod touch_tests {
         assert!((1..=3).contains(&h.app.panels[0].brief_first), "{} columns", h.app.panels[0].brief_first);
         h.app.panels[0].brief_first = 0;
         h.move_to(c);
+        // As a reread that arrives in the same frame.
+        h.app.panels[0].scroll_to_cursor = true;
         h.scroll(-60.0);
         assert_eq!(h.app.panels[0].brief_first, 1, "a notch, a column");
         fs::remove_dir_all(&dir).unwrap();

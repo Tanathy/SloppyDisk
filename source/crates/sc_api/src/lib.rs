@@ -69,6 +69,14 @@ pub enum Outcome {
     /// Run work in the background as a job (progress tile, Abort); `open` is opened
     /// with the system when it ends well.
     Job { label: String, open: Option<PathBuf>, work: JobWork },
+    /// The computer goes to sleep or off, once no other work is running in the app.
+    Power(Power),
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Power {
+    Sleep,
+    Off,
 }
 
 pub type JobWork = Box<dyn FnOnce(&(dyn JobProgress + 'static)) -> io::Result<()> + Send>;
@@ -378,6 +386,9 @@ pub struct Palette {
     pub error: Color,
     /// Caution (a slow drive); shown as a faint tint.
     pub warn: Color,
+    /// A block of a disk map with data, and one that was checked, too.
+    pub block: Color,
+    pub block_done: Color,
     pub button: Color,
 }
 
@@ -451,6 +462,8 @@ pub struct Layout {
     pub bottom_margin: f32,
     /// Thickness of scroll bars.
     pub scrollbar_size: f32,
+    /// A vertical scroll bar shows while the pointer is this close to the right edge.
+    pub scrollbar_zone: f32,
     /// Separate windows (preferences, copy details) open centered over the main window.
     pub popup_center: bool,
 }
