@@ -90,6 +90,12 @@ pub fn open_editor(p: &Path) -> std::io::Result<()> {
     detach(Command::new("xdg-open").arg(p))
 }
 
+/// Names a terminal tab whose shell has set no title.
+pub fn shell_name() -> String {
+    let sh = std::env::var("SHELL").unwrap_or_default();
+    Path::new(&sh).file_name().map_or("sh".into(), |n| n.to_string_lossy().into_owned())
+}
+
 /// Runs a command line in `dir` through the shell, detached.
 pub fn run_shell(line: &str, dir: &Path) -> std::io::Result<()> {
     detach(Command::new("sh").args(["-c", line]).current_dir(dir))

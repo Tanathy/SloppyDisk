@@ -228,7 +228,7 @@ impl Tab {
         match self {
             Tab::Term(t) => {
                 let t = t.title();
-                if t.is_empty() { "CMD".into() } else { t }
+                if t.is_empty() { crate::util::shell_name() } else { t }
             }
             Tab::Pane(p) => p.title(),
         }

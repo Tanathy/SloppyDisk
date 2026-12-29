@@ -1,5 +1,15 @@
 # Release notes
 
+## 0.94b
+
+2026-12-29
+
+- Linux: the first click after moving or resizing the window is no longer lost.
+- Linux, X11: resizing by the bottom right corner no longer presses the Quit button beneath it.
+- Linux: Preferences names the master password as the encryption of saved secrets, not the Windows account.
+- Linux: a terminal tab without a title carries the name of the shell.
+- Tested on Ubuntu 26.04 with GNOME, on Wayland and X11.
+
 ## 0.94a
 
 2026-12-29

@@ -3,7 +3,7 @@
 
 use crate::{gfx, theme};
 use guirust::geom::{pos, vec2, Rect};
-use guirust::ui::Sense;
+use guirust::ui::{Layer, Order, Sense};
 use guirust::window::{CursorIcon, ResizeDirection};
 use guirust::Frame;
 
@@ -113,13 +113,13 @@ fn bar(f: &mut Frame, title: &str, buttons: &[WinAct]) -> bool {
     false
 }
 
-/// Edge resize handles and the 1px window hairline; call last so it sits on top.
 /// Hairline around a frameless window: it stays readable over any desktop.
 pub fn outline(f: &mut Frame) {
     let screen = f.screen();
     f.painter().stroke(screen, 0.0, 1.0, theme::p().cursor_inactive);
 }
 
+/// Edge resize handles and the 1px window hairline; call last so it sits on top.
 pub fn frame(f: &mut Frame) {
     if maximized(f) {
         return;
@@ -127,8 +127,22 @@ pub fn frame(f: &mut Frame) {
     outline(f);
     let screen = f.screen();
 
-    let Some(p) = f.input().pointer else { return };
     let e = 5.0;
+    let (a, b) = (screen.min, screen.max);
+    let edges = [
+        Rect::from_min_max(a, pos(b.x, a.y + e)),
+        Rect::from_min_max(pos(a.x, b.y - e), b),
+        Rect::from_min_max(a, pos(a.x + e, b.y)),
+        Rect::from_min_max(pos(b.x - e, a.y), b),
+    ];
+    // A layer of their own: the press that resizes must not reach the button beneath.
+    let layer = Layer { order: Order::Tooltip, z: u32::MAX };
+    let over = f.ui(|ui| {
+        edges.into_iter().enumerate().fold(false, |over, (i, r)| {
+            ui.layer_at(layer, r, ("edge", i), |ui| ui.interact(r, ui.make_id("resize"), Sense::DRAG).hovered) || over
+        })
+    });
+    let Some(p) = f.input().pointer.filter(|_| over) else { return };
     let (l, r, t, b) = (p.x - screen.left() < e, screen.right() - p.x < e, p.y - screen.top() < e, screen.bottom() - p.y < e);
     let dir = match (l, r, t, b) {
         (true, _, true, _) => ResizeDirection::NorthWest,

@@ -54,6 +54,11 @@ pub fn open_editor(p: &Path) -> std::io::Result<()> {
     std::process::Command::new("notepad").arg(p).spawn().map(|_| ())
 }
 
+/// Names a terminal tab whose shell has set no title.
+pub fn shell_name() -> String {
+    "CMD".into()
+}
+
 /// Runs a command line in `dir` through the system shell, detached.
 pub fn run_shell(line: &str, dir: &Path) -> std::io::Result<()> {
     use std::process::Command;

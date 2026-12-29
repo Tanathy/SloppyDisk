@@ -401,7 +401,7 @@ fn vault_section(ui: &mut Ui, lw: f32, pw: &mut [String; 2], msg: &mut String) {
     let (locked, master) = vault::state();
     look::section(ui, tr("sec_vault"), |ui| {
         ui.form_row(tr("vault_mode"), lw, |ui| {
-            look::value(ui, if locked { tr("vault_locked") } else if master { tr("vault_mode_master") } else { tr("vault_mode_dpapi") });
+            look::value(ui, if locked { tr("vault_locked") } else if master { tr("vault_mode_master") } else if sc_vault::DPAPI { tr("vault_mode_dpapi") } else { tr("vault_need_master") });
         });
         if locked {
             ui.form_row("", lw, |ui| {
@@ -424,7 +424,7 @@ fn vault_section(ui: &mut Ui, lw: f32, pw: &mut [String; 2], msg: &mut String) {
                         } else {
                             Some(vault::set_master(Some(std::mem::take(&mut pw[0]))))
                         }
-                    } else if master && ui.button(tr("vault_use_dpapi")).clicked {
+                    } else if master && sc_vault::DPAPI && ui.button(tr("vault_use_dpapi")).clicked {
                         Some(vault::set_master(None))
                     } else {
                         None
@@ -4954,6 +4954,16 @@ mod find_and_bar_tests {
         for x in plugin::all() {
             assert!(t.contains(&x.name()), "{} missing: {t:?}", x.name());
         }
+    }
+
+    #[test]
+    fn a_window_edge_keeps_the_press_from_the_button_beneath() {
+        let mut h = guirust::testing::Harness::new(App::new(), (1280.0, 820.0));
+        h.step();
+        h.click(guirust::geom::pos(1278.0, 818.0));
+        assert!(!h.app.quit, "the corner resizes");
+        h.click(guirust::geom::pos(1260.0, 808.0));
+        assert!(h.app.quit, "the button beside it quits");
     }
 
     #[test]
