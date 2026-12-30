@@ -66,6 +66,10 @@ pub enum Outcome {
     Message(String),
     /// Open a folder in the active panel.
     Navigate(PathBuf),
+    /// Show a file as F3 does: the active panel goes to it.
+    View(PathBuf),
+    /// These files and folders as the active panel's list.
+    List(Vec<PathBuf>),
     /// Run work in the background as a job (progress tile, Abort); `open` is opened
     /// with the system when it ends well.
     Job { label: String, open: Option<PathBuf>, work: JobWork },
@@ -354,6 +358,10 @@ pub trait Viewer {
 pub trait Pane {
     fn title(&self) -> String;
     fn ui(&mut self, ui: &mut Ui);
+    /// How large its window opens.
+    fn size(&self) -> (f32, f32) {
+        (760.0, 600.0)
+    }
     /// The view ended on its own (an embedded program closed): its tab goes.
     fn closed(&self) -> bool {
         false
@@ -571,8 +579,8 @@ pub fn grouped(n: u64) -> String {
 }
 
 /// Symbols a library exports; the app looks them up by these names.
-pub const SYM_ABI: &[u8] = b"sc_extension_abi";
-pub const SYM_CREATE: &[u8] = b"sc_extension_create";
+pub const SYM_ABI: &str = "sc_extension_abi";
+pub const SYM_CREATE: &str = "sc_extension_create";
 
 pub type AbiFn = fn() -> &'static str;
 pub type CreateFn = fn(&'static Host, Box<dyn Vault>) -> Box<dyn Plugin>;

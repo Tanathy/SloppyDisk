@@ -5,6 +5,7 @@ use crate::http::Prepared;
 use crate::model::{Auth, AuthKind};
 use crate::util::*;
 use crate::vars::{random_bytes, sc_api_time, Vars};
+use sc_base::json;
 
 /// Field value with variables applied.
 fn f(a: &Auth, v: &Vars, k: &str) -> String {
@@ -14,7 +15,7 @@ fn f(a: &Auth, v: &Vars, k: &str) -> String {
 pub fn apply(a: &Auth, v: &Vars, p: &mut Prepared) -> Result<(), String> {
     match a.kind {
         AuthKind::Inherit | AuthKind::None | AuthKind::Digest => {}
-        AuthKind::Basic => p.set_header("Authorization", &format!("Basic {}", b64(format!("{}:{}", f(a, v, "username"), f(a, v, "password")).as_bytes()))),
+        AuthKind::Basic => p.set_header("Authorization", &format!("Basic {}", base64(format!("{}:{}", f(a, v, "username"), f(a, v, "password")).as_bytes()))),
         AuthKind::Bearer => p.set_header("Authorization", &format!("Bearer {}", f(a, v, "token"))),
         AuthKind::ApiKey => {
             let (k, val) = (f(a, v, "key"), f(a, v, "value"));
@@ -87,8 +88,8 @@ pub fn oauth1_at(a: &Auth, v: &Vars, p: &Prepared, ts: &str, nonce: &str) -> Res
         let norm = enc.iter().map(|(k, v)| format!("{k}={v}")).collect::<Vec<_>>().join("&");
         let base = format!("{}&{}&{}", p.method.to_ascii_uppercase(), pct(&base_url), pct(&norm));
         match method.as_str() {
-            "HMAC-SHA1" => b64(&hmac_sha1(key.as_bytes(), base.as_bytes())),
-            "HMAC-SHA256" => b64(&hmac_sha256(key.as_bytes(), base.as_bytes())),
+            "HMAC-SHA1" => base64(&hmac_sha1(key.as_bytes(), base.as_bytes())),
+            "HMAC-SHA256" => base64(&hmac_sha256(key.as_bytes(), base.as_bytes())),
             m => return Err(format!("OAuth 1.0: unsupported signature method {m}")),
         }
     };
@@ -154,7 +155,7 @@ pub fn hawk(a: &Auth, v: &Vars, p: &Prepared, ts: u64, nonce: &str) -> String {
     let norm = format!("hawk.1.header\n{ts}\n{nonce}\n{}\n{res}\n{}\n{port}\n\n{ext}\n", p.method.to_ascii_uppercase(), h.to_ascii_lowercase());
     let key = f(a, v, "key");
     let mac = if f(a, v, "algorithm").eq_ignore_ascii_case("sha1") { hmac_sha1(key.as_bytes(), norm.as_bytes()) } else { hmac_sha256(key.as_bytes(), norm.as_bytes()) };
-    let mut s = format!("Hawk id=\"{}\", ts=\"{ts}\", nonce=\"{nonce}\", mac=\"{}\"", f(a, v, "id"), b64(&mac));
+    let mut s = format!("Hawk id=\"{}\", ts=\"{ts}\", nonce=\"{nonce}\", mac=\"{}\"", f(a, v, "id"), base64(&mac));
     if !ext.is_empty() {
         s.push_str(&format!(", ext=\"{ext}\""));
     }
@@ -165,13 +166,13 @@ pub fn hawk(a: &Auth, v: &Vars, p: &Prepared, ts: u64, nonce: &str) -> String {
 
 pub fn jwt(alg: &str, secret: &[u8], extra_header: &str, payload: &str) -> Result<String, String> {
     let alg = alg.trim().to_ascii_uppercase();
-    let mut h = serde_json::json!({"alg": alg, "typ": "JWT"});
-    if let Ok(serde_json::Value::Object(m)) = serde_json::from_str::<serde_json::Value>(if extra_header.trim().is_empty() { "{}" } else { extra_header }) {
+    let mut h = sc_base::json_object! {"alg": alg, "typ": "JWT"};
+    if let Ok(json::Value::Object(m)) = json::parse(if extra_header.trim().is_empty() { "{}" } else { extra_header }) {
         for (k, v) in m {
-            h[k] = v;
+            h[k.as_str()] = v;
         }
     }
-    let body: serde_json::Value = serde_json::from_str(payload).map_err(|e| format!("JWT payload: {e}"))?;
+    let body = json::parse(payload).map_err(|e| format!("JWT payload: {e}"))?;
     let input = format!("{}.{}", b64url(h.to_string().as_bytes()), b64url(body.to_string().as_bytes()));
     let sig = match alg.as_str() {
         "HS256" => hmac_sha256(secret, input.as_bytes()),

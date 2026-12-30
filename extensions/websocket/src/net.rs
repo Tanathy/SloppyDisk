@@ -2,18 +2,19 @@
 //! many clients). The UI talks to them through channels; everything that happens
 //! goes into a `Log`.
 
+use crate::ws::{self, Error, Message, WebSocket};
+use sc_net::http::{self, Url};
 use sc_net::{Dir, Log};
 use std::io::{self, Read, Write};
-use std::net::{TcpListener, TcpStream, ToSocketAddrs};
+use std::net::{TcpListener, TcpStream};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{channel, Receiver, Sender, TryRecvError};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
-use tungstenite::handshake::server::{Request, Response};
-use tungstenite::{Message, WebSocket};
 
 /// Short read timeout: the thread looks at its send queue between reads.
 const TICK: Duration = Duration::from_millis(40);
+const HANDSHAKE: Duration = Duration::from_secs(15);
 
 pub enum Cmd {
     Text(String),
@@ -22,47 +23,8 @@ pub enum Cmd {
     Close,
 }
 
-/// Plain TCP or TLS under the WebSocket.
-pub enum Stream {
-    Plain(TcpStream),
-    Tls(Box<rustls::StreamOwned<rustls::ClientConnection, TcpStream>>),
-}
-
-impl Read for Stream {
-    fn read(&mut self, b: &mut [u8]) -> io::Result<usize> {
-        match self {
-            Stream::Plain(s) => s.read(b),
-            Stream::Tls(s) => s.read(b),
-        }
-    }
-}
-
-impl Write for Stream {
-    fn write(&mut self, b: &[u8]) -> io::Result<usize> {
-        match self {
-            Stream::Plain(s) => s.write(b),
-            Stream::Tls(s) => s.write(b),
-        }
-    }
-    fn flush(&mut self) -> io::Result<()> {
-        match self {
-            Stream::Plain(s) => s.flush(),
-            Stream::Tls(s) => s.flush(),
-        }
-    }
-}
-
-impl Stream {
-    fn tcp(&self) -> &TcpStream {
-        match self {
-            Stream::Plain(s) => s,
-            Stream::Tls(s) => s.get_ref(),
-        }
-    }
-}
-
-fn would_block(e: &tungstenite::Error) -> bool {
-    matches!(e, tungstenite::Error::Io(e) if matches!(e.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut))
+fn lines(headers: &[(String, String)]) -> String {
+    headers.iter().map(|(k, v)| format!("\n{k}: {v}")).collect()
 }
 
 /// Logs one received message; returns false when the peer closed.
@@ -74,21 +36,20 @@ fn log_msg(log: &Log, peer: &str, m: &Message, hex: bool) -> bool {
         Message::Pong(b) => log.push(Dir::Info, peer, format!("pong {}", sc_net::bytes::show(b))),
         Message::Close(c) => {
             log.push(Dir::Info, peer, match c {
-                Some(f) => format!("close {} {}", u16::from(f.code), f.reason),
+                Some((code, why)) => format!("close {code} {why}"),
                 None => "close".into(),
             });
             return false;
         }
-        Message::Frame(_) => {}
     }
     true
 }
 
 fn to_msg(c: Cmd) -> Option<Message> {
     match c {
-        Cmd::Text(t) => Some(Message::text(t)),
-        Cmd::Binary(b) => Some(Message::binary(b)),
-        Cmd::Ping(b) => Some(Message::Ping(b.into())),
+        Cmd::Text(t) => Some(Message::Text(t)),
+        Cmd::Binary(b) => Some(Message::Binary(b)),
+        Cmd::Ping(b) => Some(Message::Ping(b)),
         Cmd::Close => None,
     }
 }
@@ -100,17 +61,16 @@ fn pump<S: Read + Write>(ws: &mut WebSocket<S>, rx: &Receiver<Cmd>, log: &Log, p
             Ok(m) => {
                 let reply = if let Message::Text(t) = &m { on_text(t.as_str()) } else { None };
                 if !log_msg(log, peer, &m, hex.load(Ordering::Relaxed)) {
-                    let _ = ws.flush();
                     return;
                 }
                 if let Some(r) = reply {
-                    if ws.send(Message::text(r.clone())).is_ok() {
+                    if ws.send(&Message::Text(r.clone())).is_ok() {
                         log.push(Dir::Out, peer, r);
                     }
                 }
             }
-            Err(e) if would_block(&e) => {}
-            Err(tungstenite::Error::ConnectionClosed | tungstenite::Error::AlreadyClosed) => {
+            Err(Error::Waiting) => {}
+            Err(Error::Closed) => {
                 log.push(Dir::Info, peer, sc_api::tr("ws_closed"));
                 return;
             }
@@ -129,9 +89,8 @@ fn pump<S: Read + Write>(ws: &mut WebSocket<S>, rx: &Receiver<Cmd>, log: &Log, p
                             Message::Ping(b) => format!("ping {}", sc_net::bytes::show(b)),
                             _ => String::new(),
                         };
-                        match ws.send(m) {
+                        match ws.send(&m) {
                             Ok(()) => log.push(Dir::Out, peer, shown),
-                            Err(e) if would_block(&e) => log.push(Dir::Out, peer, shown),
                             Err(e) => {
                                 log.push(Dir::Error, peer, e.to_string());
                                 return;
@@ -148,7 +107,7 @@ fn pump<S: Read + Write>(ws: &mut WebSocket<S>, rx: &Receiver<Cmd>, log: &Log, p
                                         break;
                                     }
                                 }
-                                Err(e) if would_block(&e) => {}
+                                Err(Error::Waiting) => {}
                                 Err(_) => break,
                             }
                         }
@@ -180,17 +139,6 @@ pub struct Client {
     pub alive: Arc<AtomicBool>,
 }
 
-fn connect_tcp(host: &str, port: u16) -> io::Result<TcpStream> {
-    let mut last = io::Error::other("no address");
-    for a in (host, port).to_socket_addrs()? {
-        match TcpStream::connect_timeout(&a, Duration::from_secs(15)) {
-            Ok(s) => return Ok(s),
-            Err(e) => last = e,
-        }
-    }
-    Err(last)
-}
-
 /// Opens a client connection on a thread. `on_text` may answer text messages
 /// (Socket.IO keeps its session alive that way); `on_open` runs after the handshake.
 pub fn client(o: ClientOpts, log: Log, hex: Arc<AtomicBool>, on_open: Vec<String>, on_text: impl FnMut(&str) -> Option<String> + Send + 'static) -> Client {
@@ -209,46 +157,27 @@ pub fn client(o: ClientOpts, log: Log, hex: Arc<AtomicBool>, on_open: Vec<String
 }
 
 fn run_client(o: &ClientOpts, log: &Log, rx: &Receiver<Cmd>, hex: &AtomicBool, on_open: Vec<String>, on_text: impl FnMut(&str) -> Option<String>) -> Result<(), String> {
-    use tungstenite::client::IntoClientRequest;
-    use tungstenite::http::{HeaderName, HeaderValue};
-    let mut req = o.url.trim().into_client_request().map_err(|e| e.to_string())?;
+    let url = Url::parse(&o.url).map_err(|e| e.to_string())?;
+    let mut headers = Vec::new();
     for line in o.headers.lines().map(str::trim).filter(|l| !l.is_empty()) {
         let (k, v) = line.split_once(':').ok_or_else(|| format!("header: {line}"))?;
-        let k = HeaderName::from_bytes(k.trim().as_bytes()).map_err(|e| e.to_string())?;
-        req.headers_mut().append(k, HeaderValue::from_str(v.trim()).map_err(|e| e.to_string())?);
+        headers.push((k.trim().to_string(), v.trim().to_string()));
     }
     if !o.protocols.trim().is_empty() {
-        req.headers_mut().insert("Sec-WebSocket-Protocol", HeaderValue::from_str(o.protocols.trim()).map_err(|e| e.to_string())?);
+        headers.push(("Sec-WebSocket-Protocol".into(), o.protocols.trim().to_string()));
     }
-    let uri = req.uri().clone();
-    let tls = uri.scheme_str() == Some("wss");
-    let host = uri.host().ok_or("no host")?.to_string();
-    let port = uri.port_u16().unwrap_or(if tls { 443 } else { 80 });
-    log.push(Dir::Info, "", format!("{} {host}:{port}", sc_api::tr("ws_connecting")));
-    let tcp = connect_tcp(&host, port).map_err(|e| e.to_string())?;
-    let stream = if tls {
-        let cfg = sc_net::tls::client_config(o.verify, &[b"http/1.1"]).map_err(|e| e.to_string())?;
-        let mut conn = rustls::ClientConnection::new(cfg, sc_net::tls::server_name(&host).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
-        let mut tcp = tcp;
-        // Finish the TLS handshake first, to log what was negotiated.
-        while conn.is_handshaking() {
-            conn.complete_io(&mut tcp).map_err(|e| e.to_string())?;
-        }
-        log.push(Dir::Info, "", format!("TLS: {}", sc_net::tls::describe(&conn)));
-        Stream::Tls(Box::new(rustls::StreamOwned::new(conn, tcp)))
-    } else {
-        Stream::Plain(tcp)
-    };
-    stream.tcp().set_read_timeout(Some(Duration::from_secs(15))).map_err(|e| e.to_string())?;
-    let (mut ws, resp) = tungstenite::client(req, stream).map_err(|e| e.to_string())?;
-    let mut h = format!("HTTP {}", resp.status());
-    for (k, v) in resp.headers() {
-        h.push_str(&format!("\n{k}: {}", v.to_str().unwrap_or("?")));
+    log.push(Dir::Info, "", format!("{} {}:{}", sc_api::tr("ws_connecting"), url.host, url.port));
+    let tls = if url.tls() { Some(sc_net::tls::client_config(o.verify, &[b"http/1.1"]).map_err(|e| e.to_string())?) } else { None };
+    let mut stream = http::dial(&url, None, tls, HANDSHAKE, None).map_err(|e| e.to_string())?;
+    if let Some(t) = stream.tls() {
+        log.push(Dir::Info, "", format!("TLS: {}", sc_net::tls::describe(t)));
     }
-    log.push(Dir::Info, "", h);
-    ws.get_mut().tcp().set_read_timeout(Some(TICK)).map_err(|e| e.to_string())?;
+    stream.set_limit(Some(HANDSHAKE));
+    let (mut ws, head) = ws::connect(stream, &url, &headers)?;
+    log.push(Dir::Info, "", format!("HTTP {} {}{}", head.status, head.reason, lines(&head.headers)));
+    ws.stream().set_read_limit(TICK);
     for m in on_open {
-        ws.send(Message::text(m.clone())).map_err(|e| e.to_string())?;
+        ws.send(&Message::Text(m.clone())).map_err(|e| e.to_string())?;
         log.push(Dir::Out, "", m);
     }
     pump(&mut ws, rx, log, "", hex, on_text);
@@ -318,24 +247,14 @@ fn serve(tcp: TcpStream, addr: String, id: u64, log: Log, hex: Arc<AtomicBool>, 
     let peer = format!("#{id} {addr}");
     let _ = tcp.set_nonblocking(false);
     let _ = tcp.set_read_timeout(Some(Duration::from_secs(10)));
-    let lg = log.clone();
-    let pr = peer.clone();
-    let cb = move |req: &Request, resp: Response| {
-        let mut s = format!("{} {}", req.method(), req.uri());
-        for (k, v) in req.headers() {
-            s.push_str(&format!("\n{k}: {}", v.to_str().unwrap_or("?")));
-        }
-        lg.push(Dir::Info, &pr, s);
-        Ok(resp)
-    };
-    let mut ws = match tungstenite::accept_hdr(tcp, cb) {
+    let mut ws = match ws::accept(tcp, |first, h| log.push(Dir::Info, &peer, format!("{}{}", first.trim_end_matches(" HTTP/1.1"), lines(h)))) {
         Ok(ws) => ws,
         Err(e) => {
-            log.push(Dir::Error, &peer, e.to_string());
+            log.push(Dir::Error, &peer, e);
             return;
         }
     };
-    let _ = ws.get_mut().set_read_timeout(Some(TICK));
+    let _ = ws.stream().set_read_timeout(Some(TICK));
     let (tx, rx) = channel();
     peers.lock().unwrap_or_else(|e| e.into_inner()).push(Peer { id, addr: addr.clone(), tx: tx.clone() });
     log.push(Dir::Info, &peer, sc_api::tr("ws_client_joined"));

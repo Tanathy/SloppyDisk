@@ -437,6 +437,7 @@ pref_about = Om
 about_version = Versjon
 about_author = Laget av
 about_donate = Støtt
+about_licenses = Lisenser
 ext_check = Sjekk
 ext_checking = Sjekker…
 ext_downloading = Laster ned…

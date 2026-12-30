@@ -4,6 +4,7 @@
 //! Everything sent and received is logged with time, direction and size.
 
 mod net;
+mod ws;
 
 use guirust::ui::{TextArea, TextEdit, Ui};
 use net::{Client, ClientOpts, Cmd, Server};
@@ -429,7 +430,7 @@ mod tests {
             false
         };
         assert!(wait(&|| clog.text().contains("← ") && clog.text().contains("hello")), "client log:\n{}", clog.text());
-        assert!(slog.text().contains("GET /x") && slog.text().contains("x-test: 1"), "server log:\n{}", slog.text());
+        assert!(slog.text().contains("GET /x") && slog.text().contains("X-Test: 1"), "server log:\n{}", slog.text());
         let _ = c.tx.send(Cmd::Close);
         assert!(wait(&|| !c.alive.load(Ordering::Relaxed)));
         srv.stop.store(true, Ordering::Relaxed);

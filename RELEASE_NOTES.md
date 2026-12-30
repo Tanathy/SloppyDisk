@@ -1,5 +1,20 @@
 # Release notes
 
+## 0.95a
+
+2026-12-30
+
+- Duplicate image finder, in place of Duplicate images: rotated and mirrored copies are found, and cut-outs with far fewer false finds. Two pictures can be compared side by side, with a dividing line or with a loupe. An overview by folder, rules for which copy to keep, and a summary before anything is deleted. An installed Duplicate images is replaced by itself, and its keys and buttons stay.
+- Archives, pictures, 3D model files, JSON, HTTP, FTP and WebSocket run on our own code. Outside libraries remain for cryptography only, plus libc.
+- Changing an archive with a password: the added files were stored without encryption, and a 7z was rewritten without any. They now get the password of the archive; without it the archive is left alone. **Archives with a password that were changed in an earlier version should be packed again.**
+- Zip passwords with accented letters are also tried in the code pages of the system.
+- Pictures and thumbnails stand upright by their Exif orientation. More kinds of TIFF open.
+- Media player: the picture of the previous file no longer stays on when a sound file is opened.
+- API tester: Stop also ends a running request and a silent stream.
+- Linux: the OAuth sign-in opens the browser.
+- Packing zst is slower than before, 2 to 4 times per core.
+- Licences of the components used: About page, and `data/licenses`.
+
 ## 0.94b
 
 2026-12-29

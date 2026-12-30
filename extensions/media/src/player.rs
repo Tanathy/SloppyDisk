@@ -213,6 +213,8 @@ impl Worker {
             Cmd::Open(file, start) => {
                 self.open = None;
                 self.gen += 1;
+                // The one before may have drawn since.
+                *lock(&self.shown) = Shown::default();
                 let (mut file, mut start) = (file, start);
                 // Only the file the cursor stops on is opened; settings pass.
                 while file.is_some() {

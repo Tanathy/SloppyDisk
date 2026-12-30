@@ -55,16 +55,16 @@ macro_rules! table {
         pub struct Gst {
             $(pub $field: $f,)*
         }
-        fn load() -> Result<Gst, libloading::Error> {
+        fn load() -> Result<Gst, String> {
             // SAFETY: the types are those of the headers, and the libraries are never unloaded.
             unsafe {
-                let libs: &'static [libloading::Library; 4] = Box::leak(Box::new([
-                    libloading::Library::new("libgstreamer-1.0.so.0")?,
-                    libloading::Library::new("libgstapp-1.0.so.0")?,
-                    libloading::Library::new("libgobject-2.0.so.0")?,
-                    libloading::Library::new("libglib-2.0.so.0")?,
+                let libs: &'static [sc_base::dylib::Library; 4] = Box::leak(Box::new([
+                    sc_base::dylib::Library::open("libgstreamer-1.0.so.0")?,
+                    sc_base::dylib::Library::open("libgstapp-1.0.so.0")?,
+                    sc_base::dylib::Library::open("libgobject-2.0.so.0")?,
+                    sc_base::dylib::Library::open("libglib-2.0.so.0")?,
                 ]));
-                Ok(Gst { $($field: *libs[$lib].get(concat!($sym, "\0").as_bytes())?,)* })
+                Ok(Gst { $($field: libs[$lib].get($sym)?,)* })
             }
         }
     };

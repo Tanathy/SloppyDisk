@@ -4,8 +4,8 @@
 use super::{le, triples, Res, BAD, VARIANT};
 use crate::geo::{Geo, Up};
 use crate::math::*;
+use sc_base::deflate::inflate_zlib;
 use std::collections::HashMap;
-use std::io::Read;
 
 enum P {
     Num(f64),
@@ -110,9 +110,7 @@ impl Bin<'_> {
                 if packed == 0 {
                     P::List(numbers(kind, raw))
                 } else {
-                    let mut v = Vec::new();
-                    flate2::read::ZlibDecoder::new(raw).take(count as u64 * 8).read_to_end(&mut v).map_err(|_| BAD)?;
-                    P::List(numbers(kind, &v))
+                    P::List(numbers(kind, &inflate_zlib(raw, count.saturating_mul(8)).map_err(|_| BAD)?))
                 }
             }
             _ => return Err(BAD),

@@ -1,27 +1,11 @@
 //! Encodings and hashes used by the request builder and the auth schemes.
 
 use hmac::{Hmac, Mac};
-
-const B64: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-
-pub fn b64(b: &[u8]) -> String {
-    let mut o = String::with_capacity(b.len().div_ceil(3) * 4);
-    for c in b.chunks(3) {
-        let n = (c[0] as u32) << 16 | (*c.get(1).unwrap_or(&0) as u32) << 8 | *c.get(2).unwrap_or(&0) as u32;
-        for i in 0..4 {
-            if i <= c.len() {
-                o.push(B64[(n >> (18 - 6 * i) & 63) as usize] as char);
-            } else {
-                o.push('=');
-            }
-        }
-    }
-    o
-}
+pub use sc_net::bytes::base64;
 
 /// URL-safe, no padding (JWT).
 pub fn b64url(b: &[u8]) -> String {
-    b64(b).trim_end_matches('=').replace('+', "-").replace('/', "_")
+    base64(b).trim_end_matches('=').replace('+', "-").replace('/', "_")
 }
 
 /// RFC 3986: everything but unreserved characters is escaped (OAuth 1.0, SigV4).
@@ -157,9 +141,6 @@ mod tests {
 
     #[test]
     fn encodings() {
-        assert_eq!(b64(b"Man"), "TWFu");
-        assert_eq!(b64(b"Ma"), "TWE=");
-        assert_eq!(b64(b"user:pass"), "dXNlcjpwYXNz");
         assert_eq!(b64url(&[0xfb, 0xff]), "-_8");
         assert_eq!(pct("a b/ő"), "a%20b%2F%C5%91");
         assert_eq!(pct_query("a b&c=%41"), "a%20b%26c%3D%41");

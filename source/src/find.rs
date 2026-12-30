@@ -246,10 +246,10 @@ fn save_saved(v: &[(String, Form)]) {
 /// What the content must hold.
 enum Pattern {
     /// Raw bytes (hex, or text compared byte for byte; lower-cased when `!case`).
-    Bytes(Box<memchr::memmem::Finder<'static>>),
+    Bytes(Box<sc_base::memfind::Finder>),
     /// Non-ASCII text without case: compared on lower-cased decoded text.
     Text(String),
-    Regex(regex_lite::Regex),
+    Regex(sc_base::regex::Regex),
 }
 
 struct Content {
@@ -288,10 +288,9 @@ fn parse_hex(s: &str) -> Option<Vec<u8>> {
 }
 
 fn parse_day(s: &str, end: bool) -> Option<SystemTime> {
-    let d = chrono::NaiveDate::parse_from_str(s.trim(), "%Y-%m-%d").ok()?;
-    let t = if end { d.and_hms_opt(23, 59, 59)? } else { d.and_hms_opt(0, 0, 0)? };
-    use chrono::TimeZone;
-    chrono::Local.from_local_datetime(&t).earliest().map(SystemTime::from)
+    let (y, m, d) = sc_base::time::parse_date(s)?;
+    let (h, min, sec) = if end { (23, 59, 59) } else { (0, 0, 0) };
+    sc_base::time::Local::when(y, m, d, h, min, sec)
 }
 
 impl Form {
@@ -306,7 +305,7 @@ impl Form {
         } else {
             let case = self.case || self.hex;
             let pat = if self.hex {
-                Pattern::Bytes(Box::new(memchr::memmem::Finder::new(&parse_hex(&self.text).ok_or_else(|| tr("find_bad_hex").to_string())?).into_owned()))
+                Pattern::Bytes(Box::new(sc_base::memfind::Finder::new(&parse_hex(&self.text).ok_or_else(|| tr("find_bad_hex").to_string())?)))
             } else if self.regex {
                 let mut re = self.text.clone();
                 if self.words {
@@ -315,12 +314,12 @@ impl Form {
                 if !case {
                     re = format!("(?i){re}");
                 }
-                Pattern::Regex(regex_lite::Regex::new(&re).map_err(|_| tr("bad_regex").to_string())?)
+                Pattern::Regex(sc_base::regex::Regex::new(&re).map_err(|_| tr("bad_regex").to_string())?)
             } else if !case && !self.text.is_ascii() {
                 Pattern::Text(self.text.to_lowercase())
             } else {
                 let n = if case { self.text.clone() } else { self.text.to_ascii_lowercase() };
-                Pattern::Bytes(Box::new(memchr::memmem::Finder::new(n.as_bytes()).into_owned()))
+                Pattern::Bytes(Box::new(sc_base::memfind::Finder::new(n.as_bytes())))
             };
             let text = (!self.hex && !self.regex).then(|| if case { self.text.clone() } else { self.text.to_lowercase() });
             Some(Content { pat, case, words: self.words && !self.hex, utf16: self.utf16 && !self.hex, not: self.not, text })

@@ -86,24 +86,24 @@ pub fn load_errors() -> Vec<String> {
 /// Loads `<library>.dll` from the extension's folder (or, in a
 /// development build, from next to the exe, where cargo puts it).
 fn load_native(dir: &Path, library: &str, id: &str) -> Result<Box<dyn Plugin>, String> {
-    let file = libloading::library_filename(library);
+    let file = sc_base::dylib::file_name(library);
     let exe = crate::util::exe_dir();
     // A test runs somewhere below that folder.
     let path = std::iter::once(dir)
         .chain(exe.ancestors().take(if cfg!(test) { 5 } else { 1 }))
         .map(|d| d.join(&file))
         .find(|p| p.is_file())
-        .ok_or_else(|| format!("{} not found", file.to_string_lossy()))?;
+        .ok_or_else(|| format!("{} not found", file))?;
     // SAFETY: the library is one of ours (extensions/ next to the exe); its ABI string
     // is checked before anything else of it is used.
     unsafe {
-        let lib = libloading::Library::new(&path).map_err(|e| e.to_string())?;
-        let abi = *lib.get::<sc_api::AbiFn>(sc_api::SYM_ABI).map_err(|e| e.to_string())?;
+        let lib = sc_base::dylib::Library::open(&path)?;
+        let abi = lib.get::<sc_api::AbiFn>(sc_api::SYM_ABI)?;
         let theirs = abi();
         if theirs != sc_api::ABI {
             return Err(format!("built for {theirs}, the app is {}", sc_api::ABI));
         }
-        let create = *lib.get::<sc_api::CreateFn>(sc_api::SYM_CREATE).map_err(|e| e.to_string())?;
+        let create = lib.get::<sc_api::CreateFn>(sc_api::SYM_CREATE)?;
         let p = create(&HOST, Box::new(crate::vault::Scoped(id.to_string())));
         // Never unloaded: the plugin's code and vtable live in it.
         std::mem::forget(lib);

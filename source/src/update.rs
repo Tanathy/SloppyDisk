@@ -4,7 +4,7 @@
 //! checked against its SHA-256. The manifest an installation is at is kept beside it
 //! (`data/manifest.json`): an update fetches the packages whose hash differs in the repo's.
 
-use crate::discover::Json;
+use sc_base::json::{self, Value};
 use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -31,6 +31,8 @@ pub struct Package {
     pub description: String,
     asset: String,
     sha256: String,
+    /// The id it had in earlier releases.
+    replaces: String,
 }
 
 #[derive(Clone)]
@@ -133,11 +135,69 @@ pub fn startup() {
         }
     }
     let _ = std::fs::remove_dir_all(&staged);
+    renamed(&src);
     let no_data = !crate::util::data_dir("langs").join("en").join("core.lang").is_file();
     let no_exts = std::fs::read_dir(crate::util::ext_dir()).map_or(true, |mut d| d.next().is_none());
     if no_data || no_exts {
         bootstrap(&src, no_data, no_exts);
     }
+}
+
+/// Extensions that got a new id: the settings follow, and an installed one is fetched again
+/// under its new id. Until that succeeds its folder stays without an `extension.ini`.
+fn renamed(src: &Source) {
+    let Some(m) = local(src) else { return rename_in_config(src, &crate::extensions::replaced()) };
+    let root = src.app.join("extensions");
+    let mut ids = Vec::new();
+    for e in &m.exts {
+        let dir = root.join(&e.id);
+        if !e.replaces.is_empty() {
+            let old = root.join(&e.replaces);
+            if dir.is_dir() {
+                let _ = std::fs::remove_dir_all(&old);
+            } else if old.is_dir() && std::fs::rename(&old, &dir).is_ok() {
+                let _ = std::fs::remove_file(dir.join("extension.ini"));
+            }
+            ids.push((e.replaces.clone(), e.id.clone()));
+        }
+        if dir.is_dir() && !dir.join("extension.ini").exists() {
+            install(e.clone());
+        }
+    }
+    rename_in_config(src, &ids);
+}
+
+/// Extension ids in the settings: switched off, keys, buttons.
+fn rename_in_config(src: &Source, ids: &[(String, String)]) {
+    if ids.is_empty() {
+        return;
+    }
+    for name in ["sloppydisk.ini", "toolbar.ini"] {
+        let file = src.app.join("config").join(name);
+        let Ok(text) = std::fs::read_to_string(&file) else { continue };
+        let new: String = text.split_inclusive('\n').map(|l| rename_ids(l, ids)).collect();
+        if new != text {
+            let _ = std::fs::write(&file, new);
+        }
+    }
+}
+
+fn rename_ids(line: &str, ids: &[(String, String)]) -> String {
+    let Some((k, v)) = line.split_once('=') else { return line.into() };
+    if k.trim() == "ext_disabled" {
+        let end = &v[v.trim_end().len()..];
+        let list: Vec<&str> = v.split(',').map(str::trim).map(|id| ids.iter().find(|(old, _)| old == id).map_or(id, |(_, new)| new)).collect();
+        return format!("{k}={}{end}", list.join(","));
+    }
+    for (old, new) in ids {
+        if let Some(cmd) = k.trim().strip_prefix("key.").and_then(|c| c.strip_prefix(old.as_str())).filter(|c| c.starts_with('.')) {
+            return format!("key.{new}{cmd}={v}");
+        }
+        if let Some(cmd) = v.trim_start().strip_prefix("command.").and_then(|c| c.strip_prefix(old.as_str())).filter(|c| k.trim() == "command" && c.starts_with('.')) {
+            return format!("{k}= command.{new}{cmd}");
+        }
+    }
+    line.into()
 }
 
 /// First start of an exe that came alone: data/ and the default extensions.
@@ -183,23 +243,24 @@ fn fetch_manifest(src: &Source) -> Result<Manifest, String> {
 }
 
 fn parse(text: &str) -> Result<Manifest, String> {
-    let j = Json::parse(text).map_err(|e| format!("manifest.json: {e}"))?;
-    let pkg = |e: &Json, id: &str| Package {
-        id: if id.is_empty() { e.get("id").str().to_string() } else { id.to_string() },
-        name: e.get("name").str().to_string(),
-        description: e.get("description").str().to_string(),
-        asset: e.get("asset").str().to_string(),
-        sha256: e.get("sha256").str().to_lowercase(),
+    let j = json::parse(text).map_err(|e| format!("manifest.json: {e}"))?;
+    let pkg = |e: &Value, id: &str| Package {
+        id: if id.is_empty() { e["id"].text().to_string() } else { id.to_string() },
+        name: e["name"].text().to_string(),
+        description: e["description"].text().to_string(),
+        asset: e["asset"].text().to_string(),
+        sha256: e["sha256"].text().to_lowercase(),
+        replaces: e["replaces"].text().to_string(),
     };
     let exts = j
-        .get("extensions")
-        .items()
+        ["extensions"]
+        .list()
         .iter()
         .map(|e| pkg(e, ""))
         // The id names a folder: nothing that could leave the extensions folder.
         .filter(|e| !e.id.is_empty() && e.id.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-'))
         .collect();
-    Ok(Manifest { version: j.get("version").str().to_string(), raw: text.to_string(), exe: pkg(j.get("exe"), "exe"), data: pkg(j.get("data"), "data"), exts })
+    Ok(Manifest { version: j["version"].text().to_string(), raw: text.to_string(), exe: pkg(&j["exe"], "exe"), data: pkg(&j["data"], "data"), exts })
 }
 
 /// The manifest this installation is at.
@@ -617,6 +678,32 @@ mod tests {
         assert!(app.join("langs").join("en").join("core.lang").is_file(), "the staged data/ is in place");
         assert_eq!(std::fs::read_to_string(app.join("config").join("mine.ini")).unwrap(), "keep", "the user's config stays");
         assert!(app.join("extensions").join("sddemo").join("extension.ini").is_file(), "the staged extension is in place");
+
+        // An extension under a new id: fetched again, and the settings follow.
+        let old = m.raw.replace(r#""id":"sddemo","#, r#""id":"sddemo2","replaces":"sddemo","#);
+        std::fs::write(app.join("manifest.json"), old).unwrap();
+        std::fs::write(app.join("config").join("sloppydisk.ini"), "lang=en\next_disabled=hex,sddemo\nkey.sddemo.open=Ctrl+U\n").unwrap();
+        startup();
+        wait(|| !downloading("sddemo2"));
+        assert_eq!(failure("sddemo2"), None);
+        assert!(!app.join("extensions").join("sddemo").exists());
+        assert!(app.join("extensions").join("sddemo2").join("extension.ini").is_file());
+        assert_eq!(std::fs::read_to_string(app.join("config").join("sloppydisk.ini")).unwrap(), "lang=en\next_disabled=hex,sddemo2\nkey.sddemo2.open=Ctrl+U\n");
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_renamed_id_changes_only_as_an_id() {
+        let ids = [("dupes".to_string(), "image_dupes".to_string())];
+        for (from, to) in [
+            ("ext_disabled=dupes,hex\n", "ext_disabled=image_dupes,hex\n"),
+            ("ext_disabled=\n", "ext_disabled=\n"),
+            ("key.dupes.open=Ctrl+D\r\n", "key.image_dupes.open=Ctrl+D\r\n"),
+            ("command = command.dupes.open\n", "command = command.image_dupes.open\n"),
+            ("command = command.dupes2.open\n", "command = command.dupes2.open\n"),
+            ("path=C:\\dupes.old\n", "path=C:\\dupes.old\n"),
+        ] {
+            assert_eq!(rename_ids(from, &ids), to);
+        }
     }
 }

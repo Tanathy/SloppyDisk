@@ -1,24 +1,24 @@
 //! What is stored: requests, collections with folders, environments, globals,
 //! history and cookies. All of it goes into the app's encrypted vault.
 
-use serde::{Deserialize, Serialize};
+use sc_base::json::{self, FromJson, ToJson};
+use sc_base::{json_names, json_object, json_struct};
 use std::collections::BTreeMap;
 
 pub const METHODS: [&str; 9] = ["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS", "TRACE", "CONNECT"];
 
 /// One row of a key–value table (params, headers, form fields, variables).
-#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Kv {
     pub on: bool,
     pub key: String,
     pub value: String,
     /// form-data: `value` is a file path.
-    #[serde(default)]
     pub file: bool,
     /// Variables: hide the value on screen (still stored encrypted like the rest).
-    #[serde(default)]
     pub secret: bool,
 }
+json_struct!(Kv { on, key, value, file, secret });
 
 impl Kv {
     pub fn new(k: &str, v: &str) -> Kv {
@@ -30,7 +30,7 @@ pub fn enabled(v: &[Kv]) -> impl Iterator<Item = &Kv> {
     v.iter().filter(|k| k.on && !k.key.trim().is_empty())
 }
 
-#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, Default)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub enum BodyKind {
     #[default]
     None,
@@ -40,33 +40,28 @@ pub enum BodyKind {
     Binary,
     GraphQl,
 }
+json_names!(BodyKind { None, FormData, Urlencoded, Raw, Binary, GraphQl });
 
 pub const BODY_KINDS: [(BodyKind, &str); 6] = [(BodyKind::None, "none"), (BodyKind::FormData, "form-data"), (BodyKind::Urlencoded, "x-www-form-urlencoded"), (BodyKind::Raw, "raw"), (BodyKind::Binary, "binary"), (BodyKind::GraphQl, "GraphQL")];
 
 /// Raw body languages and the Content-Type each implies.
 pub const RAW_TYPES: [(&str, &str); 5] = [("Text", "text/plain"), ("JSON", "application/json"), ("XML", "application/xml"), ("HTML", "text/html"), ("JavaScript", "application/javascript")];
 
-#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Body {
     pub kind: BodyKind,
-    #[serde(default)]
     pub raw: String,
     /// Index into RAW_TYPES.
-    #[serde(default)]
     pub raw_type: usize,
-    #[serde(default)]
     pub form: Vec<Kv>,
-    #[serde(default)]
     pub urlencoded: Vec<Kv>,
-    #[serde(default)]
     pub file: String,
-    #[serde(default)]
     pub gql_query: String,
-    #[serde(default)]
     pub gql_vars: String,
 }
+json_struct!(Body { kind, raw, raw_type, form, urlencoded, file, gql_query, gql_vars });
 
-#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, Default)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub enum AuthKind {
     /// From the folder or collection above.
     #[default]
@@ -82,6 +77,7 @@ pub enum AuthKind {
     Hawk,
     Jwt,
 }
+json_names!(AuthKind { Inherit, None, Basic, Bearer, ApiKey, Digest, OAuth1, OAuth2, AwsV4, Hawk, Jwt });
 
 pub const AUTH_KINDS: [(AuthKind, &str); 11] = [
     (AuthKind::Inherit, "at_auth_inherit_name"),
@@ -164,12 +160,12 @@ pub fn auth_fields(k: AuthKind) -> &'static [AuthField] {
     }
 }
 
-#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Auth {
     pub kind: AuthKind,
-    #[serde(default)]
     pub f: BTreeMap<String, String>,
 }
+json_struct!(Auth { kind, f });
 
 impl Auth {
     pub fn get(&self, k: &str) -> &str {
@@ -177,7 +173,7 @@ impl Auth {
     }
 }
 
-#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, Default)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub enum CheckKind {
     #[default]
     Status,
@@ -186,6 +182,7 @@ pub enum CheckKind {
     Body,
     Json,
 }
+json_names!(CheckKind { Status, Time, Header, Body, Json });
 
 pub const CHECK_KINDS: [(CheckKind, &str); 5] = [(CheckKind::Status, "at_ck_status"), (CheckKind::Time, "at_ck_time"), (CheckKind::Header, "at_ck_header"), (CheckKind::Body, "at_ck_body"), (CheckKind::Json, "at_ck_json")];
 
@@ -194,18 +191,17 @@ pub const OPS: [&str; 9] = ["equals", "not equals", "contains", "not contains", 
 pub const OP_LABELS: [&str; 9] = ["at_op_eq", "at_op_ne", "at_op_contains", "at_op_not_contains", "at_op_lt", "at_op_gt", "at_op_exists", "at_op_not_exists", "at_op_type"];
 
 /// A click-built test: `kind`, `target` (header name / JSON path), `op`, `value`.
-#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Check {
     pub on: bool,
     pub kind: CheckKind,
-    #[serde(default)]
     pub target: String,
     pub op: usize,
-    #[serde(default)]
     pub value: String,
 }
+json_struct!(Check { on, kind, target, op, value });
 
-#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, Default)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub enum From {
     #[default]
     Json,
@@ -214,30 +210,31 @@ pub enum From {
     Status,
     Body,
 }
+json_names!(From { Json, Header, Cookie, Status, Body });
 
 pub const FROMS: [(From, &str); 5] = [(From::Json, "at_ck_json"), (From::Header, "at_ck_header"), (From::Cookie, "at_from_cookie"), (From::Status, "at_ck_status"), (From::Body, "at_from_body")];
 
-#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, Default)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub enum Scope {
     #[default]
     Environment,
     Collection,
     Global,
 }
+json_names!(Scope { Environment, Collection, Global });
 
 /// Saves part of the response into a variable (instead of a script).
-#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Extract {
     pub on: bool,
     pub var: String,
     pub from: From,
-    #[serde(default)]
     pub path: String,
-    #[serde(default)]
     pub scope: Scope,
 }
+json_struct!(Extract { on, var, from, path, scope });
 
-#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Settings {
     pub follow: bool,
     pub max_redirects: u32,
@@ -247,6 +244,7 @@ pub struct Settings {
     pub max_body: u64,
     pub cookies: bool,
 }
+json_struct!(Settings { follow, max_redirects, verify, timeout_ms, max_body, cookies });
 
 impl Default for Settings {
     fn default() -> Self {
@@ -254,28 +252,21 @@ impl Default for Settings {
     }
 }
 
-#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Request {
     pub name: String,
     pub method: String,
     pub url: String,
-    #[serde(default)]
     pub params: Vec<Kv>,
-    #[serde(default)]
     pub headers: Vec<Kv>,
-    #[serde(default)]
     pub body: Body,
-    #[serde(default)]
     pub auth: Auth,
-    #[serde(default)]
     pub checks: Vec<Check>,
-    #[serde(default)]
     pub extracts: Vec<Extract>,
-    #[serde(default)]
     pub settings: Settings,
-    #[serde(default)]
     pub docs: String,
 }
+json_struct!(Request { name, method, url, params, headers, body, auth, checks, extracts, settings, docs });
 
 impl Default for Request {
     fn default() -> Self {
@@ -297,35 +288,48 @@ impl Default for Request {
 
 // Requests outnumber folders, so boxing the big variant would not save memory.
 #[allow(clippy::large_enum_variant)]
-#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum Node {
     Folder(Folder),
     Req(Request),
 }
 
-#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
-pub struct Folder {
-    pub name: String,
-    #[serde(default)]
-    pub items: Vec<Node>,
-    #[serde(default)]
-    pub auth: Auth,
-    #[serde(default)]
-    pub docs: String,
+impl ToJson for Node {
+    fn to_json(&self) -> json::Value {
+        match self {
+            Node::Folder(f) => json_object! {"Folder": f},
+            Node::Req(r) => json_object! {"Req": r},
+        }
+    }
 }
 
-#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
-pub struct Collection {
+impl FromJson for Node {
+    fn from_json(v: &json::Value) -> Result<Node, String> {
+        if let Some(f) = v.get("Folder") {
+            return Folder::from_json(f).map(Node::Folder);
+        }
+        Request::from_json(v.get("Req").ok_or("expected a folder or a request")?).map(Node::Req)
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Folder {
     pub name: String,
-    #[serde(default)]
     pub items: Vec<Node>,
-    #[serde(default)]
-    pub vars: Vec<Kv>,
-    #[serde(default)]
     pub auth: Auth,
-    #[serde(default)]
     pub docs: String,
 }
+json_struct!(Folder { name, items, auth, docs });
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Collection {
+    pub name: String,
+    pub items: Vec<Node>,
+    pub vars: Vec<Kv>,
+    pub auth: Auth,
+    pub docs: String,
+}
+json_struct!(Collection { name, items, vars, auth, docs });
 
 /// A path into a collection: collection index, then item indexes down the folders.
 pub type Path = Vec<usize>;
@@ -408,14 +412,14 @@ impl Collection {
     }
 }
 
-#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Env {
     pub name: String,
-    #[serde(default)]
     pub vars: Vec<Kv>,
 }
+json_struct!(Env { name, vars });
 
-#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Cookie {
     pub domain: String,
     /// Domain cookie (also for subdomains) or host-only.
@@ -428,29 +432,26 @@ pub struct Cookie {
     /// Unix seconds; None = session cookie.
     pub expires: Option<i64>,
 }
+json_struct!(Cookie { domain, sub, path, name, value, secure, http_only, expires });
 
-#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct HistoryEntry {
     pub when: String,
     pub status: u16,
     pub ms: u64,
     pub req: Request,
 }
+json_struct!(HistoryEntry { when, status, ms, req });
 
 pub const HISTORY_MAX: usize = 200;
 
-#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Workspace {
-    #[serde(default)]
     pub collections: Vec<Collection>,
-    #[serde(default)]
     pub envs: Vec<Env>,
-    #[serde(default)]
     pub active_env: Option<usize>,
-    #[serde(default)]
     pub globals: Vec<Kv>,
-    #[serde(default)]
     pub history: Vec<HistoryEntry>,
-    #[serde(default)]
     pub cookies: Vec<Cookie>,
 }
+json_struct!(Workspace { collections, envs, active_env, globals, history, cookies });

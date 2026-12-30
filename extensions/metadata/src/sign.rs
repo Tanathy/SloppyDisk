@@ -4,15 +4,132 @@
 
 use crate::Fields;
 use sc_api::tr;
+use sc_base::com::{wide, Guid};
+use std::ffi::{c_char, c_void, CStr};
 use std::fs::File;
 use std::os::windows::io::AsRawHandle;
 use std::path::Path;
-use windows::core::{HSTRING, PCWSTR, PWSTR};
-use windows::Win32::Foundation::{FILETIME, HANDLE, HWND, SYSTEMTIME, TRUST_E_NOSIGNATURE, TRUST_E_PROVIDER_UNKNOWN, TRUST_E_SUBJECT_FORM_UNKNOWN};
-use windows::Win32::Security::Cryptography::Catalog::*;
-use windows::Win32::Security::Cryptography::{CertGetNameStringW, CERT_CONTEXT, CERT_NAME_ISSUER_FLAG, CERT_NAME_SIMPLE_DISPLAY_TYPE};
-use windows::Win32::Security::WinTrust::*;
-use windows::Win32::System::Time::{FileTimeToSystemTime, SystemTimeToTzSpecificLocalTime};
+use std::ptr::{null, null_mut};
+
+type Handle = *mut c_void;
+
+/// WINTRUST_FILE_INFO.
+#[repr(C)]
+struct FileInfo {
+    size: u32,
+    path: *const u16,
+    file: Handle,
+    known: *const Guid,
+}
+
+/// WINTRUST_CATALOG_INFO.
+#[repr(C)]
+struct CatalogInfo {
+    size: u32,
+    version: u32,
+    catalog: *const u16,
+    tag: *const u16,
+    path: *const u16,
+    file: Handle,
+    hash: *const u8,
+    hash_len: u32,
+    context: *const c_void,
+    admin: isize,
+}
+
+/// WINTRUST_DATA.
+#[repr(C)]
+struct Data {
+    size: u32,
+    policy: *const c_void,
+    sip: *const c_void,
+    ui: u32,
+    revocation: u32,
+    choice: u32,
+    /// By `choice`.
+    what: *const c_void,
+    action: u32,
+    state: Handle,
+    url: *const u16,
+    flags: u32,
+    context: u32,
+    settings: *const c_void,
+}
+
+/// CRYPT_PROVIDER_SGNR, as far as it is read.
+#[repr(C)]
+struct Signer {
+    size: u32,
+    as_of: [u32; 2],
+    certs: u32,
+    chain: *const c_void,
+    kind: u32,
+    info: *const SignerInfo,
+    error: u32,
+    counter_signers: u32,
+}
+
+/// CRYPT_INTEGER_BLOB.
+#[repr(C)]
+struct Blob {
+    len: u32,
+    data: *const u8,
+}
+
+/// CMSG_SIGNER_INFO, as far as it is read.
+#[repr(C)]
+struct SignerInfo {
+    version: u32,
+    issuer: Blob,
+    serial: Blob,
+    hash: *const c_char,
+}
+
+/// CRYPT_PROVIDER_CERT, as far as it is read.
+#[repr(C)]
+struct Cert {
+    size: u32,
+    cert: *const c_void,
+}
+
+/// CATALOG_INFO.
+#[repr(C)]
+struct CatalogFile {
+    size: u32,
+    path: [u16; 260],
+}
+
+/// SYSTEMTIME: year, month, day of the week, day, hour, minute, second, millisecond.
+type Time = [u16; 8];
+
+#[link(name = "wintrust")]
+extern "system" {
+    fn WinVerifyTrust(window: Handle, action: *const Guid, data: *mut Data) -> i32;
+    fn WTHelperProvDataFromStateData(state: Handle) -> *mut c_void;
+    fn WTHelperGetProvSignerFromChain(data: *mut c_void, i: u32, counter: i32, k: u32) -> *const Signer;
+    fn WTHelperGetProvCertFromChain(signer: *const Signer, i: u32) -> *const Cert;
+    fn CryptCATAdminAcquireContext2(admin: *mut isize, subsystem: *const Guid, hash: *const u16, policy: *const c_void, flags: u32) -> i32;
+    fn CryptCATAdminCalcHashFromFileHandle2(admin: isize, file: Handle, n: *mut u32, hash: *mut u8, flags: u32) -> i32;
+    fn CryptCATAdminEnumCatalogFromHash(admin: isize, hash: *const u8, n: u32, flags: u32, before: *mut isize) -> isize;
+    fn CryptCATCatalogInfoFromContext(catalog: isize, info: *mut CatalogFile, flags: u32) -> i32;
+    fn CryptCATAdminReleaseCatalogContext(admin: isize, catalog: isize, flags: u32) -> i32;
+    fn CryptCATAdminReleaseContext(admin: isize, flags: u32) -> i32;
+}
+
+#[link(name = "crypt32")]
+extern "system" {
+    fn CertGetNameStringW(cert: *const c_void, kind: u32, flags: u32, param: *const c_void, name: *mut u16, n: u32) -> u32;
+}
+
+#[link(name = "kernel32")]
+extern "system" {
+    fn FileTimeToSystemTime(t: *const [u32; 2], out: *mut Time) -> i32;
+    fn SystemTimeToTzSpecificLocalTime(zone: *const c_void, utc: *const Time, local: *mut Time) -> i32;
+}
+
+/// WTD_CHOICE_...
+const FILE: u32 = 1;
+const CATALOG: u32 = 2;
 
 pub const FIELDS: [&str; 5] = ["md_sig", "md_signer", "md_issuer", "md_signed", "md_sig_hash"];
 
@@ -27,10 +144,11 @@ struct Signature {
 }
 
 pub fn read(file: &Path, f: &mut Fields) {
-    let name = HSTRING::from(file);
-    let mut info = WINTRUST_FILE_INFO { cbStruct: size_of::<WINTRUST_FILE_INFO>() as u32, pcwszFilePath: PCWSTR(name.as_ptr()), ..Default::default() };
-    let mut s = verify(WTD_CHOICE_FILE, WINTRUST_DATA_0 { pFile: &mut info });
-    let none = [TRUST_E_NOSIGNATURE, TRUST_E_SUBJECT_FORM_UNKNOWN, TRUST_E_PROVIDER_UNKNOWN].iter().any(|e| e.0 == s.result);
+    let name = wide(file);
+    let info = FileInfo { size: size_of::<FileInfo>() as u32, path: name.as_ptr(), file: null_mut(), known: null() };
+    let mut s = verify(FILE, (&raw const info).cast());
+    // TRUST_E_NOSIGNATURE, _SUBJECT_FORM_UNKNOWN, _PROVIDER_UNKNOWN
+    let none = [0x800B_0100, 0x800B_0003, 0x800B_0001].contains(&(s.result as u32));
     if none {
         match catalog(file, &name) {
             Some(c) => s = c,
@@ -44,46 +162,58 @@ pub fn read(file: &Path, f: &mut Fields) {
     f.put("md_sig_hash", s.hash);
 }
 
-fn verify(choice: WINTRUST_DATA_UNION_CHOICE, what: WINTRUST_DATA_0) -> Signature {
-    let mut data = WINTRUST_DATA {
-        cbStruct: size_of::<WINTRUST_DATA>() as u32,
-        dwUIChoice: WTD_UI_NONE,
-        fdwRevocationChecks: WTD_REVOKE_NONE,
-        dwUnionChoice: choice,
-        Anonymous: what,
-        dwStateAction: WTD_STATEACTION_VERIFY,
-        dwProvFlags: WTD_CACHE_ONLY_URL_RETRIEVAL,
-        ..Default::default()
+fn verify(choice: u32, what: *const c_void) -> Signature {
+    /// WINTRUST_ACTION_GENERIC_VERIFY_V2.
+    const ACTION: Guid = Guid::new(0x00aac56b_cd44_11d0_8cc2_00c04fc295ee);
+    const NO_UI: u32 = 2;
+    const VERIFY: u32 = 1;
+    const CLOSE: u32 = 2;
+    const CACHE_ONLY: u32 = 0x1000;
+    const ISSUER: u32 = 1;
+    let mut data = Data {
+        size: size_of::<Data>() as u32,
+        policy: null(),
+        sip: null(),
+        ui: NO_UI,
+        revocation: 0,
+        choice,
+        what,
+        action: VERIFY,
+        state: null_mut(),
+        url: null(),
+        flags: CACHE_ONLY,
+        context: 0,
+        settings: null(),
     };
-    let mut action = WINTRUST_ACTION_GENERIC_VERIFY_V2;
     let mut s = Signature { result: 0, signer: String::new(), issuer: String::new(), signed: String::new(), hash: String::new() };
     // SAFETY: the structures live through both calls; what the state data points to is
     // read before it is closed.
     unsafe {
-        s.result = WinVerifyTrust(HWND::default(), &mut action, (&mut data as *mut WINTRUST_DATA).cast());
-        let signer = WTHelperProvDataFromStateData(data.hWVTStateData);
-        let signer = if signer.is_null() { std::ptr::null_mut() } else { WTHelperGetProvSignerFromChain(signer, 0, false, 0) };
+        s.result = WinVerifyTrust(null_mut(), &ACTION, &mut data);
+        let state = WTHelperProvDataFromStateData(data.state);
+        let signer = if state.is_null() { null() } else { WTHelperGetProvSignerFromChain(state, 0, 0, 0) };
         if let Some(sg) = signer.as_ref() {
-            if let Some(cert) = WTHelperGetProvCertFromChain(signer, 0).as_ref() {
-                (s.signer, s.issuer) = (cert_name(cert.pCert, 0), cert_name(cert.pCert, CERT_NAME_ISSUER_FLAG));
+            if let Some(c) = WTHelperGetProvCertFromChain(signer, 0).as_ref() {
+                (s.signer, s.issuer) = (cert_name(c.cert, 0), cert_name(c.cert, ISSUER));
             }
-            if sg.csCounterSigners > 0 {
-                s.signed = local_time(&sg.sftVerifyAsOf);
+            if sg.counter_signers > 0 {
+                s.signed = local_time(&sg.as_of);
             }
-            if let Some(i) = sg.psSigner.as_ref() {
-                s.hash = hash_name(i.HashAlgorithm.pszObjId.to_string().unwrap_or_default());
+            if let Some(i) = sg.info.as_ref().filter(|i| !i.hash.is_null()) {
+                s.hash = hash_name(CStr::from_ptr(i.hash).to_string_lossy().into_owned());
             }
         }
-        data.dwStateAction = WTD_STATEACTION_CLOSE;
-        WinVerifyTrust(HWND::default(), &mut action, (&mut data as *mut WINTRUST_DATA).cast());
+        data.action = CLOSE;
+        WinVerifyTrust(null_mut(), &ACTION, &mut data);
     }
     s
 }
 
-unsafe fn cert_name(c: *const CERT_CONTEXT, flags: u32) -> String {
+unsafe fn cert_name(c: *const c_void, flags: u32) -> String {
+    const SIMPLE_DISPLAY: u32 = 4;
     let mut b = [0u16; 512];
     // SAFETY: the caller's live certificate; the buffer carries its length.
-    let n = unsafe { CertGetNameStringW(c, CERT_NAME_SIMPLE_DISPLAY_TYPE, flags, None, Some(&mut b)) };
+    let n = unsafe { CertGetNameStringW(c, SIMPLE_DISPLAY, flags, null(), b.as_mut_ptr(), b.len() as u32) };
     String::from_utf16_lossy(&b[..(n as usize).saturating_sub(1)])
 }
 
@@ -98,49 +228,52 @@ fn hash_name(oid: String) -> String {
     }
 }
 
-fn local_time(t: &FILETIME) -> String {
-    let (mut utc, mut local) = (SYSTEMTIME::default(), SYSTEMTIME::default());
+fn local_time(t: &[u32; 2]) -> String {
+    let (mut utc, mut local) = (Time::default(), Time::default());
     // SAFETY: plain conversions between locals.
-    let ok = unsafe { FileTimeToSystemTime(t, &mut utc).is_ok() && SystemTimeToTzSpecificLocalTime(None, &utc, &mut local).is_ok() };
-    if ok { format!("{}-{:02}-{:02} {:02}:{:02}", local.wYear, local.wMonth, local.wDay, local.wHour, local.wMinute) } else { String::new() }
+    let ok = unsafe { FileTimeToSystemTime(t, &mut utc) != 0 && SystemTimeToTzSpecificLocalTime(null(), &utc, &mut local) != 0 };
+    let [y, mo, _, d, h, mi, ..] = local;
+    if ok { format!("{y}-{mo:02}-{d:02} {h:02}:{mi:02}") } else { String::new() }
 }
 
 /// The file's hash looked up in the system's catalogs.
-fn catalog(file: &Path, name: &HSTRING) -> Option<Signature> {
+fn catalog(file: &Path, name: &[u16]) -> Option<Signature> {
     let h = File::open(file).ok()?;
-    let raw = HANDLE(h.as_raw_handle());
+    let raw = h.as_raw_handle();
     // SAFETY: contexts are released below, buffers carry their lengths, the file stays open.
     unsafe {
-        let mut admin = 0isize;
-        CryptCATAdminAcquireContext2(&mut admin, None, windows::core::w!("SHA256"), None, 0).ok()?;
+        let mut admin = 0;
+        if CryptCATAdminAcquireContext2(&mut admin, null(), wide("SHA256").as_ptr(), null(), 0) == 0 {
+            return None;
+        }
         let mut hash = [0u8; 64];
         let mut n = hash.len() as u32;
         let mut out = None;
-        if CryptCATAdminCalcHashFromFileHandle2(admin, raw, &mut n, Some(hash.as_mut_ptr()), 0).is_ok() {
-            let hash = &mut hash[..n as usize];
-            let ctx = CryptCATAdminEnumCatalogFromHash(admin, hash, 0, None);
-            if ctx != 0 {
-                let mut ci = CATALOG_INFO { cbStruct: size_of::<CATALOG_INFO>() as u32, ..Default::default() };
-                if CryptCATCatalogInfoFromContext(ctx, &mut ci, 0).is_ok() {
-                    let mut tag: Vec<u16> = hash.iter().flat_map(|b| format!("{b:02X}").encode_utf16().collect::<Vec<_>>()).chain([0]).collect();
-                    let path = ci.wszCatalogFile;
-                    let mut info = WINTRUST_CATALOG_INFO {
-                        cbStruct: size_of::<WINTRUST_CATALOG_INFO>() as u32,
-                        pcwszCatalogFilePath: PCWSTR(path.as_ptr()),
-                        pcwszMemberTag: PCWSTR(PWSTR(tag.as_mut_ptr()).0),
-                        pcwszMemberFilePath: PCWSTR(name.as_ptr()),
-                        hMemberFile: raw,
-                        pbCalculatedFileHash: hash.as_mut_ptr(),
-                        cbCalculatedFileHash: n,
-                        hCatAdmin: admin,
-                        ..Default::default()
+        if CryptCATAdminCalcHashFromFileHandle2(admin, raw, &mut n, hash.as_mut_ptr(), 0) != 0 {
+            let hash = &hash[..n as usize];
+            let found = CryptCATAdminEnumCatalogFromHash(admin, hash.as_ptr(), n, 0, null_mut());
+            if found != 0 {
+                let mut at = CatalogFile { size: size_of::<CatalogFile>() as u32, path: [0; 260] };
+                if CryptCATCatalogInfoFromContext(found, &mut at, 0) != 0 {
+                    let tag = wide(hash.iter().map(|b| format!("{b:02X}")).collect::<String>());
+                    let info = CatalogInfo {
+                        size: size_of::<CatalogInfo>() as u32,
+                        version: 0,
+                        catalog: at.path.as_ptr(),
+                        tag: tag.as_ptr(),
+                        path: name.as_ptr(),
+                        file: raw,
+                        hash: hash.as_ptr(),
+                        hash_len: n,
+                        context: null(),
+                        admin,
                     };
-                    out = Some(verify(WTD_CHOICE_CATALOG, WINTRUST_DATA_0 { pCatalog: &mut info }));
+                    out = Some(verify(CATALOG, (&raw const info).cast()));
                 }
-                let _ = CryptCATAdminReleaseCatalogContext(admin, ctx, 0);
+                CryptCATAdminReleaseCatalogContext(admin, found, 0);
             }
         }
-        let _ = CryptCATAdminReleaseContext(admin, 0);
+        CryptCATAdminReleaseContext(admin, 0);
         out
     }
 }

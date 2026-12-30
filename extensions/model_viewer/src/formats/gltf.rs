@@ -4,7 +4,7 @@
 use super::{le, Res, BAD, VARIANT};
 use crate::geo::{Geo, Up};
 use crate::math::*;
-use serde_json::Value;
+use sc_base::json::{self, Value};
 use std::path::Path;
 
 struct Doc {
@@ -12,14 +12,11 @@ struct Doc {
     buffers: Vec<Vec<u8>>,
 }
 
-fn list<'a>(v: &'a Value, k: &str) -> &'a [Value] {
-    v[k].as_array().map_or(&[], Vec::as_slice)
-}
 fn index(v: &Value) -> Option<usize> {
     v.as_u64().map(|v| v as usize)
 }
 fn floats(v: &Value) -> Vec<f64> {
-    v.as_array().map(|a| a.iter().map(|v| v.as_f64().unwrap_or(0.0)).collect()).unwrap_or_default()
+    v.list().iter().map(|v| v.as_f64().unwrap_or(0.0)).collect()
 }
 
 pub fn load(b: &[u8], dir: &Path, g: &mut Geo) -> Res {
@@ -39,11 +36,11 @@ pub fn load(b: &[u8], dir: &Path, g: &mut Geo) -> Res {
             at += 8 + n as usize;
         }
     }
-    let j: Value = serde_json::from_slice(json).map_err(|_| BAD)?;
+    let j = json::parse_bytes(json).map_err(|_| BAD)?;
     if !j["asset"]["version"].as_str().is_some_and(|v| v.starts_with('2')) {
         return Err(VARIANT);
     }
-    let buffers = list(&j, "buffers").iter().map(|x| match x["uri"].as_str() {
+    let buffers = j["buffers"].list().iter().map(|x| match x["uri"].as_str() {
         None => bin.unwrap_or_default().to_vec(),
         Some(u) => match u.strip_prefix("data:") {
             Some(d) => base64(d.split_once(',').map_or("", |d| d.1)),
@@ -51,10 +48,10 @@ pub fn load(b: &[u8], dir: &Path, g: &mut Geo) -> Res {
         },
     });
     let d = Doc { buffers: buffers.collect(), j };
-    let nodes = list(&d.j, "nodes");
+    let nodes = d.j["nodes"].list();
     let mut world: Vec<Option<M4>> = vec![None; nodes.len()];
     let mut has_parent = vec![false; nodes.len()];
-    for c in nodes.iter().flat_map(|n| list(n, "children")).filter_map(index) {
+    for c in nodes.iter().flat_map(|n| n["children"].list()).filter_map(index) {
         if let Some(p) = has_parent.get_mut(c) {
             *p = true;
         }
@@ -72,17 +69,17 @@ pub fn load(b: &[u8], dir: &Path, g: &mut Geo) -> Res {
         let m = m.times(&local(n));
         world[i] = Some(m);
         order.push(i);
-        todo.extend(list(n, "children").iter().filter_map(index).map(|c| (c, m)));
+        todo.extend(n["children"].list().iter().filter_map(index).map(|c| (c, m)));
     }
     if nodes.is_empty() {
-        for m in list(&d.j, "meshes") {
+        for m in d.j["meshes"].list() {
             mesh(&d, m, &[], &M4::ID, None, g);
         }
     }
     for i in order {
         let n = &nodes[i];
         let Some(ms) = index(&n["mesh"]).map(|k| &d.j["meshes"][k]) else { continue };
-        let weights = if n["weights"].is_array() { floats(&n["weights"]) } else { floats(&ms["weights"]) };
+        let weights = if n["weights"].as_array().is_some() { floats(&n["weights"]) } else { floats(&ms["weights"]) };
         let skin = index(&n["skin"]).map(|s| {
             let s = &d.j["skins"][s];
             let bind = index(&s["inverseBindMatrices"]).and_then(|a| d.accessor(a, 16)).unwrap_or_default();
@@ -90,7 +87,7 @@ pub fn load(b: &[u8], dir: &Path, g: &mut Geo) -> Res {
                 let w = index(j).and_then(|j| *world.get(j)?).unwrap_or(M4::ID);
                 w.times(&M4::from_slice(bind.get(k * 16..).unwrap_or(&[])).unwrap_or(M4::ID))
             };
-            list(s, "joints").iter().enumerate().map(joint).collect::<Vec<M4>>()
+            s["joints"].list().iter().enumerate().map(joint).collect::<Vec<M4>>()
         });
         mesh(&d, ms, &weights, &world[i].unwrap_or(M4::ID), skin.as_deref(), g);
     }
@@ -116,16 +113,16 @@ fn local(n: &Value) -> M4 {
 }
 
 fn mesh(d: &Doc, ms: &Value, weights: &[f64], m: &M4, skin: Option<&[M4]>, g: &mut Geo) {
-    for p in list(ms, "primitives") {
+    for p in ms["primitives"].list() {
         g.check();
         let at = &p["attributes"];
         let ext = &p["extensions"];
-        let packed = ext["KHR_draco_mesh_compression"].is_object();
+        let packed = ext["KHR_draco_mesh_compression"].as_object().is_some();
         let Some(mut pos) = index(&at["POSITION"]).filter(|_| !packed).and_then(|a| d.accessor(a, 3)) else {
             g.skipped += 1;
             continue;
         };
-        for (t, w) in list(p, "targets").iter().zip(weights).filter(|t| *t.1 != 0.0) {
+        for (t, w) in p["targets"].list().iter().zip(weights).filter(|t| *t.1 != 0.0) {
             for (a, b) in pos.iter_mut().zip(index(&t["POSITION"]).and_then(|a| d.accessor(a, 3)).unwrap_or_default()) {
                 *a += b * w;
             }
@@ -186,7 +183,7 @@ fn mesh(d: &Doc, ms: &Value, weights: &[f64], m: &M4, skin: Option<&[M4]>, g: &m
 impl Doc {
     /// `n` numbers for every element.
     fn accessor(&self, i: usize, n: usize) -> Option<Vec<f64>> {
-        let a = self.j["accessors"].get(i)?;
+        let a = self.j["accessors"].list().get(i)?;
         let kind = a["componentType"].as_u64()?;
         let count = index(&a["count"])?;
         let norm = a["normalized"].as_bool().unwrap_or(false);
@@ -215,8 +212,8 @@ impl Doc {
     }
 
     fn view(&self, v: usize, offset: usize, kind: u64, norm: bool, count: usize, n: usize) -> Option<Vec<f64>> {
-        let v = self.j["bufferViews"].get(v)?;
-        if v["extensions"]["EXT_meshopt_compression"].is_object() {
+        let v = self.j["bufferViews"].list().get(v)?;
+        if v["extensions"]["EXT_meshopt_compression"].as_object().is_some() {
             return None;
         }
         let from = index(&v["byteOffset"]).unwrap_or(0);

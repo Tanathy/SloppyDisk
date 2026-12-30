@@ -437,6 +437,7 @@ pref_about = Hakkında
 about_version = Sürüm
 about_author = Yapan
 about_donate = Destekle
+about_licenses = Lisanslar
 ext_check = Denetle
 ext_checking = Denetleniyor…
 ext_downloading = İndiriliyor…

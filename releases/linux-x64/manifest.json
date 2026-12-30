@@ -1,16 +1,16 @@
 {
  "name": "Sloppy Disk",
- "version": "0.94b",
+ "version": "0.95a",
  "platform": "linux-x64",
  "exe": {
   "asset": "releases/linux-x64/sloppydisk-linux-x64.tar.gz",
-  "size": 2681510,
-  "sha256": "020db3d2fb666f88ed334202dc30aacc0119277625e04b95b6a9200f2b1f72fb"
+  "size": 2583431,
+  "sha256": "b971c3c640eab1ae55323eeb15d118eead90aba1ec96f82fa9d3f05a7b3d17c4"
  },
  "data": {
   "asset": "data/releases/data.tar.gz",
-  "size": 190870,
-  "sha256": "3315b802fe7cf562becdd68ab70b127a614442f5b9ee1384d02cd68d6a7962b4"
+  "size": 202318,
+  "sha256": "49adc00550a5b6e19ddd78b775c6dd7cdf03433f109bda2c1a064daa52eddec9"
  },
  "extensions": [
   {
@@ -18,136 +18,137 @@
    "name": "API tester",
    "description": "HTTP requests, collections, environments, auth, checks, runner; for testing",
    "asset": "extensions/apitest/releases/apitest-linux-x64.tar.gz",
-   "size": 1818214,
-   "sha256": "8bec4424169ef83f3e479b2821cd6954641e0effccb086b845b55a1648762685"
+   "size": 1610450,
+   "sha256": "06f670fcbd4b2dab8506e120e0897a4472706ba63487400e999c56ac084a6670"
   },
   {
    "id": "archive",
    "name": "Archives",
    "description": "zip, 7z, tar, gz, bz2, xz, zst: browse, extract, pack, modify",
    "asset": "extensions/archive/releases/archive-linux-x64.tar.gz",
-   "size": 1556935,
-   "sha256": "974c77793570d95c6140ab626f5b96ea8be85733b869bc1c2abba861f0eaa0c8"
+   "size": 721119,
+   "sha256": "d61af945f154a6b95bdb5639e9666784ae84c1f007d4075bba301addafab2c15"
   },
   {
    "id": "disk_clone",
    "name": "Disk cloning",
    "description": "Whole disks and partitions onto disks or into VHD, VHDX and VMDK files, and back",
    "asset": "extensions/disk_clone/releases/disk_clone-linux-x64.tar.gz",
-   "size": 935804,
-   "sha256": "1713f2c7de203902e8428a5e4e3d64a7d75527a02adc5e20576558ad17530f6c"
-  },
-  {
-   "id": "dupes",
-   "name": "Duplicate images",
-   "description": "Finds duplicate and near-duplicate pictures; tells real copies from look-alikes with different content",
-   "asset": "extensions/dupes/releases/dupes-linux-x64.tar.gz",
-   "size": 1097346,
-   "sha256": "6f3051d2ca0e1626745ffc0773af844dbedec6b3958abe4e1d5cc1eee304b183"
+   "size": 934833,
+   "sha256": "2ac8123d57ad8b2c5dea67ea8944edf72d07c53cdd841b7c6577d10893442472"
   },
   {
    "id": "folder_overview",
    "name": "Folder overview",
    "description": "Ctrl+Q on a folder: its files by kind, with subfolders",
    "asset": "extensions/folder_overview/releases/folder_overview-linux-x64.tar.gz",
-   "size": 270396,
-   "sha256": "0d8bdea13c3e17760dffc8aef77fe49e3c3609144266af9ce07ddc7384114fc3"
+   "size": 270470,
+   "sha256": "800f1eaa15db27a9f49df2b631cb01a8d43f0342a3b2eaf0d9733a7f45b27cef"
   },
   {
    "id": "hex",
    "name": "HEX editor",
    "description": "Binary / HEX editor in the third column",
    "asset": "extensions/hex/releases/hex-linux-x64.tar.gz",
-   "size": 359918,
-   "sha256": "3d22fcda022497b148f07c47f90388bd9998d6f93326f5320c5f7124edd82a41"
+   "size": 360259,
+   "sha256": "ce163385b0a6ebdf9e6649df171cf56f138cd4157286d341b8a003f1c379e5ea"
+  },
+  {
+   "id": "image_dupes",
+   "name": "Duplicate image finder",
+   "description": "Finds duplicate and near-duplicate pictures; tells real copies from look-alikes with different content",
+   "asset": "extensions/image_dupes/releases/image_dupes-linux-x64.tar.gz",
+   "size": 1009408,
+   "sha256": "e1afb7b651e0b49cf9cc299ef442e1cb6e2ba4c856087a4d05768282d86b5dbc",
+   "replaces": "dupes"
   },
   {
    "id": "image_viewer",
    "name": "Image viewer",
    "description": "F3 preview for images; arrows browse the folder",
    "asset": "extensions/image_viewer/releases/image_viewer-linux-x64.tar.gz",
-   "size": 784047,
-   "sha256": "886c6d7755109853ce6c7ed52030929435847f03e6b40f8caebc3320d684eee5"
+   "size": 408403,
+   "sha256": "d4f6eee72813dca652dc9e282be444c4bd46e58caa124b8da760eccff9298581"
   },
   {
    "id": "media",
    "name": "Media player",
    "description": "Ctrl+Q plays video and audio",
    "asset": "extensions/media/releases/media-linux-x64.tar.gz",
-   "size": 300735,
-   "sha256": "7f52d60b6637da0dc48f6dd04f2671e08e671a6504ba36806a51bcdc3e28a03b"
+   "size": 301736,
+   "sha256": "dcda57a55e25767145a1b6192fb5796a032cdd4de35383bee8ca67e21df993a7"
   },
   {
    "id": "metadata",
    "name": "File metadata",
    "description": "Reads GPS position, camera, author, title, artist and more from photos, PNG and audio files, for the list's columns",
    "asset": "extensions/metadata/releases/metadata-linux-x64.tar.gz",
-   "size": 211442,
-   "sha256": "baead0167b4290fdec7ec6fe4cd01b1b1251961a4e94686a6dd2875a2bae7742"
+   "size": 211449,
+   "sha256": "a422acd3a202a4a84a4fbf374287d6937ca4f1ece7c06a3d2bb17f6614b61992"
   },
   {
    "id": "model_viewer",
    "name": "3D model viewer",
    "description": "3D models in the quick view: turn, pan, zoom; thumbnails",
    "asset": "extensions/model_viewer/releases/model_viewer-linux-x64.tar.gz",
-   "size": 1264254,
-   "sha256": "975697eefd8c6a84a4764dcfeb0e86a4f58f19355fdebeca79ca114f0d6c7dbc"
+   "size": 737300,
+   "sha256": "6cba870137c579e1ccad284d110d852ee18a4f2c37c2b36e72a41ddae7c2038a"
   },
   {
    "id": "mtp",
    "name": "Phones (MTP)",
    "description": "Phones, cameras and players connected over MTP, in the panels",
    "asset": "extensions/mtp/releases/mtp-linux-x64.tar.gz",
-   "size": 222560,
-   "sha256": "eca758552ae8ee518188b74da4cab54b090c66da51379cfc634f86a159c07fa7"
+   "size": 222542,
+   "sha256": "a3fe89750add326eeb7a0f9cc1ca4a2c43a8bc42fefccd26507d8226f2e9059a"
   },
   {
    "id": "netscan",
    "name": "Network scan",
    "description": "Map of the local network with each device's name, maker and services; ping and DNS lookup",
    "asset": "extensions/netscan/releases/netscan-linux-x64.tar.gz",
-   "size": 1971691,
-   "sha256": "c5e166ef1f75add0b57e2b25d415ae7146f901902aff0354da24b2f36214989d"
+   "size": 1976090,
+   "sha256": "3772d7f47a44170b12e28d0b5ae3275fc4f9939669ed7ac239d2e4fb0dbce0c8"
   },
   {
    "id": "network",
    "name": "Network",
    "description": "Computers and shares of the local network in the drive bar",
    "asset": "extensions/network/releases/network-linux-x64.tar.gz",
-   "size": 385543,
-   "sha256": "95b191fb0d43a8a99540cfa09977f583e2e385b7d3b7c0680f3142dd07c5f40d"
+   "size": 386206,
+   "sha256": "6d557884dc37bc8b695b9630ec444b96df5878e7ad8401247453b63bd8a38c47"
   },
   {
    "id": "recovery",
    "name": "Recovery",
    "description": "Deleted files and lost partitions from a drive",
    "asset": "extensions/recovery/releases/recovery-linux-x64.tar.gz",
-   "size": 1344443,
-   "sha256": "3655f791f4d545abbd3f2205a612d0e9f0499ac813fc918a0d06ee3cd9a73766"
+   "size": 1345673,
+   "sha256": "c072fd59701963eee71cc60cb7b16894688a911b911a55bde1fb02b863de151a"
   },
   {
    "id": "remote",
    "name": "Remote connections",
    "description": "FTP, FTPS, SFTP, SCP, S3 and WebDAV in the panels; URL download",
    "asset": "extensions/remote/releases/remote-linux-x64.tar.gz",
-   "size": 3845877,
-   "sha256": "33e416e6334469cac9c1f7a165d037a7e640de8ffc4986539fe2eb5a7c80b175"
+   "size": 3002434,
+   "sha256": "75ad35697f8079aecd2ac267390ca1e2776e670ce927a59d34c33a9f55c11578"
   },
   {
    "id": "sockets",
    "name": "Sockets",
    "description": "TCP/TLS, UDP, MQTT and DNS; for network testing",
    "asset": "extensions/sockets/releases/sockets-linux-x64.tar.gz",
-   "size": 1197376,
-   "sha256": "1e86730ebe490c40c0d8f53d85e2f2083f50af11e01f79e5c0143d3ce5420956"
+   "size": 1171141,
+   "sha256": "b93c28d632dfccc53529820bb6afa4fff08e5032d124125cfd6c01ada15e4c49"
   },
   {
    "id": "websocket",
    "name": "WebSocket",
    "description": "WebSocket client and server, Socket.IO; for network testing",
    "asset": "extensions/websocket/releases/websocket-linux-x64.tar.gz",
-   "size": 1269499,
-   "sha256": "4d88271d082959ebf0a9df1a5e369bde49b9eba801980e00f7e8febdddac4713"
+   "size": 1165962,
+   "sha256": "75240703909633f63ddfd2a97df017941c7a891d61cd1eb38ae5638fa52a5808"
   }
  ]
 }

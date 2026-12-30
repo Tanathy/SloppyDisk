@@ -6,6 +6,7 @@
 //! Packing can cut by size: volumes ("a.zip.001", ".002"... opened as one by the
 //! first) or standalone zips ("a_001.zip"...), none over the limit.
 
+mod crypto;
 #[cfg(windows)]
 #[path = "memory_windows.rs"]
 mod memory;
@@ -14,13 +15,18 @@ mod memory;
 mod memory;
 
 use sc_api::{tr, trf, ArcEntry, Archiver, JobProgress, PackFormat, PackSpec, Plugin, Volumes};
-use chrono::{Datelike, Local, TimeZone, Timelike};
+use sc_base::blocks;
+use sc_base::bzip2;
+use sc_base::deflate::{Gunzip, Gzip};
+use sc_base::lzma;
+use sc_base::tar;
+use sc_base::{sevenz, xz, zip, zstd};
 use std::collections::HashSet;
 use std::fs::{self, File};
 use std::io::{self, BufReader, BufWriter, Read, Seek, SeekFrom, Write};
 use std::path::{Component, Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 pub struct Archives;
@@ -408,15 +414,44 @@ fn pw_error() -> io::Error {
     io::Error::new(io::ErrorKind::PermissionDenied, tr("err_password"))
 }
 
-fn zerr(e: zip::result::ZipError) -> io::Error {
-    let s = e.to_string();
-    if s.to_lowercase().contains("password") { pw_error() } else { other(s) }
+/// Of a refused password, with the text for it.
+fn named(e: io::Error) -> io::Error {
+    if e.kind() == io::ErrorKind::PermissionDenied { pw_error() } else { e }
 }
 
-fn serr(e: sevenz_rust2::Error) -> io::Error {
-    match e {
-        sevenz_rust2::Error::PasswordRequired | sevenz_rust2::Error::MaybeBadPassword(_) => pw_error(),
-        e => other(e.to_string()),
+/// Of the data of something encrypted: it comes out as nonsense when the password is wrong.
+fn sealed(e: io::Error) -> io::Error {
+    if e.kind() == io::ErrorKind::InvalidData { pw_error() } else { named(e) }
+}
+
+/// Everything a zip or 7z reads from.
+type Source = Box<dyn ReadSeek>;
+
+fn open_zip(arc: &Path) -> io::Result<zip::Archive<Source>> {
+    zip::Archive::new(open(arc)?)
+}
+
+fn zip_data<'a>(z: &'a mut zip::Archive<Source>, i: usize, password: Option<&'a str>) -> io::Result<Box<dyn Read + 'a>> {
+    z.data(i, |cipher, packed, r| crypto::open_zip(password, cipher, packed, r)).map_err(named)
+}
+
+/// A 7z and the key to it.
+struct Seven {
+    a: sevenz::Archive<Source>,
+    key: crypto::SevenZ,
+    limits: sevenz::Limits,
+}
+
+impl Seven {
+    fn open(arc: &Path, password: Option<&str>) -> io::Result<Seven> {
+        let key = crypto::SevenZ::new(password)?;
+        let a = sevenz::Archive::new(open(arc)?, &key).map_err(named)?;
+        let cores = std::thread::available_parallelism().map_or(1, |n| n.get());
+        Ok(Seven { a, key, limits: sevenz::Limits { threads: cores, memory: THREAD_MEMORY.min(memory::free_memory() / 4) } })
+    }
+
+    fn files(&self, folder: usize) -> io::Result<sevenz::Files<'_>> {
+        self.a.files(folder, &self.key, self.limits).map_err(named)
     }
 }
 
@@ -441,24 +476,18 @@ fn clean(name: &str) -> String {
     n.to_string()
 }
 
-fn zip_time(t: zip::DateTime) -> Option<SystemTime> {
-    let d = chrono::NaiveDate::from_ymd_opt(t.year().into(), t.month().into(), t.day().into())?;
-    let dt = d.and_hms_opt(t.hour().into(), t.minute().into(), t.second().into())?;
-    Local.from_local_datetime(&dt).earliest().map(SystemTime::from)
-}
-
-fn to_zip_time(t: SystemTime) -> Option<zip::DateTime> {
-    let l: chrono::DateTime<Local> = t.into();
-    zip::DateTime::from_date_and_time(l.year() as u16, l.month() as u8, l.day() as u8, l.hour() as u8, l.minute() as u8, l.second() as u8).ok()
+fn tar_time(secs: i64) -> Option<SystemTime> {
+    let d = Duration::from_secs(secs.unsigned_abs());
+    if secs < 0 { UNIX_EPOCH.checked_sub(d) } else { UNIX_EPOCH.checked_add(d) }
 }
 
 fn decoder<'a, R: Read + 'a>(f: Format, r: R) -> io::Result<Box<dyn Read + 'a>> {
     let r = BufReader::with_capacity(1 << 16, r);
     Ok(match f {
-        TarGz | Gz => Box::new(flate2::read::MultiGzDecoder::new(r)),
-        TarBz2 | Bz2 => Box::new(bzip2::read::MultiBzDecoder::new(r)),
-        TarXz | Xz => Box::new(lzma_rust2::XzReader::new(r, true)),
-        TarZst | Zst => Box::new(zstd::stream::read::Decoder::with_buffer(r)?),
+        TarGz | Gz => Box::new(Gunzip::new(r)),
+        TarBz2 | Bz2 => Box::new(bzip2::Reader::new(r)),
+        TarXz | Xz => Box::new(xz::Reader::new(r)),
+        TarZst | Zst => Box::new(zstd::Reader::new(r)),
         _ => Box::new(r),
     })
 }
@@ -473,27 +502,22 @@ impl Sink for BufWriter<Dest> {
         self.flush()
     }
 }
-impl Sink for flate2::write::GzEncoder<BufWriter<Dest>> {
+impl Sink for Gzip<BufWriter<Dest>> {
     fn done(self: Box<Self>) -> io::Result<()> {
         self.finish()?.flush()
     }
 }
-impl Sink for bzip2::write::BzEncoder<BufWriter<Dest>> {
+impl Sink for bzip2::Writer<BufWriter<Dest>> {
     fn done(self: Box<Self>) -> io::Result<()> {
         self.finish()?.flush()
     }
 }
-impl Sink for lzma_rust2::XzWriter<BufWriter<Dest>> {
+impl Sink for xz::Writer<BufWriter<Dest>> {
     fn done(self: Box<Self>) -> io::Result<()> {
         self.finish()?.flush()
     }
 }
-impl Sink for lzma_rust2::XzWriterMt<Stoppable<BufWriter<Dest>>> {
-    fn done(self: Box<Self>) -> io::Result<()> {
-        self.finish()?.flush()
-    }
-}
-impl Sink for zstd::stream::write::Encoder<'static, BufWriter<Dest>> {
+impl Sink for zstd::Writer<BufWriter<Dest>> {
     fn done(self: Box<Self>) -> io::Result<()> {
         self.finish()?.flush()
     }
@@ -504,43 +528,44 @@ impl Sink for zstd::stream::write::Encoder<'static, BufWriter<Dest>> {
 fn encoder(f: Format, file: Dest, level: u32, pace: &Pace) -> io::Result<(Box<dyn Sink>, bool)> {
     let w = BufWriter::with_capacity(1 << 16, file);
     let level = level.min(9);
-    if let (TarXz | Xz, (threads @ 2.., block)) = (f, lzma_threads(level, memory::free_memory())) {
-        let mut o = lzma_rust2::XzOptions::with_preset(level);
-        o.set_block_size(std::num::NonZeroU64::new(block));
-        let mut x = lzma_rust2::XzWriterMt::new(Stoppable { inner: w, stop: pace.stop.clone() }, o, threads)?;
-        if pace.counts {
-            x.set_progress(pace.coded.clone())?;
-        }
-        return Ok((Box::new(x), pace.counts));
-    }
     let sink: Box<dyn Sink> = match f {
-        TarGz | Gz => Box::new(flate2::write::GzEncoder::new(w, flate2::Compression::new(level))),
-        TarBz2 | Bz2 => Box::new(bzip2::write::BzEncoder::new(w, bzip2::Compression::new(level.max(1)))),
-        TarXz | Xz => Box::new(lzma_rust2::XzWriter::new(w, lzma_rust2::XzOptions::with_preset(level))?),
-        TarZst | Zst => Box::new(zstd::stream::write::Encoder::new(w, (level as i32 * 2).clamp(1, 19))?),
+        TarGz | Gz => Box::new(Gzip::new(w, level as u8)?),
+        TarBz2 | Bz2 => Box::new(bzip2::Writer::new(w, level as u8)),
+        TarXz | Xz => {
+            let (threads, block) = lzma_threads(level, memory::free_memory());
+            return Ok((Box::new(xz::Writer::new(w, lzma::Options::level(level as u8), block, threads, pace.shared.clone())?), pace.counts));
+        }
+        TarZst | Zst => {
+            let threads = threads(zstd::Writer::<Dest>::block(level as u8).1, memory::free_memory());
+            return Ok((Box::new(zstd::Writer::new(w, level as u8, threads, pace.shared.clone())), pace.counts));
+        }
         _ => Box::new(w),
     };
     Ok((sink, false))
 }
 
-/// Memory the threads of one LZMA2 encoder may take together, and never more than a quarter
-/// of what is free.
-const LZMA_MEMORY: u64 = 1 << 30;
+/// Memory the threads of one encoder may take together, and never more than a quarter of what
+/// is free.
+const THREAD_MEMORY: u64 = 1 << 30;
 
-/// Threads for LZMA2 at `level`, and the bytes each codes on its own. An encoder takes about
-/// 12 times its dictionary, and holds a block and what it became.
-fn lzma_threads(level: u32, free: u64) -> (u32, u64) {
-    let dict = lzma_rust2::LzmaOptions::with_preset(level).dict_size as u64;
-    let block = (dict * 2).max(16 << 20);
+/// Threads for an encoder that takes `each` bytes on every one.
+fn threads(each: u64, free: u64) -> usize {
     let cores = std::thread::available_parallelism().map_or(1, |n| n.get()).min(8) as u64;
-    (cores.min(LZMA_MEMORY.min(free / 4) / (dict * 12 + block * 2)).max(1) as u32, block)
+    cores.min(THREAD_MEMORY.min(free / 4) / each).max(1) as usize
+}
+
+/// Threads for LZMA2 at `level`, and the bytes each codes on its own. An encoder takes its
+/// tables, and holds a block and what it became.
+fn lzma_threads(level: u32, free: u64) -> (usize, usize) {
+    let o = lzma::Options::level(level as u8);
+    let block = (o.dict as usize * 2).max(16 << 20);
+    (threads(o.memory() + block as u64 * 2, free), block)
 }
 
 /// Between a job and an encoder that works on threads: it has read far ahead of what is done.
 struct Pace {
-    /// Bytes coded so far; they are the progress when `counts`, else the bytes read are.
-    coded: Arc<AtomicU64>,
-    stop: Arc<AtomicBool>,
+    /// The bytes coded are the progress when `counts`, else the bytes read are.
+    shared: blocks::Pace,
     counts: bool,
 }
 
@@ -554,21 +579,21 @@ fn paced(p: &Progress, counts: bool, total: u64, f: impl FnOnce(&Pace) -> io::Re
             self.1.unpark();
         }
     }
-    let pace = Pace { coded: Arc::default(), stop: Arc::default(), counts };
+    let pace = Pace { shared: blocks::Pace::default(), counts };
     let ended = AtomicBool::new(false);
     let res = std::thread::scope(|s| {
         let watch = s.spawn(|| {
             let mut told = 0;
             loop {
                 let last = ended.load(Ordering::Acquire);
-                let n = pace.coded.load(Ordering::Relaxed).min(total);
+                let n = pace.shared.coded.load(Ordering::Relaxed).min(total);
                 p.advance(n - told);
                 told = n;
                 if last {
                     break;
                 }
                 if p.cancelled() {
-                    pace.stop.store(true, Ordering::Relaxed);
+                    pace.shared.stop.store(true, Ordering::Relaxed);
                 }
                 std::thread::park_timeout(Duration::from_millis(100));
             }
@@ -576,25 +601,7 @@ fn paced(p: &Progress, counts: bool, total: u64, f: impl FnOnce(&Pace) -> io::Re
         let _end = End(&ended, watch.thread().clone());
         f(&pace)
     });
-    res.or_else(|e| cancelled(p).and(Err(e)))
-}
-
-/// Refuses to write once stopped: the encoder behind it then ends.
-struct Stoppable<W> {
-    inner: W,
-    stop: Arc<AtomicBool>,
-}
-
-impl<W: Write> Write for Stoppable<W> {
-    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-        if self.stop.load(Ordering::Relaxed) {
-            return Err(other("stopped"));
-        }
-        self.inner.write(buf)
-    }
-    fn flush(&mut self) -> io::Result<()> {
-        self.inner.flush()
-    }
+    cancelled(p).and(res)
 }
 
 /// Bytes read (compressed input or source files) go into the job progress when `count`. A
@@ -625,43 +632,24 @@ pub fn list(arc: &Path, password: Option<&str>) -> io::Result<Vec<ArcEntry>> {
     let mut v = Vec::new();
     match fmt {
         Zip => {
-            let z = zip::ZipArchive::new(BufReader::new(open(arc)?)).map_err(zerr)?;
-            // Central directory only: `by_index_raw` would seek to every local header.
-            for i in 0..z.len() {
-                let f = z.by_index_data(i).map_err(zerr)?;
-                let name = String::from_utf8_lossy(f.name_raw()).into_owned();
-                v.push(ArcEntry {
-                    name: clean(&name),
-                    is_dir: f.is_dir(),
-                    size: f.size(),
-                    modified: f.last_modified().and_then(zip_time),
-                    encrypted: f.encrypted(),
-                });
+            for e in open_zip(arc)?.entries {
+                v.push(ArcEntry { name: clean(&e.name), is_dir: e.is_dir, size: e.size, modified: e.modified, encrypted: e.cipher.is_some() });
             }
         }
         SevenZ => {
-            let pw = password.map(sevenz_rust2::Password::from).unwrap_or_else(sevenz_rust2::Password::empty);
-            let a = sevenz_rust2::Archive::read(&mut open(arc)?, &pw).map_err(serr)?;
-            for (i, e) in a.files.iter().enumerate() {
-                v.push(ArcEntry {
-                    name: clean(e.name()),
-                    is_dir: e.is_directory(),
-                    size: e.size(),
-                    modified: e.has_last_modified_date.then(|| e.last_modified_date().into()),
-                    encrypted: a.is_file_encrypted(i),
-                });
+            let s = Seven::open(arc, password)?;
+            for e in &s.a.entries {
+                v.push(ArcEntry { name: clean(&e.name), is_dir: e.is_dir, size: e.size, modified: e.modified(), encrypted: s.a.encrypted(e) });
             }
         }
         f if f.is_tar() => {
-            let mut t = tar::Archive::new(decoder(f, open(arc)?)?);
-            for e in t.entries()? {
-                let e = e?;
-                let h = e.header();
+            let mut t = tar::Reader::new(decoder(f, open(arc)?)?);
+            while let Some(e) = t.next_entry()? {
                 v.push(ArcEntry {
-                    name: clean(&String::from_utf8_lossy(&e.path_bytes())),
-                    is_dir: h.entry_type().is_dir(),
-                    size: h.size().unwrap_or(0),
-                    modified: h.mtime().ok().map(|s| UNIX_EPOCH + Duration::from_secs(s)),
+                    name: clean(&String::from_utf8_lossy(&e.name)),
+                    is_dir: e.kind == tar::Kind::Dir,
+                    size: e.size,
+                    modified: tar_time(e.mtime),
                     encrypted: false,
                 });
             }
@@ -816,109 +804,86 @@ fn unpack(arc: &Path, base: &str, items: &[String], dest: Option<&Path>, passwor
     let arc_len = arc_len(arc)?;
     match fmt {
         Zip => {
-            let mut z = zip::ZipArchive::new(BufReader::new(open(arc)?)).map_err(zerr)?;
-            let mut todo = Vec::new();
-            let mut total = 0;
-            for i in 0..z.len() {
-                let f = z.by_index_data(i).map_err(zerr)?;
-                let name = clean(&String::from_utf8_lossy(f.name_raw()));
-                if !sel.hit(&name) {
-                    continue;
-                }
-                total += f.size();
-                todo.push((i, name, f.is_dir(), f.encrypted(), f.last_modified().and_then(zip_time), f.unix_mode()));
-            }
-            p.set_total(total.max(1));
-            for (i, name, is_dir, enc, mtime, _mode) in todo {
+            let mut z = open_zip(arc)?;
+            let todo: Vec<usize> = (0..z.entries.len()).filter(|i| sel.hit(&clean(&z.entries[*i].name))).collect();
+            p.set_total(todo.iter().map(|i| z.entries[*i].size).sum::<u64>().max(1));
+            for i in todo {
+                let e = z.entries[i].clone();
+                let name = clean(&e.name);
                 let Some(out) = target(&name) else { continue };
                 set_current(p, &name);
-                if is_dir {
+                if e.is_dir {
                     mkdir(&out)?;
                     continue;
                 }
-                let mut f = match (enc, password) {
-                    (true, None) => return Err(pw_error()),
-                    (true, Some(pw)) => z.by_index_decrypt(i, pw.as_bytes()).map_err(zerr)?,
-                    _ => z.by_index(i).map_err(zerr)?,
-                };
-                write(&mut f, &out, mtime, true).map_err(|e| if enc && e.kind() == io::ErrorKind::InvalidData { pw_error() } else { e })?;
+                let mut data = zip_data(&mut z, i, password)?;
+                write(&mut data, &out, e.modified, true).map_err(|x| if e.cipher.is_some() { sealed(x) } else { x })?;
             }
         }
         SevenZ => {
-            let pw = password.map(sevenz_rust2::Password::from).unwrap_or_else(sevenz_rust2::Password::empty);
-            let mut src = open(arc)?;
-            let a = sevenz_rust2::Archive::read(&mut src, &pw).map_err(serr)?;
-            let hit = |e: &sevenz_rust2::ArchiveEntry| sel.hit(&clean(e.name()));
-            p.set_total(a.files.iter().filter(|e| hit(e)).map(|e| e.size()).sum::<u64>().max(1));
-            let step = |e: &sevenz_rust2::ArchiveEntry, data: &mut dyn Read| -> io::Result<()> {
-                let name = clean(e.name());
+            let s = Seven::open(arc, password)?;
+            let hit = |e: &sevenz::Entry| sel.hit(&clean(&e.name));
+            p.set_total(s.a.entries.iter().filter(|e| hit(e)).map(|e| e.size).sum::<u64>().max(1));
+            let step = |e: &sevenz::Entry, data: &mut dyn Read| -> io::Result<()> {
+                let name = clean(&e.name);
                 let Some(out) = target(&name).filter(|_| hit(e)) else {
                     // The entries after it build on its data.
                     return io::copy(&mut Counted { inner: data, p, count: false }, &mut io::sink()).map(|_| ());
                 };
                 set_current(p, &name);
-                if e.is_directory() {
+                if e.is_dir {
                     return mkdir(&out);
                 }
-                let mtime = e.has_last_modified_date.then(|| e.last_modified_date().into());
-                write(data, &out, mtime, true)
+                write(data, &out, e.modified(), true)
             };
-            let threads = std::thread::available_parallelism().map_or(1, |n| n.get()) as u32;
-            for i in 0..a.blocks.len() {
-                let block = sevenz_rust2::BlockDecoder::new(threads, i, &a, &pw, &mut src);
-                let mut left = block.entries().iter().filter(|e| hit(e)).count();
+            for (i, folder) in s.a.folders.iter().enumerate() {
+                let mut left = folder.files.iter().filter(|f| hit(&s.a.entries[**f])).count();
                 if left == 0 {
                     continue;
                 }
-                let mut failed: Option<io::Error> = None;
-                let res = block.for_each_entries(&mut |e, data| {
-                    if left == 0 {
-                        return Ok(false);
+                let mut run = || -> io::Result<()> {
+                    let mut files = s.files(i)?;
+                    while left > 0 {
+                        let Some(k) = files.next_file()? else { break };
+                        let e = &s.a.entries[k];
+                        left -= hit(e) as usize;
+                        step(e, &mut files)?;
                     }
-                    left -= hit(e) as usize;
-                    failed = step(e, data).err();
-                    Ok(failed.is_none())
-                });
-                if let Some(e) = failed {
-                    return Err(e);
-                }
-                res.map_err(serr)?;
+                    Ok(())
+                };
+                run().map_err(|x| if folder.encrypted() { sealed(x) } else { x })?;
             }
-            // Folders and empty files are in no block.
-            for (e, block) in a.files.iter().zip(&a.stream_map.file_block_index) {
-                if block.is_none() && hit(e) {
-                    step(e, &mut io::empty())?;
-                }
+            // Folders and empty files.
+            for e in s.a.entries.iter().filter(|e| e.folder.is_none() && hit(e)) {
+                step(e, &mut io::empty())?;
             }
         }
         f if f.is_tar() => {
             // Tarballs are streams: progress follows the compressed bytes read.
             p.set_total(arc_len.max(1));
-            let mut t = tar::Archive::new(decoder(f, Counted { inner: open(arc)?, p, count: true })?);
-            for e in t.entries()? {
-                let mut e = e?;
-                let name = clean(&String::from_utf8_lossy(&e.path_bytes()));
+            let mut t = tar::Reader::new(decoder(f, Counted { inner: open(arc)?, p, count: true })?);
+            while let Some(e) = t.next_entry()? {
+                let name = clean(&String::from_utf8_lossy(&e.name));
                 if name.is_empty() || !sel.hit(&name) {
                     continue;
                 }
                 let Some(out) = target(&name) else { continue };
                 set_current(p, &name);
-                let kind = e.header().entry_type();
-                let mtime = e.header().mtime().ok().map(|s| UNIX_EPOCH + Duration::from_secs(s));
-                if kind.is_dir() {
-                    mkdir(&out)?;
-                } else if kind.is_file() || kind == tar::EntryType::Continuous {
-                    write(&mut e, &out, mtime, false)?;
-                } else if kind.is_symlink() && dest.is_some() {
-                } else if kind.is_hard_link() && dest.is_some() {
-                    // Hard links point at an entry extracted earlier: copy it.
-                    if let (Ok(Some(l)), Some(d)) = (e.link_name(), dest) {
-                        if let Some(src) = rel(&clean(&l.to_string_lossy())).and_then(|r| safe_join(d, &r)) {
-                            let _ = fs::copy(src, &out);
+                match e.kind {
+                    tar::Kind::Dir => mkdir(&out)?,
+                    tar::Kind::File => write(&mut t, &out, tar_time(e.mtime), false)?,
+                    tar::Kind::HardLink => {
+                        // To an entry extracted earlier: copy it.
+                        if let Some(d) = dest {
+                            if let Some(src) = rel(&clean(&String::from_utf8_lossy(&e.link))).and_then(|r| safe_join(d, &r)) {
+                                let _ = fs::copy(src, &out);
+                            }
                         }
                     }
+                    tar::Kind::Symlink | tar::Kind::Other => {}
                 }
             }
+            t.drain()?;
         }
         f => {
             p.set_total(arc_len.max(1));
@@ -1032,12 +997,12 @@ fn pack_separate(items: &[Item], dest: &Path, o: &PackOpts, limit: u64, p: &Prog
     let fmt_size = sc_api::host().fmt_size;
     let mut parts: Vec<PathBuf> = Vec::new();
     let res = (|| -> io::Result<()> {
-        let mut cur: Option<(zip::ZipWriter<BufWriter<File>>, u64)> = None;
+        let mut cur: Option<(zip::Writer<BufWriter<File>>, u64)> = None;
         for it in items {
             {
-                let mut w = zip::ZipWriter::new(BufWriter::new(File::create(&one)?));
+                let mut w = zip::Writer::new(BufWriter::new(File::create(&one)?));
                 zip_add(&mut w, std::slice::from_ref(it), o, p)?;
-                w.finish().map_err(zerr)?.flush()?;
+                w.finish()?;
             }
             let cost = fs::metadata(&one)?.len().saturating_sub(ZIP_EOCD);
             if ZIP_EOCD + cost > limit {
@@ -1045,24 +1010,23 @@ fn pack_separate(items: &[Item], dest: &Path, o: &PackOpts, limit: u64, p: &Prog
             }
             if cur.as_ref().is_some_and(|(_, used)| used + cost > limit) {
                 if let Some((w, _)) = cur.take() {
-                    w.finish().map_err(zerr)?.flush()?;
+                    w.finish()?;
                 }
             }
             let (w, used) = match &mut cur {
                 Some(c) => c,
                 None => {
                     let part = part_path(&numbered(parts.len()));
-                    let w = zip::ZipWriter::new(BufWriter::new(File::create(&part)?));
+                    let w = zip::Writer::new(BufWriter::new(File::create(&part)?));
                     parts.push(part);
                     cur.insert((w, ZIP_EOCD))
                 }
             };
-            let mut src = zip::ZipArchive::new(BufReader::new(File::open(&one)?)).map_err(zerr)?;
-            w.raw_copy_file(src.by_index_raw(0).map_err(zerr)?).map_err(zerr)?;
+            w.copy(&mut open_zip(&one)?, 0)?;
             *used += cost;
         }
         if let Some((w, _)) = cur {
-            w.finish().map_err(zerr)?.flush()?;
+            w.finish()?;
         }
         // The estimate leaves out rare extras (zip64 records): the real size decides.
         for part in &parts {
@@ -1105,82 +1069,102 @@ pub fn modify(arc: &Path, delete: &[String], sources: &[PathBuf], dir: &str, pas
     let replaced: HashSet<&str> = items.iter().filter(|i| !i.is_dir).map(|i| i.name.as_str()).collect();
     let keep = |name: &str, is_dir: bool| !(!delete.is_empty() && sel.hit(name)) && (is_dir || !replaced.contains(name));
     let part = part_path(arc);
-    let o = PackOpts { format: fmt, level: 6, password: String::new(), volumes: Volumes::One };
+    let mut o = PackOpts { format: fmt, level: 6, password: String::new(), volumes: Volumes::One };
     // What stays is coded again too, but is no part of the job's total.
     let res = paced(p, false, 0, |pace| {
         match fmt {
             Zip => {
-                let mut old = zip::ZipArchive::new(BufReader::new(File::open(arc)?)).map_err(zerr)?;
-                let mut w = zip::ZipWriter::new(BufWriter::new(File::create(&part)?));
-                for i in 0..old.len() {
+                let mut old = open_zip(arc)?;
+                // What is new gets the password of what is there.
+                if let Some(i) = (0..old.entries.len()).find(|i| old.entries[*i].cipher.is_some()).filter(|_| !items.is_empty()) {
+                    io::copy(&mut Counted { inner: zip_data(&mut old, i, password)?, p, count: false }, &mut io::sink()).map_err(sealed)?;
+                    o.password = password.unwrap_or_default().into();
+                }
+                let mut w = zip::Writer::new(BufWriter::new(File::create(&part)?));
+                for i in 0..old.entries.len() {
                     cancelled(p)?;
-                    let f = old.by_index_raw(i).map_err(zerr)?;
-                    let name = clean(&String::from_utf8_lossy(f.name_raw()));
-                    if keep(&name, f.is_dir()) {
-                        // Raw copy: no recompression, encrypted entries stay intact.
-                        w.raw_copy_file(f).map_err(zerr)?;
+                    if keep(&clean(&old.entries[i].name), old.entries[i].is_dir) {
+                        // As it is: no recompression, encrypted entries stay intact.
+                        w.copy(&mut old, i)?;
                     }
                 }
                 zip_add(&mut w, &items, &o, p)?;
-                w.finish().map_err(zerr)?.flush()
-            }
-            SevenZ => {
-                let pw = password.map(sevenz_rust2::Password::from).unwrap_or_else(sevenz_rust2::Password::empty);
-                let mut r = sevenz_rust2::ArchiveReader::new(File::open(arc)?, pw).map_err(serr)?;
-                let mut w = sevenz_rust2::ArchiveWriter::create(&part).map_err(serr)?;
-                let mut failed: Option<io::Error> = None;
-                r.for_each_entries(|e, data| {
-                    let name = clean(e.name());
-                    let step = (|| -> io::Result<()> {
-                        cancelled(p)?;
-                        if !keep(&name, e.is_directory()) {
-                            io::copy(data, &mut io::sink())?;
-                            return Ok(());
-                        }
-                        let reader = (!e.is_directory()).then_some(data);
-                        sevenz_methods(&mut w, &o, e.size(), pace);
-                        w.push_archive_entry(e.clone(), reader).map_err(serr)?;
-                        Ok(())
-                    })();
-                    match step {
-                        Ok(()) => Ok(true),
-                        Err(err) => {
-                            failed = Some(err);
-                            Ok(false)
-                        }
-                    }
-                })
-                .map_err(serr)?;
-                if let Some(e) = failed {
-                    return Err(e);
-                }
-                sevenz_add(&mut w, &items, &o, p, pace)?;
                 w.finish()?;
                 Ok(())
             }
-            f => {
-                let mut old = tar::Archive::new(decoder(f, File::open(arc)?)?);
-                let mut b = tar::Builder::new(encoder(f, Dest::File(File::create(&part)?), o.level, pace)?.0);
-                for e in old.entries()? {
-                    cancelled(p)?;
-                    let mut e = e?;
-                    let path = e.path_bytes().into_owned();
-                    let name = clean(&String::from_utf8_lossy(&path));
-                    let mut h = e.header().clone();
-                    if !keep(&name, h.entry_type().is_dir()) {
-                        continue;
-                    }
-                    let link = e.link_name_bytes().map(|l| l.into_owned());
-                    let path = String::from_utf8_lossy(&path).into_owned();
-                    match link {
-                        Some(l) if h.entry_type().is_symlink() || h.entry_type().is_hard_link() => {
-                            b.append_link(&mut h, &path, String::from_utf8_lossy(&l).as_ref())?
+            SevenZ => {
+                let old = Seven::open(arc, password)?;
+                let encrypted = |i: &usize| old.a.folders[*i].encrypted();
+                let size = |i: &usize| old.a.folders[*i].files.iter().map(|f| old.a.entries[*f].size).sum::<u64>();
+                if !items.is_empty() {
+                    if let Some(i) = (0..old.a.folders.len()).filter(encrypted).min_by_key(size) {
+                        let mut files = old.files(i)?;
+                        while files.next_file().map_err(sealed)?.is_some() {
+                            io::copy(&mut Counted { inner: &mut files, p, count: false }, &mut io::sink()).map_err(sealed)?;
                         }
-                        _ => b.append_data(&mut h, &path, &mut e)?,
+                        o.password = password.unwrap_or_default().into();
+                    }
+                    if old.a.sealed {
+                        o.password = password.unwrap_or_default().into();
                     }
                 }
-                tar_add(&mut b, &items, p, true)?;
-                b.into_inner()?.done()
+                let mut w = sevenz::Writer::new(BufWriter::new(File::create(&part)?))?;
+                let packing = sevenz_packing(&o, pace);
+                let mut last = None;
+                for e in &old.a.entries {
+                    cancelled(p)?;
+                    let stays = |e: &sevenz::Entry| keep(&clean(&e.name), e.is_dir);
+                    let Some(folder) = e.folder else {
+                        if stays(e) {
+                            w.add(e, &mut io::empty(), &packing, None)?;
+                        }
+                        continue;
+                    };
+                    // All of a folder's files go with the first one.
+                    if last.replace(folder) == Some(folder) {
+                        continue;
+                    }
+                    let files = &old.a.folders[folder].files;
+                    if files.iter().all(|i| stays(&old.a.entries[*i])) {
+                        w.copy(&old.a, folder)?;
+                    } else if files.iter().any(|i| stays(&old.a.entries[*i])) {
+                        let mut run = || -> io::Result<()> {
+                            let mut files = old.files(folder)?;
+                            while let Some(i) = files.next_file()? {
+                                let e = &old.a.entries[i];
+                                let mut data = Counted { inner: &mut files, p, count: false };
+                                if stays(e) {
+                                    let mut seal = encrypted(&folder).then(|| old.key.seal()).transpose()?;
+                                    w.add(e, &mut data, &packing, seal.as_mut().map(|s| s as _))?;
+                                } else {
+                                    io::copy(&mut data, &mut io::sink())?;
+                                }
+                            }
+                            Ok(())
+                        };
+                        run().map_err(|x| if encrypted(&folder) { sealed(x) } else { x })?;
+                    }
+                }
+                sevenz_add(&mut w, &items, &packing, &old.key, !o.password.is_empty(), p, false)?;
+                let mut seal = old.a.sealed.then(|| old.key.seal()).transpose()?;
+                w.finish(seal.as_mut().map(|s| s as _))?;
+                Ok(())
+            }
+            f => {
+                let mut old = tar::Reader::new(decoder(f, File::open(arc)?)?);
+                let mut w = tar::Writer::new(encoder(f, Dest::File(File::create(&part)?), o.level, pace)?.0);
+                loop {
+                    cancelled(p)?;
+                    let e = old.next_entry()?;
+                    w.raw(&old.take_globals())?;
+                    let Some(e) = e else { break };
+                    if keep(&clean(&String::from_utf8_lossy(&e.name)), e.kind == tar::Kind::Dir) {
+                        old.copy_to(&e, &mut w)?;
+                    }
+                }
+                old.drain()?;
+                tar_add(&mut w, &items, p, true)?;
+                w.finish()?.done()
             }
         }
     });
@@ -1196,26 +1180,25 @@ fn write_new(out: Dest, o: &PackOpts, items: &[Item], p: &Progress) -> io::Resul
 fn write_paced(out: Dest, o: &PackOpts, items: &[Item], p: &Progress, pace: &Pace) -> io::Result<()> {
     match o.format {
         Zip => {
-            let mut w = zip::ZipWriter::new(BufWriter::new(out));
+            let mut w = zip::Writer::new(BufWriter::new(out));
             zip_add(&mut w, items, o, p)?;
-            w.finish().map_err(zerr)?.flush()
+            w.finish()?;
+            Ok(())
         }
         SevenZ => {
-            let mut w = sevenz_rust2::ArchiveWriter::new(out).map_err(serr)?;
-            // The header's too, whatever the entries need.
-            sevenz_methods(&mut w, o, 0, pace);
-            if !o.password.is_empty() {
-                w.set_encrypt_header(true);
-            }
-            sevenz_add(&mut w, items, o, p, pace)?;
-            w.finish()?;
+            let mut w = sevenz::Writer::new(BufWriter::new(out))?;
+            let key = crypto::SevenZ::new(Some(&o.password))?;
+            let sealed = !o.password.is_empty();
+            sevenz_add(&mut w, items, &sevenz_packing(o, pace), &key, sealed, p, true)?;
+            let mut seal = sealed.then(|| key.seal()).transpose()?;
+            w.finish(seal.as_mut().map(|s| s as _))?;
             Ok(())
         }
         f if f.is_tar() => {
             let (e, coded) = encoder(f, out, o.level, pace)?;
-            let mut b = tar::Builder::new(e);
-            tar_add(&mut b, items, p, !coded)?;
-            b.into_inner()?.done()
+            let mut w = tar::Writer::new(e);
+            tar_add(&mut w, items, p, !coded)?;
+            w.finish()?.done()
         }
         f => {
             let (mut w, coded) = encoder(f, out, o.level, pace)?;
@@ -1226,85 +1209,68 @@ fn write_paced(out: Dest, o: &PackOpts, items: &[Item], p: &Progress, pace: &Pac
     }
 }
 
-fn zip_add<W: Write + io::Seek>(w: &mut zip::ZipWriter<W>, items: &[Item], o: &PackOpts, p: &Progress) -> io::Result<()> {
-    use zip::write::SimpleFileOptions;
-    let method = if o.level == 0 { zip::CompressionMethod::Stored } else { zip::CompressionMethod::Deflated };
+fn zip_add<W: Write + Seek>(w: &mut zip::Writer<W>, items: &[Item], o: &PackOpts, p: &Progress) -> io::Result<()> {
     for it in items {
         cancelled(p)?;
         set_current(p, &it.name);
-        let md = fs::metadata(&it.src)?;
-        let mut opts = SimpleFileOptions::default()
-            .compression_method(method)
-            .compression_level((o.level > 0).then_some(o.level as i64))
-            .large_file(it.len >= u32::MAX as u64);
-        if let Some(t) = md.modified().ok().and_then(to_zip_time) {
-            opts = opts.last_modified_time(t);
-        }
-        let opts = if o.password.is_empty() { opts } else { opts.with_aes_encryption(zip::AesMode::Aes256, &o.password) };
+        let m = tar::Meta::of(&fs::metadata(&it.src)?);
+        let meta = zip::Meta { name: &it.name, is_dir: it.is_dir, modified: Some(m.mtime), mode: m.mode, size: it.len };
         if it.is_dir {
-            w.add_directory(format!("{}/", it.name), opts).map_err(zerr)?;
+            w.add(&meta, 0, &mut io::empty(), None)?;
         } else {
-            w.start_file(&it.name, opts).map_err(zerr)?;
-            io::copy(&mut Counted { inner: File::open(&it.src)?, p, count: true }, w)?;
+            let mut seal = (!o.password.is_empty()).then(|| crypto::WinZip::new(&o.password)).transpose()?;
+            let mut data = Counted { inner: File::open(&it.src)?, p, count: true };
+            w.add(&meta, o.level.min(9) as u8, &mut data, seal.as_mut().map(|s| s as _))?;
         }
     }
     Ok(())
 }
 
-/// Sets how the next entry of `len` bytes is coded: on threads when it has more than one block.
-/// True: the encoder tells `pace` what it has coded.
-fn sevenz_methods<W: Write + io::Seek>(w: &mut sevenz_rust2::ArchiveWriter<W>, o: &PackOpts, len: u64, pace: &Pace) -> bool {
-    use sevenz_rust2::encoder_options::{AesEncoderOptions, Lzma2Options};
-    let mut methods: Vec<sevenz_rust2::EncoderConfiguration> = Vec::new();
-    if !o.password.is_empty() {
-        methods.push(AesEncoderOptions::new(sevenz_rust2::Password::from(o.password.as_str())).into());
-    }
+fn sevenz_packing(o: &PackOpts, pace: &Pace) -> sevenz::Packing {
     let (threads, block) = lzma_threads(o.level, memory::free_memory());
-    let many = o.level > 0 && threads > 1 && len > block;
-    methods.push(if o.level == 0 {
-        sevenz_rust2::EncoderMethod::COPY.into()
-    } else if many {
-        let mut l = Lzma2Options::from_level_mt(o.level, threads, block);
-        l.set_cancellation(pace.stop.clone());
-        if pace.counts {
-            l.set_progress(pace.coded.clone());
-        }
-        l.into()
-    } else {
-        Lzma2Options::from_level(o.level).into()
-    });
-    w.set_content_methods(methods);
-    many && pace.counts
+    sevenz::Packing { lzma: (o.level > 0).then(|| lzma::Options::level(o.level as u8)), block, threads, pace: pace.shared.clone() }
 }
 
-fn sevenz_add<W: Write + io::Seek>(w: &mut sevenz_rust2::ArchiveWriter<W>, items: &[Item], o: &PackOpts, p: &Progress, pace: &Pace) -> io::Result<()> {
+#[cfg(windows)]
+fn attributes(md: &fs::Metadata) -> u32 {
+    std::os::windows::fs::MetadataExt::file_attributes(md)
+}
+
+/// Unix' own stand in the upper half.
+#[cfg(not(windows))]
+fn attributes(md: &fs::Metadata) -> u32 {
+    std::os::unix::fs::MetadataExt::mode(md) << 16 | 0x8000 | if md.is_dir() { 0x10 } else { 0x20 }
+}
+
+/// `total`: the items are the job's progress, which the encoder tells unless they are stored.
+fn sevenz_add<W: Write + Seek>(w: &mut sevenz::Writer<W>, items: &[Item], packing: &sevenz::Packing, key: &crypto::SevenZ, sealed: bool, p: &Progress, total: bool) -> io::Result<()> {
     for it in items {
         cancelled(p)?;
         set_current(p, &it.name);
-        let entry = sevenz_rust2::ArchiveEntry::from_path(&it.src, it.name.clone());
+        let md = fs::metadata(&it.src)?;
+        let e = sevenz::Entry::new(&it.name, it.is_dir, md.modified().ok(), attributes(&md));
         if it.is_dir {
-            w.push_archive_entry::<File>(entry, None).map_err(serr)?;
+            w.add(&e, &mut io::empty(), packing, None)?;
         } else {
-            let coded = sevenz_methods(w, o, it.len, pace);
-            w.push_archive_entry(entry, Some(Counted { inner: File::open(&it.src)?, p, count: !coded })).map_err(serr)?;
+            let mut seal = sealed.then(|| key.seal()).transpose()?;
+            let mut data = Counted { inner: File::open(&it.src)?, p, count: !total || packing.lzma.is_none() };
+            w.add(&e, &mut data, packing, seal.as_mut().map(|s| s as _))?;
         }
     }
     Ok(())
 }
 
-fn tar_add<W: Write>(b: &mut tar::Builder<W>, items: &[Item], p: &Progress, count: bool) -> io::Result<()> {
+fn tar_add<W: Write>(w: &mut tar::Writer<W>, items: &[Item], p: &Progress, count: bool) -> io::Result<()> {
     for it in items {
         cancelled(p)?;
         set_current(p, &it.name);
-        let md = fs::metadata(&it.src)?;
-        let mut h = tar::Header::new_gnu();
-        h.set_metadata(&md);
+        let m = tar::Meta::of(&fs::metadata(&it.src)?);
         if it.is_dir {
-            h.set_size(0);
-            b.append_data(&mut h, format!("{}/", it.name), io::empty())?;
+            w.add(&it.name, &m, &mut io::empty())?;
         } else {
-            h.set_size(it.len);
-            b.append_data(&mut h, &it.name, Counted { inner: File::open(&it.src)?, p, count })?;
+            // It may have grown since it was listed.
+            let m = tar::Meta { size: it.len, ..m };
+            w.add(&it.name, &m, &mut Counted { inner: File::open(&it.src)?, p, count })?;
         }
     }
     Ok(())
@@ -1313,6 +1279,7 @@ fn tar_add<W: Write>(b: &mut tar::Builder<W>, items: &[Item], p: &Progress, coun
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::atomic::AtomicU64;
 
     #[derive(Default)]
     struct Progress {
@@ -1424,11 +1391,11 @@ mod tests {
         fs::write(base.join("src/big.bin"), &big).unwrap();
         fs::write(base.join("src/small.txt"), b"small").unwrap();
         assert_eq!(lzma_threads(1, 64 << 30).1, 16 << 20);
-        let cores = std::thread::available_parallelism().map_or(1, |n| n.get()).min(8) as u32;
+        let cores = std::thread::available_parallelism().map_or(1, |n| n.get()).min(8);
         assert_eq!([64 << 30, 1 << 30, 100 << 20, 0].map(|free| lzma_threads(6, free).0), [cores, cores.min(2), 1, 1]);
         assert_eq!(lzma_threads(9, 64 << 30).0, 1);
         assert!(memory::free_memory() > 0);
-        for (f, pw) in [(SevenZ, ""), (SevenZ, "secret"), (TarXz, ""), (Xz, "")] {
+        for (f, pw) in [(SevenZ, ""), (SevenZ, "secret"), (TarXz, ""), (Xz, ""), (TarZst, ""), (Zst, "")] {
             let what = format!("{}{pw}", f.ext());
             let src = [base.join(if f.single() { "src/big.bin" } else { "src" })];
             let arc = base.join(format!("t{pw}.{}", f.ext()));
@@ -1495,6 +1462,12 @@ mod tests {
         fs::remove_dir_all(&base).unwrap();
     }
 
+    /// Two folders of three files each, which hold their own names.
+    const SOLID: &str = "\
+        377abcaf271c000489f925159b0000000000000021000000000000000cadbbb1e0001400115d00320bc8230df163f8fa75897c727aacfc0000e0001400115d00320bc8230df163f8fa7589\
+        7c727aacfc00000000813307ae3199ef6a4c15d5c53250eb2d327ef7972d7bf4832e1cb4fe6db0fcd6dedc72f5d3560679bf50f10d9be08fd360d1b2f90570ae803c5fcbd90957c8367624\
+        ba09a26aa70cd0c2a6093ef1743784f0ea11748c256eea503b164904dd684a07be3dddd1e017063201096900070b01000123030101055d001000000c80ee0a01b9d795740000";
+
     /// One file of a 7z whose files share a block: the ones before it are decoded for nothing,
     /// and that can be cancelled too.
     #[test]
@@ -1505,13 +1478,8 @@ mod tests {
         fs::create_dir_all(&base).unwrap();
         let arc = base.join("s.7z");
         let names = ["d/a.txt", "d/b.txt", "d/c.txt"];
-        let mut w = sevenz_rust2::ArchiveWriter::new(File::create(&arc).unwrap()).unwrap();
-        for block in 0..2 {
-            let entries = names.iter().map(|n| sevenz_rust2::ArchiveEntry::new_file(&format!("{block}{n}"))).collect();
-            let data: Vec<sevenz_rust2::SourceReader<&[u8]>> = names.iter().map(|n| n.as_bytes().into()).collect();
-            w.push_archive_entries(entries, data).unwrap();
-        }
-        w.finish().unwrap();
+        let bytes: Vec<u8> = (0..SOLID.len() / 2).map(|i| u8::from_str_radix(&SOLID[i * 2..i * 2 + 2], 16).unwrap()).collect();
+        fs::write(&arc, bytes).unwrap();
         for n in names {
             let (out, p) = (base.join("out"), Progress::default());
             extract(&arc, "1d", &[format!("1{n}")], Some(&out), None, &p).unwrap();
@@ -1582,6 +1550,38 @@ mod tests {
         assert!(!base.join("small_001.zip").exists() && !base.join("small.zip").exists());
         assert!(base.read_dir().unwrap().flatten().all(|e| !e.file_name().to_string_lossy().contains(".part")));
         let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn changing_an_encrypted_archive_keeps_it_encrypted() {
+        host();
+        let base = std::env::temp_dir().join(format!("sc_arc_change_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        tree(&base);
+        let (new, p) = (base.join("new.txt"), Progress::default());
+        fs::write(&new, b"added later").unwrap();
+        for f in [Zip, SevenZ] {
+            let arc = base.join(format!("a.{}", f.ext()));
+            pack(&[base.join("src")], &arc, &PackOpts { format: f, level: 6, password: "pw".into(), volumes: Volumes::One }, &p).unwrap();
+            let before = fs::read(&arc).unwrap();
+            for wrong in [None, Some("other")] {
+                let e = modify(&arc, &[], std::slice::from_ref(&new), "src", wrong, &p).unwrap_err();
+                assert_eq!(e.kind(), io::ErrorKind::PermissionDenied, "{} {e}", f.ext());
+                assert!(fs::read(&arc).unwrap() == before);
+            }
+            modify(&arc, &["src/a.txt".into()], std::slice::from_ref(&new), "src", Some("pw"), &p).unwrap();
+            let out = base.join("out");
+            for name in ["src/new.txt", "src/sub/b.bin"] {
+                let e = extract(&arc, "src", &[name.into()], Some(&out), None, &p).unwrap_err();
+                assert_eq!(e.kind(), io::ErrorKind::PermissionDenied, "{} {name} {e}", f.ext());
+            }
+            extract(&arc, "", &[], Some(&out), Some("pw"), &p).unwrap();
+            assert_eq!(fs::read(out.join("src/new.txt")).unwrap(), b"added later");
+            assert_eq!(fs::read(out.join("src/sub/b.bin")).unwrap(), vec![7u8; 300_000]);
+            assert!(!out.join("src/a.txt").exists());
+            fs::remove_dir_all(&out).unwrap();
+        }
+        fs::remove_dir_all(&base).unwrap();
     }
 
     #[test]

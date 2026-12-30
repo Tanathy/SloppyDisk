@@ -1,14 +1,29 @@
 //! The Windows property system: every column Explorer offers (EXIF, sound, video,
 //! document, version fields...), read by the format handlers Windows has.
 
+use sc_base::com;
+use sc_base::com::{out, out_text, wide, Guid, Key, Object, Raw, Variant};
 use std::path::Path;
 use std::sync::OnceLock;
-use windows::core::{Interface, HSTRING, PWSTR};
-use windows::Win32::System::Com::{CoInitializeEx, CoTaskMemFree, COINIT_MULTITHREADED};
-use windows::Win32::UI::Shell::PropertiesSystem::*;
+
+const I_LIST: Guid = Guid::new(0x1f9fc1d0_c39b_4b26_817f_011967d3440e);
+const I_DESCRIPTION: Guid = Guid::new(0x6f79d558_3e96_4549_a1d1_7d75d2288814);
+const I_STORE: Guid = Guid::new(0x886d8eeb_8cf2_4446_8d02_cdba1dbdcf99);
+
+#[link(name = "propsys")]
+extern "system" {
+    fn PSEnumeratePropertyDescriptions(filter: u32, id: *const Guid, out: *mut Raw) -> i32;
+    fn PSGetPropertyDescriptionByName(name: *const u16, id: *const Guid, out: *mut Raw) -> i32;
+    fn PSFormatForDisplayAlloc(key: *const Key, v: *const Variant, flags: u32, out: *mut *mut u16) -> i32;
+}
+
+#[link(name = "shell32")]
+extern "system" {
+    fn SHGetPropertyStoreFromParsingName(path: *const u16, context: Raw, flags: u32, id: *const Guid, out: *mut Raw) -> i32;
+}
 
 pub struct Prop {
-    pub key: PROPERTYKEY,
+    pub key: Key,
     /// "System.Photo.FNumber"
     pub name: String,
     /// As Windows calls it, in the language of Windows.
@@ -17,23 +32,10 @@ pub struct Prop {
 
 /// COM for this thread; it stays, the readers' threads end with their folder.
 fn com() {
-    thread_local!(static ON: () = unsafe {
-        // SAFETY: an apartment for the thread's own calls; "already there" is fine.
-        let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+    thread_local!(static ON: () = {
+        let _ = com::start();
     });
     ON.with(|()| ());
-}
-
-fn take(s: PWSTR) -> String {
-    if s.is_null() {
-        return String::new();
-    }
-    // SAFETY: a NUL-terminated string the callee allocated for us to free.
-    unsafe {
-        let t = s.to_string().unwrap_or_default();
-        CoTaskMemFree(Some(s.0 as *const _));
-        t
-    }
 }
 
 /// Shown nowhere as a column by Windows, but worth one.
@@ -54,31 +56,33 @@ pub fn all() -> &'static [Prop] {
     static ALL: OnceLock<Vec<Prop>> = OnceLock::new();
     ALL.get_or_init(|| {
         com();
-        let make = |d: IPropertyDescription| {
-            let mut key = PROPERTYKEY::default();
+        const COLUMNS: u32 = 6;
+        // Of an IPropertyDescription.
+        let make = |d: Object| {
+            let mut key = Key::default();
             // SAFETY: calls on a description we hold.
             let (name, label) = unsafe {
-                d.GetPropertyKey(&mut key).ok()?;
-                (take(d.GetCanonicalName().ok()?), take(d.GetDisplayName().ok()?))
+                com::check(com!(d, 3, (&mut key => *mut Key) -> i32)).ok()?;
+                (out_text(|o| com!(d, 4, (o => *mut *mut u16) -> i32)).ok()?, out_text(|o| com!(d, 6, (o => *mut *mut u16) -> i32)).ok()?)
             };
             (!label.is_empty() && !NEVER.iter().any(|n| name.starts_with(n))).then_some(Prop { key, name, label })
         };
-        let mut out: Vec<Prop> = Vec::new();
-        // SAFETY: both calls give a reference of its own to the interface asked for.
+        let mut all: Vec<Prop> = Vec::new();
+        // SAFETY: calls on a list we hold.
         unsafe {
-            let mut raw = std::ptr::null_mut();
-            if PSEnumeratePropertyDescriptions(PDEF_COLUMN, &IPropertyDescriptionList::IID, &mut raw).is_ok() && !raw.is_null() {
-                let list = IPropertyDescriptionList::from_raw(raw);
-                out.extend((0..list.GetCount().unwrap_or(0)).filter_map(|i| list.GetAt(i).ok()).filter_map(make));
-            }
-            for n in MORE {
-                let mut raw = std::ptr::null_mut();
-                if PSGetPropertyDescriptionByName(&HSTRING::from(*n), &IPropertyDescription::IID, &mut raw).is_ok() && !raw.is_null() {
-                    out.extend(make(IPropertyDescription::from_raw(raw)).filter(|p| !out.iter().any(|x| x.name == p.name)));
-                }
+            if let Ok(list) = out(|o| PSEnumeratePropertyDescriptions(COLUMNS, &I_LIST, o)) {
+                let mut n = 0;
+                com!(list, 3, (&mut n => *mut u32) -> i32);
+                all.extend((0..n).filter_map(|i| out(|o| com!(list, 4, (i => u32, &I_DESCRIPTION => *const Guid, o => *mut Raw) -> i32)).ok()).filter_map(make));
             }
         }
-        out
+        for n in MORE {
+            // SAFETY: the name lives through the call.
+            if let Ok(d) = out(|o| unsafe { PSGetPropertyDescriptionByName(wide(n).as_ptr(), &I_DESCRIPTION, o) }) {
+                all.extend(make(d).filter(|p| !all.iter().any(|x| x.name == p.name)));
+            }
+        }
+        all
     })
 }
 
@@ -111,17 +115,22 @@ pub fn telling(name: &str) -> bool {
 /// The values of `file` as Windows shows them, by the property's name.
 pub fn read(file: &Path, want: &[&'static Prop]) -> Vec<(&'static str, String)> {
     com();
-    // SAFETY: COM calls on objects we hold; the values free themselves.
-    unsafe {
-        let Ok(store) = SHGetPropertyStoreFromParsingName::<_, _, IPropertyStore>(&HSTRING::from(file), None, GPS_BESTEFFORT | GPS_OPENSLOWITEM) else { return Vec::new() };
-        let text = |p: &Prop| {
-            let v = store.GetValue(&p.key).ok().filter(|v| !v.is_empty())?;
-            let s = clean(&take(PSFormatForDisplayAlloc(&p.key, &v, PDFF_DEFAULT).ok()?));
-            let s = if matches!(p.name.as_str(), "System.Video.Compression" | "System.Audio.Format") { codec(&s) } else { s };
-            Some(s).filter(|s| !s.is_empty())
-        };
-        want.iter().filter_map(|p| Some((p.name.as_str(), text(p)?))).collect()
-    }
+    const BEST_EFFORT_AND_SLOW: u32 = 0x40 | 0x10;
+    // SAFETY: the name lives through the call.
+    let Ok(store) = out(|o| unsafe { SHGetPropertyStoreFromParsingName(wide(file).as_ptr(), std::ptr::null_mut(), BEST_EFFORT_AND_SLOW, &I_STORE, o) }) else { return Vec::new() };
+    let text = |p: &Prop| {
+        let mut v = Variant::default();
+        // SAFETY: a call on the store we hold; the value frees itself.
+        let got = unsafe { com!(store, 5, (&p.key => *const Key, &mut v => *mut Variant) -> i32) };
+        if got < 0 || v.is_empty() {
+            return None;
+        }
+        // SAFETY: reads the value.
+        let s = clean(&out_text(|o| unsafe { PSFormatForDisplayAlloc(&p.key, &v, 0, o) }).ok()?);
+        let s = if matches!(p.name.as_str(), "System.Video.Compression" | "System.Audio.Format") { codec(&s) } else { s };
+        Some(s).filter(|s| !s.is_empty())
+    };
+    want.iter().filter_map(|p| Some((p.name.as_str(), text(p)?))).collect()
 }
 
 /// Windows gives a codec as "{34363248-0000-0010-8000-00AA00389B71}": the first part is

@@ -18,11 +18,31 @@ fn demo() -> &'static str {
 }
 const PREFS: (f32, f32) = (760.0, 600.0);
 
+/// Writes a PNG of RGB pixels.
+fn write_png(file: &Path, w: usize, rgb: &[[u8; 3]]) {
+    let mut rows = Vec::new();
+    for row in rgb.chunks(w) {
+        // No filter.
+        rows.push(0);
+        rows.extend_from_slice(row.as_flattened());
+    }
+    let mut head = [w as u32, (rgb.len() / w) as u32].map(u32::to_be_bytes).concat();
+    head.extend([8, 2, 0, 0, 0]);
+    let mut png = b"\x89PNG\r\n\x1a\n".to_vec();
+    for (kind, data) in [(b"IHDR", head), (b"IDAT", sc_base::deflate::deflate_zlib(&rows, 6)), (b"IEND", Vec::new())] {
+        let chunk = [&kind[..], &data].concat();
+        png.extend((data.len() as u32).to_be_bytes());
+        png.extend(&chunk);
+        png.extend(sc_base::crc::hash(&chunk).to_be_bytes());
+    }
+    fs::write(file, png).unwrap();
+}
+
 /// A landscape of layered hills under an evening sky.
 fn landscape(file: &Path, seed: u32, sky: [[f32; 3]; 2], land: [f32; 3]) {
-    let (w, h) = (1200u32, 800u32);
+    let (w, h) = (1200, 800);
     let s = seed as f32;
-    let img = image::RgbImage::from_fn(w, h, |x, y| {
+    let pixel = |x: usize, y: usize| {
         let (u, v) = (x as f32 / w as f32, y as f32 / h as f32);
         let mut c: [f32; 3] = std::array::from_fn(|i| sky[0][i] + (sky[1][i] - sky[0][i]) * (v / 0.65).min(1.0));
         let (dx, dy) = ((u - 0.2 - 0.13 * (s % 5.0)) * 1.5, v - 0.42);
@@ -37,9 +57,10 @@ fn landscape(file: &Path, seed: u32, sky: [[f32; 3]; 2], land: [f32; 3]) {
                 c = std::array::from_fn(|i| sky[1][i] * (1.0 - near) + land[i] * near);
             }
         }
-        image::Rgb(c.map(|v| v.clamp(0.0, 255.0) as u8))
-    });
-    img.save(file).unwrap();
+        c.map(|v| v.clamp(0.0, 255.0) as u8)
+    };
+    let px: Vec<[u8; 3]> = (0..w * h).map(|i| pixel(i % w, i / w)).collect();
+    write_png(file, w, &px);
 }
 
 /// A torus knot as a binary STL.
@@ -109,8 +130,9 @@ fn demo_files(base: &Path) {
     }
     // Smaller copies for the duplicate search.
     for n in ["Dusk", "First light", "Quiet lake"] {
-        let img = image::open(photos.join(format!("{n}.png"))).unwrap();
-        img.thumbnail(480, 480).save(backup.join(format!("{n} small.png"))).unwrap();
+        let img = guirust::image::Image::from_png(&fs::read(photos.join(format!("{n}.png"))).unwrap()).unwrap().fit(480);
+        let px: Vec<[u8; 3]> = img.px.iter().map(|p| [p[0], p[1], p[2]]).collect();
+        write_png(&backup.join(format!("{n} small.png")), img.w, &px);
     }
 }
 
@@ -185,8 +207,8 @@ impl Shots {
     }
     /// The duplicate search over the left panel's folder, with its results.
     fn dupes(&mut self, name: &str) {
-        const SIZE: (f32, f32) = (900.0, 680.0);
-        self.ext("dupes", "open", None);
+        const SIZE: (f32, f32) = (1100.0, 720.0);
+        self.ext("image_dupes", "open", None);
         let win = self.h.app.ext_windows.last().unwrap().0.clone();
         let search = self.h.viewport_text_rects(&win, SIZE, tr("dup_start")).last().copied().unwrap();
         self.h.viewport_click(&win, SIZE, search.center());
@@ -415,7 +437,7 @@ fn review() {
     // Views in windows of their own.
     s.go("", "Project");
     s.dupes("ext-dupes-run.png");
-    for id in ["dupes", "recovery"] {
+    for id in ["image_dupes", "recovery"] {
         s.ext(id, "open", None);
         let win = s.h.app.ext_windows.last().unwrap().0.clone();
         s.h.save_viewport_png(&win, (900.0, 680.0), &s.out.join(format!("ext-{id}.png")));

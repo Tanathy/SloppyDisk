@@ -437,6 +437,7 @@ pref_about = À propos
 about_version = Version
 about_author = Créé par
 about_donate = Soutenir
+about_licenses = Licences
 ext_check = Vérifier
 ext_checking = Vérification…
 ext_downloading = Téléchargement…

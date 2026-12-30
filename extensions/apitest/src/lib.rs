@@ -19,6 +19,7 @@ mod vars;
 use guirust::ui::{Cell, Column, Note, RichText, ScrollArea, Table, TextArea, TextEdit, Ui};
 use model::*;
 use sc_api::{look, tr, trf, Command, Ctx, Outcome, Pane, Plugin};
+use sc_base::json;
 use sc_net::page;
 use std::collections::HashSet;
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -69,11 +70,12 @@ struct Global {
     ws: Option<Workspace>,
     locked: bool,
     error: Option<String>,
-    saved: String,
+    /// As it stands in the vault; `None`: nothing was read or written yet.
+    saved: Option<Workspace>,
     checked: Option<Instant>,
 }
 
-static GLOBAL: Mutex<Global> = Mutex::new(Global { started: false, ws: None, locked: false, error: None, saved: String::new(), checked: None });
+static GLOBAL: Mutex<Global> = Mutex::new(Global { started: false, ws: None, locked: false, error: None, saved: None, checked: None });
 
 fn global() -> MutexGuard<'static, Global> {
     let mut g = GLOBAL.lock().unwrap_or_else(|e| e.into_inner());
@@ -85,7 +87,7 @@ fn global() -> MutexGuard<'static, Global> {
         g.locked = false;
         match store::load() {
             store::Loaded::Ready(w) => {
-                g.saved = store::text(&w);
+                g.saved = Some(w.clone());
                 g.ws = Some(w);
             }
             store::Loaded::Locked => g.locked = true,
@@ -103,13 +105,12 @@ impl Global {
         }
         self.checked = Some(Instant::now());
         let Some(w) = &self.ws else { return };
-        let t = store::text(w);
-        if t == self.saved {
+        if self.saved.as_ref() == Some(w) {
             return;
         }
-        match store::save(&t) {
+        match store::save(w) {
             Ok(()) => {
-                self.saved = t;
+                self.saved = Some(w.clone());
                 self.error = None;
             }
             Err(e) => self.error = Some(e),
@@ -532,7 +533,7 @@ impl Bench {
         response_ui(ui, o, bottom);
         if close {
             if let Some(l) = &self.open[i].live {
-                l.cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+                l.cancel.cancel();
             }
             self.open.remove(i);
             self.cur = i.min(self.open.len() - 1);
@@ -554,7 +555,7 @@ impl Bench {
             TextEdit::new(&mut o.req.url).id(ui.make_id(("at-url", i))).hint("https://api.example.com/v1/users?page=1").width(w).show(ui);
             if look::main_button(ui, label, true).clicked {
                 match &o.live {
-                    Some(l) => l.cancel.store(true, std::sync::atomic::Ordering::Relaxed),
+                    Some(l) => l.cancel.cancel(),
                     None => send = true,
                 }
             }
@@ -976,7 +977,7 @@ impl Bench {
         });
         if pressed && running {
             if let Some(x) = &r.run {
-                x.stop.store(true, std::sync::atomic::Ordering::Relaxed);
+                x.stop.cancel();
             }
         } else if pressed {
             r.error = None;
@@ -1130,14 +1131,14 @@ fn body_ui(ui: &mut Ui, b: &mut Body) {
                     b.raw_type = n;
                 }
                 if b.raw_type == 1 && ui.button(tr("at_beautify")).clicked {
-                    if let Ok(v) = serde_json::from_str::<serde_json::Value>(&b.raw) {
-                        b.raw = serde_json::to_string_pretty(&v).unwrap_or_default();
+                    if let Ok(v) = json::parse(&b.raw) {
+                        b.raw = v.pretty();
                     }
                 }
             });
             TextArea::new(&mut b.raw).id(ui.make_id("at-raw")).line_numbers(true).height(140.0).show(ui);
             if b.raw_type == 1 && !b.raw.trim().is_empty() && !b.raw.contains("{{") {
-                if let Err(e) = serde_json::from_str::<serde_json::Value>(&b.raw) {
+                if let Err(e) = json::parse(&b.raw) {
                     ui.info_note(Note::Warn, &format!("JSON: {e}"));
                 }
             }
@@ -1387,7 +1388,7 @@ fn response_part(ui: &mut Ui, o: &mut Open) {
             if o.shown_key != key {
                 o.shown_key = key;
                 o.shown = match o.view {
-                    0 => serde_json::from_slice::<serde_json::Value>(&r.body).ok().and_then(|v| serde_json::to_string_pretty(&v).ok()).unwrap_or_else(|| sc_net::bytes::show(&r.body)),
+                    0 => json::parse_bytes(&r.body).map(|v| v.pretty()).unwrap_or_else(|_| sc_net::bytes::show(&r.body)),
                     1 => sc_net::bytes::show(&r.body),
                     _ => sc_net::bytes::hex_dump(&r.body[..r.body.len().min(256 << 10)]),
                 };
@@ -1481,7 +1482,7 @@ impl Pane for Bench {
         g.ws = Some(ws);
         g.save(false);
         // A pending save, or a request in flight, needs another look later.
-        if self.open.iter().any(|o| o.live.is_some() || o.token.is_some()) || g.saved != store::text(g.ws.as_ref().unwrap_or(&Workspace::default())) {
+        if self.open.iter().any(|o| o.live.is_some() || o.token.is_some()) || g.saved != g.ws {
             ui.repaint_handle().request_after(std::time::Duration::from_millis(500));
         }
     }
@@ -1491,11 +1492,11 @@ impl Drop for Bench {
     fn drop(&mut self) {
         for o in &self.open {
             if let Some(l) = &o.live {
-                l.cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+                l.cancel.cancel();
             }
         }
         if let Some(r) = &self.runner.run {
-            r.stop.store(true, std::sync::atomic::Ordering::Relaxed);
+            r.stop.cancel();
         }
         global().save(true);
     }
@@ -1537,7 +1538,7 @@ fn open_send_and_close() {
         let mut g = global();
         (g.locked, g.error) = (false, None);
         let ws = Workspace::default();
-        g.saved = store::text(&ws);
+        g.saved = Some(ws.clone());
         g.ws = Some(ws);
     }
     let Ok(l) = std::net::TcpListener::bind("127.0.0.1:0") else { return }; // no sockets here
@@ -1606,7 +1607,7 @@ fn pictures() {
             ws.history.push(HistoryEntry { when: "12:00:00.000".into(), status: 200 + i * 100, ms: 1234, req: req.clone() });
         }
         ws.cookies.push(Cookie { domain: "nagyon.hosszu.aldomain.example.com".into(), sub: true, path: "/api/v1/very/long/path".into(), name: "session".into(), value: long.into(), secure: true, http_only: true, expires: None });
-        g.saved = store::text(&ws);
+        g.saved = Some(ws.clone());
         g.ws = Some(ws);
     }
     let resp = http::Resp {

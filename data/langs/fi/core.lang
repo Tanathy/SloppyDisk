@@ -437,6 +437,7 @@ pref_about = Tietoja
 about_version = Versio
 about_author = Tekijä
 about_donate = Tue
+about_licenses = Lisenssit
 ext_check = Tarkista
 ext_checking = Tarkistetaan…
 ext_downloading = Ladataan…

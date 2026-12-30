@@ -8,6 +8,3 @@ description = "Encrypted files for Sloppy Disk extensions: DPAPI or a master pas
 argon2 = "0.5"
 aes-gcm = "0.10"
 getrandom = "0.3"
-
-[target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_Security_Cryptography"] }

@@ -1255,11 +1255,11 @@ fn file_crc(path: &Path, from_disk: bool) -> io::Result<u32> {
 
 /// The CRC of what is left of `f`, read in pieces of `buf`.
 fn stream_crc(f: &mut fs::File, buf: &mut [u8]) -> io::Result<u32> {
-    let mut crc = crc32fast::Hasher::new();
+    let mut crc = sc_base::crc::Crc::new();
     loop {
         let n = f.read(buf)?;
         if n == 0 {
-            return Ok(crc.finalize());
+            return Ok(crc.value());
         }
         crc.update(&buf[..n]);
     }

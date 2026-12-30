@@ -11,6 +11,7 @@ use guirust::text::Family;
 use guirust::ui::{Sense, Ui};
 use guirust::RepaintHandle;
 use sc_api::{tr, Plugin, Viewer};
+use sc_base::image::{self, Error, Filter, Limits, Picture};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::Arc;
@@ -37,9 +38,9 @@ impl Plugin for ImageViewer {
     }
     fn thumbnail(&self, file: &Path, side: u32) -> Option<(Vec<u8>, u32, u32)> {
         // A panic must not leave the library: the app cannot catch it.
-        let t = std::panic::catch_unwind(|| load(file)).ok()?.ok()?.thumbnail(side, side).into_rgba8();
-        let (w, h) = t.dimensions();
-        Some((t.into_raw(), w, h))
+        let t = std::panic::catch_unwind(|| load(file)).ok()?.ok()?.thumbnail(side, side).to_rgba();
+        let (w, h) = (t.width(), t.height());
+        Some((t.into_data(), w, h))
     }
 }
 
@@ -219,32 +220,26 @@ impl Viewer for QuickView {
     }
 }
 
-fn load(path: &Path) -> Result<image::DynamicImage, String> {
+fn load(path: &Path) -> Result<Picture, String> {
     if std::fs::metadata(path).map(|m| m.len()).unwrap_or(0) > MAX_FILE {
         return Err(tr("image_too_large").into());
     }
-    let mut r = image::ImageReader::open(path).map_err(|e| e.to_string())?.with_guessed_format().map_err(|e| e.to_string())?;
-    let mut limits = image::Limits::default();
-    limits.max_image_width = Some(MAX_DIM);
-    limits.max_image_height = Some(MAX_DIM);
-    limits.max_alloc = Some(MAX_ALLOC);
-    r.limits(limits);
-    r.decode().map_err(|e| match e {
-        image::ImageError::Limits(_) => tr("image_too_large").to_string(),
+    let d = std::fs::read(path).map_err(|e| e.to_string())?;
+    let told = |e| match e {
+        Error::TooLarge => tr("image_too_large").to_string(),
         e => e.to_string(),
-    })
+    };
+    let info = image::info(&d, Some(path)).map_err(told)?;
+    let img = image::decode(&d, Some(path), &Limits { side: MAX_DIM, bytes: MAX_ALLOC }).map_err(told)?;
+    Ok(img.upright(info.orientation))
 }
 
 fn decode(path: &Path) -> Result<(Image, [u32; 2]), String> {
     let img = load(path)?;
     let orig = [img.width(), img.height()];
-    let img = if orig[0] > MAX_SIDE || orig[1] > MAX_SIDE {
-        img.resize(MAX_SIDE, MAX_SIDE, image::imageops::FilterType::Triangle)
-    } else {
-        img
-    };
-    let rgba = img.to_rgba8();
-    Ok((Image::from_rgba(rgba.width() as usize, rgba.height() as usize, rgba.as_raw()), orig))
+    let img = if orig[0] > MAX_SIDE || orig[1] > MAX_SIDE { img.fitted(MAX_SIDE, MAX_SIDE, Filter::Triangle) } else { img };
+    let rgba = img.to_rgba();
+    Ok((Image::from_rgba(rgba.width() as usize, rgba.height() as usize, rgba.data()), orig))
 }
 
 #[cfg(test)]
@@ -264,7 +259,7 @@ mod tests {
     fn view(w: u32, h: u32) -> Harness<A> {
         sc_net::testing::host();
         let file = std::env::temp_dir().join(format!("sc_imgview_{}_{w}x{h}.png", std::process::id()));
-        image::RgbImage::from_fn(w, h, |x, y| image::Rgb([(x * 255 / w) as u8, (y * 255 / h) as u8, 90])).save(&file).unwrap();
+        std::fs::write(&file, image::png::encode(&Picture::from_fn(w, h, |x, y| [(x * 255 / w) as u8, (y * 255 / h) as u8, 90]), 1)).unwrap();
         let mut v = QuickView::new();
         v.set(Some(&file), &RepaintHandle::headless());
         let mut hs = Harness::new(A(v), (640.0, 420.0));
@@ -280,6 +275,19 @@ mod tests {
 
     fn says(h: &Harness<A>, s: &str) -> bool {
         h.texts().iter().any(|t| t.ends_with(s))
+    }
+
+    /// Cameras only note how the picture has to be turned.
+    #[test]
+    fn it_stands_upright() {
+        let file = std::env::temp_dir().join(format!("sc_imgview_{}_turned.jpg", std::process::id()));
+        let d = image::jpeg::encode(&Picture::from_fn(80, 40, |x, _| [if x < 40 { 250 } else { 5 }]), 90);
+        let exif = b"\xff\xd8\xff\xe1\0\x22Exif\0\0MM\0*\0\0\0\x08\0\x01\x01\x12\0\x03\0\0\0\x01\0\x06\0\0\0\0\0\0";
+        std::fs::write(&file, [exif, &d[2..]].concat()).unwrap();
+        let p = load(&file).unwrap();
+        std::fs::remove_file(&file).unwrap();
+        assert_eq!((p.width(), p.height()), (40, 80));
+        assert!(p.get::<1>(20, 5)[0] > 200 && p.get::<1>(20, 75)[0] < 50);
     }
 
     /// It starts whole and at most 1:1; the wheel zooms at the pointer, dragging moves the

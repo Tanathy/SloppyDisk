@@ -3,7 +3,8 @@
 //! nothing is silently lost.
 
 use crate::model::*;
-use serde_json::{json, Map, Value};
+use sc_base::json::{self, Object, ToJson, Value};
+use sc_base::json_object;
 
 fn s(v: &Value, k: &str) -> String {
     v.get(k).and_then(Value::as_str).unwrap_or("").to_string()
@@ -109,11 +110,11 @@ fn auth_out(a: &Auth) -> Option<Value> {
                 (AuthKind::Hawk, "key") => "authKey",
                 (_, k) => k,
             };
-            json!({"key": k, "value": v, "type": "string"})
+            json_object! {"key": k, "value": v, "type": "string"}
         })
         .collect();
-    let mut m = Map::new();
-    m.insert("type".into(), t.into());
+    let mut m = Object::default();
+    m.insert("type".into(), t.to_json());
     if a.kind != AuthKind::None {
         m.insert(t.into(), Value::Array(fields));
     }
@@ -123,7 +124,7 @@ fn auth_out(a: &Auth) -> Option<Value> {
 fn scripts(ev: Option<&Value>) -> String {
     let mut out = String::new();
     for e in ev.and_then(Value::as_array).into_iter().flatten() {
-        let exec = e.pointer("/script/exec").map(|x| match x {
+        let exec = e["script"].get("exec").map(|x| match x {
             Value::Array(a) => a.iter().filter_map(Value::as_str).collect::<Vec<_>>().join("\n"),
             Value::String(s) => s.clone(),
             _ => String::new(),
@@ -159,7 +160,7 @@ fn request_in(name: &str, r: &Value, item: &Value) -> Request {
         let mode = s(b, "mode");
         req.body = match mode.as_str() {
             "raw" => {
-                let lang = b.pointer("/options/raw/language").and_then(Value::as_str).unwrap_or("text");
+                let lang = b["options"]["raw"]["language"].as_str().unwrap_or("text");
                 let raw_type = match lang {
                     "json" => 1,
                     "xml" => 2,
@@ -171,8 +172,8 @@ fn request_in(name: &str, r: &Value, item: &Value) -> Request {
             }
             "urlencoded" => Body { kind: BodyKind::Urlencoded, urlencoded: kvs(b.get("urlencoded")), ..Default::default() },
             "formdata" => Body { kind: BodyKind::FormData, form: kvs(b.get("formdata")), ..Default::default() },
-            "file" => Body { kind: BodyKind::Binary, file: b.pointer("/file/src").and_then(Value::as_str).unwrap_or("").into(), ..Default::default() },
-            "graphql" => Body { kind: BodyKind::GraphQl, gql_query: b.pointer("/graphql/query").and_then(Value::as_str).unwrap_or("").into(), gql_vars: b.pointer("/graphql/variables").and_then(Value::as_str).unwrap_or("").into(), ..Default::default() },
+            "file" => Body { kind: BodyKind::Binary, file: b["file"]["src"].as_str().unwrap_or("").into(), ..Default::default() },
+            "graphql" => Body { kind: BodyKind::GraphQl, gql_query: b["graphql"]["query"].as_str().unwrap_or("").into(), gql_vars: b["graphql"]["variables"].as_str().unwrap_or("").into(), ..Default::default() },
             _ => Body::default(),
         };
         // A raw JSON body may come without a Content-Type header; prepare adds it.
@@ -201,7 +202,7 @@ pub enum Imported {
 
 /// Detects the kind of file and reads it.
 pub fn import(text: &str) -> Result<Imported, String> {
-    let v: Value = serde_json::from_str(text).map_err(|e| format!("JSON: {e}"))?;
+    let v = json::parse(text).map_err(|e| format!("JSON: {e}"))?;
     if let Some(info) = v.get("info") {
         let schema = s(info, "schema");
         if !schema.is_empty() && !schema.contains("v2.") {
@@ -219,12 +220,12 @@ fn kvs_out(v: &[Kv]) -> Value {
     Value::Array(
         v.iter()
             .map(|k| {
-                let mut o = json!({"key": k.key, "value": k.value});
+                let mut o = json_object! {"key": k.key, "value": k.value};
                 if !k.on {
-                    o["disabled"] = true.into();
+                    o["disabled"] = true.to_json();
                 }
                 if k.file {
-                    o = json!({"key": k.key, "src": k.value, "type": "file"});
+                    o = json_object! {"key": k.key, "src": k.value, "type": "file"};
                 }
                 o
             })
@@ -239,18 +240,18 @@ fn request_out(r: &Request) -> Value {
         url_raw.push(if url_raw.contains('?') { '&' } else { '?' });
         url_raw.push_str(&format!("{}={}", k.key, k.value));
     }
-    let mut o = json!({"method": r.method, "header": kvs_out(&r.headers), "url": {"raw": url_raw}});
+    let mut o = json_object! {"method": r.method, "header": kvs_out(&r.headers), "url": json_object! {"raw": url_raw}};
     let b = &r.body;
     let body = match b.kind {
         BodyKind::None => None,
         BodyKind::Raw => {
             let lang = ["text", "json", "xml", "html", "javascript"].get(b.raw_type).copied().unwrap_or("text");
-            Some(json!({"mode": "raw", "raw": b.raw, "options": {"raw": {"language": lang}}}))
+            Some(json_object! {"mode": "raw", "raw": b.raw, "options": json_object! {"raw": json_object! {"language": lang}}})
         }
-        BodyKind::Urlencoded => Some(json!({"mode": "urlencoded", "urlencoded": kvs_out(&b.urlencoded)})),
-        BodyKind::FormData => Some(json!({"mode": "formdata", "formdata": kvs_out(&b.form)})),
-        BodyKind::Binary => Some(json!({"mode": "file", "file": {"src": b.file}})),
-        BodyKind::GraphQl => Some(json!({"mode": "graphql", "graphql": {"query": b.gql_query, "variables": b.gql_vars}})),
+        BodyKind::Urlencoded => Some(json_object! {"mode": "urlencoded", "urlencoded": kvs_out(&b.urlencoded)}),
+        BodyKind::FormData => Some(json_object! {"mode": "formdata", "formdata": kvs_out(&b.form)}),
+        BodyKind::Binary => Some(json_object! {"mode": "file", "file": json_object! {"src": b.file}}),
+        BodyKind::GraphQl => Some(json_object! {"mode": "graphql", "graphql": json_object! {"query": b.gql_query, "variables": b.gql_vars}}),
     };
     if let Some(b) = body {
         o["body"] = b;
@@ -259,7 +260,7 @@ fn request_out(r: &Request) -> Value {
         o["auth"] = a;
     }
     if !r.docs.is_empty() {
-        o["description"] = r.docs.clone().into();
+        o["description"] = r.docs.to_json();
     }
     o
 }
@@ -270,33 +271,33 @@ fn items_out(items: &[Node]) -> Value {
             .iter()
             .map(|n| match n {
                 Node::Folder(f) => {
-                    let mut o = json!({"name": f.name, "item": items_out(&f.items)});
+                    let mut o = json_object! {"name": f.name, "item": items_out(&f.items)};
                     if let Some(a) = auth_out(&f.auth) {
                         o["auth"] = a;
                     }
                     o
                 }
-                Node::Req(r) => json!({"name": r.name, "request": request_out(r)}),
+                Node::Req(r) => json_object! {"name": r.name, "request": request_out(r)},
             })
             .collect(),
     )
 }
 
 pub fn export_collection(c: &Collection) -> String {
-    let mut o = json!({
-        "info": {"name": c.name, "_postman_id": crate::vars::uuid(), "description": c.docs, "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"},
+    let mut o = json_object! {
+        "info": json_object! {"name": c.name, "_postman_id": crate::vars::uuid(), "description": c.docs, "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"},
         "item": items_out(&c.items),
         "variable": kvs_out(&c.vars),
-    });
+    };
     if let Some(a) = auth_out(&c.auth) {
         o["auth"] = a;
     }
-    serde_json::to_string_pretty(&o).unwrap_or_default()
+    o.pretty()
 }
 
 pub fn export_env(e: &Env) -> String {
-    let values: Vec<Value> = e.vars.iter().map(|k| json!({"key": k.key, "value": k.value, "enabled": k.on, "type": if k.secret { "secret" } else { "default" }})).collect();
-    serde_json::to_string_pretty(&json!({"id": crate::vars::uuid(), "name": e.name, "values": values, "_postman_variable_scope": "environment"})).unwrap_or_default()
+    let values: Vec<Value> = e.vars.iter().map(|k| json_object! {"key": k.key, "value": k.value, "enabled": k.on, "type": if k.secret { "secret" } else { "default" }}).collect();
+    json_object! {"id": crate::vars::uuid(), "name": e.name, "values": values, "_postman_variable_scope": "environment"}.pretty()
 }
 
 #[cfg(test)]

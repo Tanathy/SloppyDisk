@@ -210,7 +210,7 @@ pub fn copy(src: &mut dyn Disk, dst: &mut dyn Disk, stretches: &[Stretch], verif
                 return Err(stop());
             }
             let buf = filled.recv().map_err(|_| io::Error::other("the reading ended"))??;
-            b.sum = crc32fast::hash(&buf);
+            b.sum = sc_base::crc::hash(&buf);
             dst.write(b.to, &buf)?;
             report.copied += b.len as u64;
             watch.at(Phase::Copy, report.copied, total);
@@ -233,7 +233,7 @@ pub fn copy(src: &mut dyn Disk, dst: &mut dyn Disk, stretches: &[Stretch], verif
         if !same(dst, b, &mut buf)? {
             // Once more, if the source still gives what it gave.
             read(src, b.from, &mut buf, &mut Vec::new(), watch)?;
-            let again = crc32fast::hash(&buf) == b.sum && dst.write(b.to, &buf).and_then(|()| dst.flush()).is_ok() && same(dst, b, &mut buf)?;
+            let again = sc_base::crc::hash(&buf) == b.sum && dst.write(b.to, &buf).and_then(|()| dst.flush()).is_ok() && same(dst, b, &mut buf)?;
             if !again {
                 add(&mut report.differs, b.to..b.to + b.len as u64);
                 watch.fault(Phase::Verify, done, b.len as u64);
@@ -247,7 +247,7 @@ pub fn copy(src: &mut dyn Disk, dst: &mut dyn Disk, stretches: &[Stretch], verif
 
 fn same(d: &mut dyn Disk, b: &Block, buf: &mut [u8]) -> io::Result<bool> {
     match d.read(b.to, buf) {
-        Ok(()) => Ok(crc32fast::hash(buf) == b.sum),
+        Ok(()) => Ok(sc_base::crc::hash(buf) == b.sum),
         Err(e) if gone(&e) => Err(e),
         Err(_) => Ok(false),
     }

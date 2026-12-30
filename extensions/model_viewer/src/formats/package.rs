@@ -4,6 +4,7 @@ use super::xml::{walk, Tag};
 use super::{nums, triples, Res, BAD, TOO_LARGE};
 use crate::geo::{Geo, Up};
 use crate::math::M4;
+use sc_base::zip;
 use std::collections::HashMap;
 use std::io::{Cursor, Read};
 
@@ -12,12 +13,12 @@ const MAX_SIZE: u64 = 1 << 30;
 
 /// The entries of a zip for which `want` holds.
 pub fn unzip(b: &[u8], want: impl Fn(&str) -> bool) -> Result<Vec<(String, Vec<u8>)>, &'static str> {
-    let mut z = zip::ZipArchive::new(Cursor::new(b)).map_err(|_| BAD)?;
+    let mut z = zip::Archive::new(Cursor::new(b)).map_err(|_| BAD)?;
     let (mut out, mut left) = (Vec::new(), MAX_SIZE);
-    for i in 0..z.len() {
-        let Ok(f) = z.by_index(i) else { continue };
-        let Ok(name) = f.name().map(|n| n.trim_start_matches('/').to_lowercase()) else { continue };
+    for i in 0..z.entries.len() {
+        let name = z.entries[i].name.trim_start_matches('/').to_lowercase();
         if want(&name) {
+            let Ok(f) = z.data(i, |_, _, _| Err(std::io::ErrorKind::Unsupported.into())) else { continue };
             // The size in the directory may lie.
             let mut v = Vec::new();
             f.take(left + 1).read_to_end(&mut v).map_err(|_| BAD)?;
@@ -176,4 +177,14 @@ pub fn load_amf(b: &[u8], g: &mut Geo) -> Res {
         place(&all, &(n, 0, M4::translation(d).times(&turn(2)).times(&turn(1)).times(&turn(0))), &M4::ID, g, 0);
     }
     Ok(Up::Z)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::tests::sample;
+
+    #[test]
+    fn samples() {
+        assert!(!sample("io-wedge.3mf").tris.is_empty());
+    }
 }

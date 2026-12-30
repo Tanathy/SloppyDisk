@@ -713,6 +713,8 @@ impl App {
             plugin::Outcome::Navigate(d) => {
                 let _ = self.act().load(&d, None);
             }
+            plugin::Outcome::View(file) => self.view_file(&file),
+            plugin::Outcome::List(files) => self.act().feed(files),
             plugin::Outcome::Job { label, open, work } => self.jobs.add(JobKind::Copy, label, open, move |p| work(p)),
             plugin::Outcome::Power(p) => self.power = Some(p),
         }
@@ -1566,18 +1568,32 @@ impl App {
     fn view_current(&mut self) {
         let p = &self.panels[self.active];
         let Some(e) = p.current().filter(|e| !e.is_dir) else { return };
-        let file = e.path.clone();
-        if !self.viewable(e.ext()) {
+        let (file, ext) = (e.path.clone(), e.ext().to_string());
+        self.view(&file, &ext);
+    }
+
+    /// F3 on `file`: the quick view follows the cursor, so the panel goes there.
+    fn view_file(&mut self, file: &Path) {
+        let (Some(dir), Some(name)) = (file.parent(), file.file_name()) else { return };
+        let ext = file.extension().unwrap_or_default().to_string_lossy().into_owned();
+        if self.act().load(dir, Some(&name.to_string_lossy())).is_ok() {
+            self.view(file, &ext);
+        }
+    }
+
+    fn view(&mut self, file: &Path, ext: &str) {
+        let p = &self.panels[self.active];
+        if !self.viewable(ext) {
             // Video player / text viewer from Preferences, else the OS default.
             let s = &self.settings;
-            let (prog, args) = if VIDEOS.contains(&e.ext().to_lowercase().as_str()) { (&s.video_path, &s.video_args) } else { (&s.text_path, &s.text_args) };
-            let r = if prog.trim().is_empty() { util::open_system(&file) } else { extensions::run_program(prog, args, &file, &p.path, &self.panels[self.active ^ 1].path, &[]) };
+            let (prog, args) = if VIDEOS.contains(&ext.to_lowercase().as_str()) { (&s.video_path, &s.video_args) } else { (&s.text_path, &s.text_args) };
+            let r = if prog.trim().is_empty() { util::open_system(file) } else { extensions::run_program(prog, args, file, &p.path, &self.panels[self.active ^ 1].path, &[]) };
             self.report(r);
             return;
         }
-        if self.external_viewer(e.ext()) {
+        if self.external_viewer(ext) {
             let s = &self.settings;
-            let r = extensions::run_program(&s.viewer_path, &s.viewer_args, &file, &p.path, &self.panels[self.active ^ 1].path, &[]);
+            let r = extensions::run_program(&s.viewer_path, &s.viewer_args, file, &p.path, &self.panels[self.active ^ 1].path, &[]);
             self.report(r);
         } else if self.qv.is_none() {
             self.qv = Some((self.active ^ 1, None));
@@ -2844,7 +2860,7 @@ impl App {
         let (c, lay) = (theme::p(), theme::l());
         let mut open = true;
         let mut changed = false;
-        let mut donate = false;
+        let mut link: Option<PathBuf> = None;
         let mut keys_changed = false;
         // Shortcut capture takes the next key press (Esc alone cancels it).
         let capture_on = self.capture.is_some();
@@ -3235,7 +3251,7 @@ impl App {
                             ui.form_row(tr("about_author"), LW, |ui| look::value(ui, util::AUTHOR));
                             ui.form_row(tr("about_donate"), LW, |ui| {
                                 if ui.button("Ko-fi").clicked {
-                                    donate = true;
+                                    link = Some(util::DONATE_URL.into());
                                 }
                             });
                             // A packaged installation is updated by the system.
@@ -3297,6 +3313,11 @@ impl App {
                                     }
                                 });
                             });
+                            ui.form_row("", LW, |ui| {
+                                if ui.button(tr("about_licenses")).clicked {
+                                    link = Some(util::licenses_file());
+                                }
+                            });
                         });
                     }
                     _ => {}
@@ -3316,8 +3337,8 @@ impl App {
         if rules_changed {
             self.rules.save();
         }
-        if donate {
-            let r = util::open_system(Path::new(util::DONATE_URL));
+        if let Some(p) = link {
+            let r = util::open_link(&p);
             self.report(r);
         }
     }
@@ -3777,7 +3798,7 @@ impl guirust::App for App {
         }
         self.ext_windows.retain(|w| !w.1.closed() && !f.viewport_closed(&w.0));
         for (id, v) in &self.ext_windows {
-            f.show_viewport(id, guirust::ViewportOptions { title: v.title(), size: (760.0, 600.0), min_size: Some((420.0, 320.0)), resizable: true, placement: if theme::l().popup_center { guirust::Placement::OverMain } else { guirust::Placement::Os }, decorations: false, modal: false, ..Default::default() });
+            f.show_viewport(id, guirust::ViewportOptions { title: v.title(), size: v.size(), min_size: Some((420.0, 320.0)), resizable: true, placement: if theme::l().popup_center { guirust::Placement::OverMain } else { guirust::Placement::Os }, decorations: false, modal: false, ..Default::default() });
         }
         if self.prefs_open {
             f.show_viewport("prefs", guirust::ViewportOptions { title: tr("preferences").into(), size: (760.0, 600.0), min_size: None, resizable: false, placement: if theme::l().popup_center { guirust::Placement::OverMain } else { guirust::Placement::Os }, decorations: false, modal: true, ..Default::default() });
@@ -4994,6 +5015,22 @@ mod find_and_bar_tests {
     }
 
     #[test]
+    fn the_about_page_opens_the_licences() {
+        let mut h = guirust::testing::Harness::new(App::new(), (1280.0, 820.0));
+        h.step();
+        h.app.prefs_open = true;
+        h.app.prefs_tab = ABOUT_TAB;
+        let size = (760.0, 600.0);
+        let at = h.viewport_text_rects("prefs", size, tr("about_licenses"))[0].center();
+        h.viewport_click("prefs", size, at);
+        let file = util::OPENED.take().expect("the button opens a file");
+        let text = std::fs::read_to_string(file).unwrap();
+        for part in ["OpenSSL", "Inter (font)", "Material Symbols (icons)", "Rust standard library"] {
+            assert!(text.contains(part), "{part}");
+        }
+    }
+
+    #[test]
     fn enter_opens_an_archive_listed_on_a_thread() {
         let dir = tree("arcopen");
         INLINE.store(true, std::sync::atomic::Ordering::Relaxed);
@@ -5167,6 +5204,28 @@ mod find_and_bar_tests {
             h.app.view_current();
             assert_eq!((h.app.message.is_some(), h.app.qv.is_none()), (external, external), "{name}");
         }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// What a view asks for: a file shown as F3 does, and a list of files in the panel.
+    #[test]
+    fn a_view_shows_a_file_and_lists_files() {
+        let dir = tree("view_asks");
+        let mut h = guirust::testing::Harness::new(App::new(), (1280.0, 820.0));
+        h.app.active = 0;
+        h.app.settings.viewer_use_external = false;
+        let png = dir.join("sub/p.png");
+        std::fs::write(&png, b"x").unwrap();
+        h.app.panels[0].load(&dir, None).unwrap();
+        h.app.apply_outcome(plugin::Outcome::View(png.clone()));
+        assert_eq!(h.app.panels[0].path, dir.join("sub"));
+        assert_eq!(h.app.panels[0].current().unwrap().path, png);
+        assert_eq!(h.app.qv.as_ref().map(|q| q.0), Some(1), "in the other panel");
+        h.app.qv = None;
+        let files = vec![dir.join("a.txt"), png];
+        h.app.apply_outcome(plugin::Outcome::List(files.clone()));
+        let listed: Vec<PathBuf> = h.app.panels[0].entries.iter().filter(|e| !e.is_parent).map(|e| e.path.clone()).collect();
+        assert!(listed.len() == 2 && files.iter().all(|f| listed.contains(f)), "{listed:?}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

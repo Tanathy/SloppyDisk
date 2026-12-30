@@ -7,7 +7,7 @@ use std::net::Ipv4Addr;
 #[cfg_attr(not(windows), path = "sys_linux.rs")]
 mod imp;
 
-pub use imp::{adapters, arp, clock, dns, open_url, ping, reverse};
+pub use imp::{adapters, arp, clock, dns, ping, reverse};
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Adapter {

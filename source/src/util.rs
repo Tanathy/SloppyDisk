@@ -45,14 +45,14 @@ pub fn fmt_kb(n: u64) -> String {
 
 pub fn fmt_date(t: Option<SystemTime>, fmt: &str) -> String {
     match t {
-        Some(t) => chrono::DateTime::<chrono::Local>::from(t).format(fmt).to_string(),
+        Some(t) => sc_base::time::Local::at(t).format(fmt),
         None => String::new(),
     }
 }
 
 /// (free, total) bytes of the volume holding `p`.
 pub fn disk_space(p: &Path) -> Option<(u64, u64)> {
-    Some((fs2::available_space(p).ok()?, fs2::total_space(p).ok()?))
+    sc_base::space::of(p).ok().map(|s| (s.free, s.total))
 }
 
 /// The running program's file, as it was at the first call: an update renames it.
@@ -73,7 +73,7 @@ pub fn packaged() -> bool {
 
 pub const APP_NAME: &str = "Sloppy Disk";
 /// Shown version; Cargo needs semver, this one is the release name.
-pub const VERSION: &str = "0.94b";
+pub const VERSION: &str = "0.95a";
 pub const AUTHOR: &str = "Tanathy";
 pub const DONATE_URL: &str = "https://ko-fi.com/tanathy";
 
@@ -99,6 +99,25 @@ pub fn create_app_dirs() {
 pub fn data_dir(name: &str) -> PathBuf {
     shipped(Path::new(name), Path::new("data").join(name))
 }
+
+/// The licence texts of the libraries, fonts and icons in the release.
+pub fn licenses_file() -> PathBuf {
+    data_dir("licenses").join("third-party.txt")
+}
+
+/// Opens the app's own page or file; under test it is only noted in `OPENED`.
+pub fn open_link(p: &Path) -> std::io::Result<()> {
+    #[cfg(not(test))]
+    return open_system(p);
+    #[cfg(test)]
+    {
+        OPENED.set(Some(p.to_path_buf()));
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+thread_local!(pub static OPENED: std::cell::Cell<Option<PathBuf>> = const { std::cell::Cell::new(None) });
 
 /// `<app>/extensions`: one folder per extension.
 pub fn ext_dir() -> PathBuf {
@@ -246,7 +265,7 @@ pub fn dir_size(dir: &std::path::Path) -> u64 {
 pub struct Mask {
     inc: Vec<String>,
     exc: Vec<String>,
-    re: Option<regex_lite::Regex>,
+    re: Option<sc_base::regex::Regex>,
     bad: bool,
 }
 
@@ -254,7 +273,7 @@ impl Mask {
     pub fn new(s: &str) -> Self {
         let s = s.trim();
         if let Some(r) = s.strip_prefix('<') {
-            let re = regex_lite::Regex::new(&format!("(?i){r}")).ok();
+            let re = sc_base::regex::Regex::new(&format!("(?i){r}")).ok();
             return Mask { inc: Vec::new(), exc: Vec::new(), bad: re.is_none(), re };
         }
         let (inc, exc) = s.split_once('|').unwrap_or((s, ""));

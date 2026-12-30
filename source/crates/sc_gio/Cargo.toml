@@ -6,4 +6,4 @@ description = "GVfs over the system's GIO library (Linux), loaded at run time: p
 
 [target.'cfg(not(windows))'.dependencies]
 # dlopen: the program starts on systems without GLib.
-libloading = "0.8"
+sc_base = { path = "../sc_base" }

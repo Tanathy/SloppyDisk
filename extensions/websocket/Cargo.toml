@@ -13,6 +13,5 @@ crate-type = ["cdylib"]
 sc_api = { path = "../../source/crates/sc_api" }
 sc_net = { path = "../../source/crates/sc_net" }
 guirust = { path = "../../../../GUI Systems/RUST GUI" }
-rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12", "logging"] }
-# WebSocket framing and handshake (client and server); TLS for wss is rustls above.
-tungstenite = { version = "0.27", default-features = false, features = ["handshake"] }
+# The handshake answers with a SHA-1 of the key.
+sha1 = "0.10"

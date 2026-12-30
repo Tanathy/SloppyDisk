@@ -3,6 +3,7 @@
 use super::{nums, shapes, triples, Res, BAD, VARIANT};
 use crate::geo::{Geo, Up};
 use crate::math::*;
+use sc_base::deflate::Gunzip;
 use std::collections::HashMap;
 use std::io::Read;
 use std::rc::Rc;
@@ -40,7 +41,7 @@ impl Node {
 pub fn load(b: &[u8], g: &mut Geo) -> Res {
     let mut plain = Vec::new();
     let b = if b.starts_with(&[0x1f, 0x8b]) {
-        flate2::read::GzDecoder::new(b).take(1 << 30).read_to_end(&mut plain).map_err(|_| BAD)?;
+        Gunzip::new(b).take(1 << 30).read_to_end(&mut plain).map_err(|_| BAD)?;
         &plain
     } else {
         b

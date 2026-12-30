@@ -48,16 +48,16 @@ macro_rules! table {
         pub struct Gio {
             $(pub $field: unsafe extern "C" fn($($a),*) $(-> $r)?,)*
         }
-        fn load() -> Result<Gio, libloading::Error> {
+        fn load() -> Result<Gio, String> {
             // SAFETY: GLib may be loaded at any time; the types are those of its headers,
             // and the libraries are never unloaded.
             unsafe {
-                let libs: &'static [libloading::Library; 3] = Box::leak(Box::new([
-                    libloading::Library::new("libgio-2.0.so.0")?,
-                    libloading::Library::new("libgobject-2.0.so.0")?,
-                    libloading::Library::new("libglib-2.0.so.0")?,
+                let libs: &'static [sc_base::dylib::Library; 3] = Box::leak(Box::new([
+                    sc_base::dylib::Library::open("libgio-2.0.so.0")?,
+                    sc_base::dylib::Library::open("libgobject-2.0.so.0")?,
+                    sc_base::dylib::Library::open("libglib-2.0.so.0")?,
                 ]));
-                Ok(Gio { $($field: *libs[$lib].get(concat!($sym, "\0").as_bytes())?,)* })
+                Ok(Gio { $($field: libs[$lib].get($sym)?,)* })
             }
         }
     };
@@ -119,7 +119,7 @@ table! {
 
 pub fn gio() -> io::Result<&'static Gio> {
     static G: OnceLock<Result<Gio, String>> = OnceLock::new();
-    G.get_or_init(|| load().map_err(|e| e.to_string())).as_ref().map_err(|e| io::Error::new(io::ErrorKind::Unsupported, e.clone()))
+    G.get_or_init(load).as_ref().map_err(|e| io::Error::new(io::ErrorKind::Unsupported, e.clone()))
 }
 
 impl Gio {

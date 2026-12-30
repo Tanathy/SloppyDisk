@@ -2,13 +2,53 @@
 //! run, R read, W write; others as their mask. And where a download came from.
 
 use crate::Fields;
+use sc_base::com::wide;
 use std::ffi::c_void;
 use std::path::Path;
-use windows::core::{HSTRING, PCWSTR, PWSTR};
-use windows::Win32::Foundation::{CloseHandle, LocalFree, BOOL, HANDLE, HLOCAL};
-use windows::Win32::Security::Authorization::{GetNamedSecurityInfoW, SE_FILE_OBJECT};
-use windows::Win32::Security::*;
-use windows::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
+use std::ptr::{null, null_mut};
+
+type Handle = *mut c_void;
+
+/// GENERIC_MAPPING: read, write, execute, all.
+type Mapping = [u32; 4];
+
+/// ACL.
+#[repr(C)]
+struct List {
+    revision: [u8; 2],
+    bytes: u16,
+    count: u16,
+    reserved: u16,
+}
+
+/// ACCESS_ALLOWED_ACE and ACCESS_DENIED_ACE; the SID starts at `sid`.
+#[repr(C)]
+struct Entry {
+    kind: u8,
+    flags: u8,
+    bytes: u16,
+    mask: u32,
+    sid: u32,
+}
+
+#[link(name = "advapi32")]
+extern "system" {
+    fn GetNamedSecurityInfoW(name: *const u16, kind: u32, what: u32, owner: *mut Handle, group: *mut Handle, dacl: *mut *mut List, sacl: *mut *mut List, descriptor: *mut Handle) -> u32;
+    fn OpenProcessToken(process: Handle, access: u32, token: *mut Handle) -> i32;
+    fn DuplicateToken(token: Handle, level: u32, twin: *mut Handle) -> i32;
+    fn AccessCheck(descriptor: Handle, token: Handle, wanted: u32, map: *const Mapping, set: *mut [u32; 5], len: *mut u32, granted: *mut u32, ok: *mut i32) -> i32;
+    fn GetAce(list: *const List, i: u32, entry: *mut *const Entry) -> i32;
+    fn MapGenericMask(mask: *mut u32, map: *const Mapping);
+    fn ConvertSidToStringSidW(sid: *const u32, out: *mut *mut u16) -> i32;
+    fn LookupAccountSidW(system: *const u16, sid: *const u32, name: *mut u16, n: *mut u32, domain: *mut u16, d: *mut u32, kind: *mut u32) -> i32;
+}
+
+#[link(name = "kernel32")]
+extern "system" {
+    fn LocalFree(p: *mut c_void) -> *mut c_void;
+    fn GetCurrentProcess() -> Handle;
+    fn CloseHandle(h: Handle) -> i32;
+}
 
 const READ: u32 = 0x0012_0089;
 const WRITE: u32 = 0x0012_0116;
@@ -17,7 +57,7 @@ const ALL: u32 = 0x001F_01FF;
 const MODIFY: u32 = 0x0013_01BF;
 /// SYNCHRONIZE goes with every right.
 const SYNC: u32 = 0x0010_0000;
-const MAP: GENERIC_MAPPING = GENERIC_MAPPING { GenericRead: READ, GenericWrite: WRITE, GenericExecute: RUN, GenericAll: ALL };
+const MAP: Mapping = [READ, WRITE, RUN, ALL];
 
 fn short(mask: u32) -> String {
     let has = |m: u32| mask & m == m;
@@ -51,11 +91,12 @@ pub fn read(file: &Path, wants: impl Fn(&str) -> bool, f: &mut Fields) {
     if !wants("md_rights") && !wants("md_acl") {
         return;
     }
-    let (mut dacl, mut sd) = (std::ptr::null_mut::<ACL>(), PSECURITY_DESCRIPTOR::default());
-    let what = OWNER_SECURITY_INFORMATION | GROUP_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION;
+    const FILE_OBJECT: u32 = 1;
+    const OWNER_GROUP_DACL: u32 = 1 | 2 | 4;
+    let (mut dacl, mut sd) = (null_mut(), null_mut());
     // SAFETY: the descriptor is ours to free; the list points into it.
     unsafe {
-        if GetNamedSecurityInfoW(&HSTRING::from(file), SE_FILE_OBJECT, what, None, None, Some(&mut dacl), None, &mut sd).is_err() {
+        if GetNamedSecurityInfoW(wide(file).as_ptr(), FILE_OBJECT, OWNER_GROUP_DACL, null_mut(), null_mut(), &mut dacl, null_mut(), &mut sd) != 0 {
             return;
         }
         if wants("md_rights") {
@@ -64,46 +105,52 @@ pub fn read(file: &Path, wants: impl Fn(&str) -> bool, f: &mut Fields) {
         if wants("md_acl") {
             f.put("md_acl", if dacl.is_null() { "*:F".into() } else { list(dacl) });
         }
-        LocalFree(HLOCAL(sd.0));
+        LocalFree(sd);
     }
 }
 
 /// What this process may do.
-unsafe fn own(sd: PSECURITY_DESCRIPTOR) -> Option<u32> {
+unsafe fn own(sd: Handle) -> Option<u32> {
+    const DUPLICATE_AND_QUERY: u32 = 2 | 8;
+    const IDENTIFICATION: u32 = 1;
+    const MAXIMUM_ALLOWED: u32 = 0x0200_0000;
     // SAFETY: handles are closed here; the descriptor is the caller's.
     unsafe {
-        let (mut token, mut twin) = (HANDLE::default(), HANDLE::default());
-        OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY | TOKEN_DUPLICATE, &mut token).ok()?;
-        let dup = DuplicateToken(token, SecurityIdentification, &mut twin);
-        let _ = CloseHandle(token);
-        dup.ok()?;
-        let (mut set, mut n) = (PRIVILEGE_SET::default(), size_of::<PRIVILEGE_SET>() as u32);
-        let (mut granted, mut ok) = (0u32, BOOL(0));
-        const MAXIMUM_ALLOWED: u32 = 0x0200_0000;
-        let r = AccessCheck(sd, twin, MAXIMUM_ALLOWED, &MAP, Some(&mut set), &mut n, &mut granted, &mut ok);
-        let _ = CloseHandle(twin);
-        (r.is_ok() && ok.as_bool()).then_some(granted)
+        let (mut token, mut twin) = (null_mut(), null_mut());
+        if OpenProcessToken(GetCurrentProcess(), DUPLICATE_AND_QUERY, &mut token) == 0 {
+            return None;
+        }
+        let dup = DuplicateToken(token, IDENTIFICATION, &mut twin);
+        CloseHandle(token);
+        if dup == 0 {
+            return None;
+        }
+        // PRIVILEGE_SET, with room for one.
+        let mut set = [0u32; 5];
+        let (mut n, mut granted, mut ok) = (size_of_val(&set) as u32, 0, 0);
+        let r = AccessCheck(sd, twin, MAXIMUM_ALLOWED, &MAP, &mut set, &mut n, &mut granted, &mut ok);
+        CloseHandle(twin);
+        (r != 0 && ok != 0).then_some(granted)
     }
 }
 
-unsafe fn list(dacl: *const ACL) -> String {
+unsafe fn list(dacl: *const List) -> String {
     let mut out: Vec<String> = Vec::new();
     // SAFETY: a valid list; every entry starts with its header, and both kinds read here
     // have the mask and the SID at the same place.
     unsafe {
-        for i in 0..(*dacl).AceCount as u32 {
-            let mut ace = std::ptr::null_mut::<c_void>();
-            if GetAce(dacl, i, &mut ace).is_err() {
+        for i in 0..(*dacl).count as u32 {
+            let mut e = null();
+            if GetAce(dacl, i, &mut e) == 0 {
                 break;
             }
-            let a = &*ace.cast::<ACCESS_ALLOWED_ACE>();
             const INHERIT_ONLY: u8 = 8;
-            if a.Header.AceType > 1 || a.Header.AceFlags & INHERIT_ONLY != 0 {
+            if (*e).kind > 1 || (*e).flags & INHERIT_ONLY != 0 {
                 continue;
             }
-            let mut mask = a.Mask;
+            let mut mask = (*e).mask;
             MapGenericMask(&mut mask, &MAP);
-            let text = format!("{}{}:{}", if a.Header.AceType == 1 { "!" } else { "" }, account(PSID((&raw const a.SidStart) as *mut c_void)), short(mask));
+            let text = format!("{}{}:{}", if (*e).kind == 1 { "!" } else { "" }, account(&raw const (*e).sid), short(mask));
             if !out.contains(&text) {
                 out.push(text);
             }
@@ -113,28 +160,32 @@ unsafe fn list(dacl: *const ACL) -> String {
 }
 
 /// The account's name; its SID where nobody knows it.
-fn account(sid: PSID) -> String {
+///
+/// # Safety
+/// `sid` is a whole SID.
+unsafe fn account(sid: *const u32) -> String {
     use std::cell::RefCell;
     use std::collections::HashMap;
     // Asked once per account: the lookup may go to a domain controller.
     thread_local!(static KNOWN: RefCell<HashMap<String, String>> = RefCell::default());
-    let mut id = PWSTR::null();
     // SAFETY: a SID inside a live list; the string is ours to free.
     let id = unsafe {
-        if windows::Win32::Security::Authorization::ConvertSidToStringSidW(sid, &mut id).is_err() {
+        let mut id = null_mut();
+        if ConvertSidToStringSidW(sid, &mut id) == 0 {
             return "?".into();
         }
-        let s = id.to_string().unwrap_or_default();
-        LocalFree(HLOCAL(id.0.cast()));
+        let n = (0..).take_while(|i| *id.add(*i) != 0).count();
+        let s = String::from_utf16_lossy(std::slice::from_raw_parts(id, n));
+        LocalFree(id.cast());
         s
     };
     if let Some(n) = KNOWN.with(|k| k.borrow().get(&id).cloned()) {
         return n;
     }
-    let (mut name, mut dom, mut kind) = ([0u16; 256], [0u16; 256], SID_NAME_USE::default());
+    let (mut name, mut dom, mut kind) = ([0u16; 256], [0u16; 256], 0);
     let (mut n, mut d) = (name.len() as u32, dom.len() as u32);
     // SAFETY: buffers carry their lengths.
-    let ok = unsafe { LookupAccountSidW(PCWSTR::null(), sid, PWSTR(name.as_mut_ptr()), &mut n, PWSTR(dom.as_mut_ptr()), &mut d, &mut kind).is_ok() };
+    let ok = unsafe { LookupAccountSidW(null(), sid, name.as_mut_ptr(), &mut n, dom.as_mut_ptr(), &mut d, &mut kind) } != 0;
     let text = if ok { String::from_utf16_lossy(&name[..n as usize]) } else { id.clone() };
     KNOWN.with(|k| k.borrow_mut().insert(id, text.clone()));
     text

@@ -7,11 +7,10 @@ use crate::store::Conn;
 use crate::util::{amz_dates, elements, err, escape, hex, other, parse_http_date, parse_iso, pct, status_err, text, Pipe};
 use hmac::{Hmac, Mac};
 use sc_api::{RStat, RemoteWriter};
+use sc_net::http::{Request, Response, Payload};
 use sha2::{Digest, Sha256};
 use std::io::{self, Read, Write};
 use std::time::SystemTime;
-use ureq::http::Request;
-use ureq::SendBody;
 
 #[derive(Clone)]
 pub struct S3 {
@@ -66,7 +65,7 @@ impl S3 {
     }
 
     /// Signs and sends one request. `key` is the object key (no leading '/').
-    fn send(&self, method: &str, (bucket, key): (&str, &str), query: &[(&str, String)], extra: &[(&str, String)], payload: &str, body: impl ureq::AsSendBody) -> io::Result<ureq::http::Response<ureq::Body>> {
+    fn send(&self, method: &str, (bucket, key): (&str, &str), query: &[(&str, String)], extra: &[(&str, String)], payload: &str, body: Payload) -> io::Result<Response> {
         // The bucket goes into the host name: "x@evil.com#" would send the signed request elsewhere.
         if !bucket.is_empty() && !valid_bucket(bucket) {
             return Err(err(io::ErrorKind::InvalidInput, format!("bucket name: {bucket}")));
@@ -101,25 +100,23 @@ impl S3 {
         let sig = hex(&hmac(&k, &sts));
         let auth = format!("AWS4-HMAC-SHA256 Credential={}/{scope}, SignedHeaders={signed}, Signature={sig}", self.key);
         let url = if qs.is_empty() { format!("{}://{host}{uri}", self.scheme) } else { format!("{}://{host}{uri}?{qs}", self.scheme) };
-        let mut b = Request::builder().method(method).uri(url).header("Authorization", auth).header("x-amz-date", amz).header("x-amz-content-sha256", payload);
+        let mut b = Request::new(method, url).header("Host", host).header("Authorization", auth).header("x-amz-date", amz).header("x-amz-content-sha256", payload);
         for (k, v) in extra {
-            b = b.header(*k, v);
+            b = b.header(k, v.as_str());
         }
-        crate::util::run_timed(b.body(body).map_err(other)?, self.timeout)
+        crate::util::run_timed(b.body(body), self.timeout)
     }
 
-    /// A request whose answer is small: (status, body text).
-    fn small(&self, method: &str, bucket: &str, key: &str, query: &[(&str, String)], extra: &[(&str, String)], body: &[u8]) -> io::Result<(u16, String, ureq::http::HeaderMap)> {
-        let mut r = self.send(method, (bucket, key), query, extra, &sha256_hex(body), body)?;
-        let code = r.status().as_u16();
-        let headers = r.headers().clone();
-        let text = r.body_mut().with_config().limit(64 * 1024 * 1024).read_to_string().unwrap_or_default();
-        Ok((code, text, headers))
+    /// A request whose answer is small: the answer and its body as text.
+    fn small(&self, method: &str, bucket: &str, key: &str, query: &[(&str, String)], extra: &[(&str, String)], body: &[u8]) -> io::Result<(Response, String)> {
+        let mut r = self.send(method, (bucket, key), query, extra, &sha256_hex(body), if body.is_empty() { Payload::None } else { Payload::Bytes(body) })?;
+        let text = r.text().unwrap_or_default();
+        Ok((r, text))
     }
 
-    fn ok(&self, method: &str, bucket: &str, key: &str, query: &[(&str, String)], extra: &[(&str, String)], body: &[u8]) -> io::Result<(String, ureq::http::HeaderMap)> {
-        let (code, text, h) = self.small(method, bucket, key, query, extra, body)?;
-        if (200..300).contains(&code) { Ok((text, h)) } else { Err(status_err(code, &text)) }
+    fn ok(&self, method: &str, bucket: &str, key: &str, query: &[(&str, String)], extra: &[(&str, String)], body: &[u8]) -> io::Result<String> {
+        let (r, text) = self.small(method, bucket, key, query, extra, body)?;
+        if r.is_ok() { Ok(text) } else { Err(status_err(r.status(), &text)) }
     }
 
     /// One folder level under `prefix` ("" or "a/b/"): sub-prefixes and objects.
@@ -134,7 +131,7 @@ impl S3 {
             if let Some(m) = max {
                 q.push(("max-keys", m.to_string()));
             }
-            let (body, _) = self.ok("GET", bucket, "", &q, &[], b"")?;
+            let body = self.ok("GET", bucket, "", &q, &[], b"")?;
             for p in elements(&body, "CommonPrefixes") {
                 if let Some(p) = text(p, "Prefix") {
                     let name = p.strip_prefix(prefix).unwrap_or(&p).trim_end_matches('/').to_string();
@@ -181,13 +178,11 @@ impl Multi {
         let n = self.etags.len() + 1;
         let q = [("partNumber", n.to_string()), ("uploadId", self.id.clone())];
         let body = std::mem::take(&mut self.buf);
-        let mut r = self.s3.send("PUT", (&self.bucket, &self.key), &q, &[("Content-Length", body.len().to_string())], UNSIGNED, body)?;
-        let code = r.status().as_u16();
-        if !(200..300).contains(&code) {
-            let t = r.body_mut().read_to_string().unwrap_or_default();
-            return Err(status_err(code, &t));
+        let mut r = self.s3.send("PUT", (&self.bucket, &self.key), &q, &[], UNSIGNED, Payload::Bytes(&body))?;
+        if !r.is_ok() {
+            return Err(status_err(r.status(), &r.text().unwrap_or_default()));
         }
-        let etag = r.headers().get("etag").and_then(|v| v.to_str().ok()).unwrap_or("").to_string();
+        let etag = r.header("etag").unwrap_or("").to_string();
         self.etags.push(etag);
         self.buf = Vec::with_capacity(self.part);
         Ok(())
@@ -214,7 +209,7 @@ impl RemoteWriter for Multi {
         self.send_part()?;
         let parts: String = self.etags.iter().enumerate().map(|(i, e)| format!("<Part><PartNumber>{}</PartNumber><ETag>{}</ETag></Part>", i + 1, escape(e))).collect();
         let body = format!("<CompleteMultipartUpload>{parts}</CompleteMultipartUpload>");
-        let (text, _) = self.s3.ok("POST", &self.bucket, &self.key, &[("uploadId", self.id.clone())], &[], body.as_bytes())?;
+        let text = self.s3.ok("POST", &self.bucket, &self.key, &[("uploadId", self.id.clone())], &[], body.as_bytes())?;
         // S3 can answer 200 with an error inside.
         if crate::util::has(&text, "Error") {
             return Err(status_err(500, &text));
@@ -237,7 +232,7 @@ impl Session for S3 {
     fn list(&mut self, dir: &str) -> io::Result<Vec<Item>> {
         let (bucket, key) = split_bk(dir);
         if bucket.is_empty() {
-            let (body, _) = self.ok("GET", "", "", &[], &[], b"")?;
+            let body = self.ok("GET", "", "", &[], &[], b"")?;
             return Ok(elements(&body, "Bucket")
                 .into_iter()
                 .filter_map(|b| Some(Item { name: text(b, "Name")?, is_dir: true, size: 0, modified: text(b, "CreationDate").and_then(|s| parse_iso(&s)) }))
@@ -254,18 +249,18 @@ impl Session for S3 {
             return Ok(Some(RStat { is_dir: true, size: 0, modified: None }));
         }
         if key.is_empty() {
-            let (code, t, _) = self.small("HEAD", bucket, "", &[], &[], b"")?;
-            return match code {
+            let (r, t) = self.small("HEAD", bucket, "", &[], &[], b"")?;
+            return match r.status() {
                 200..=299 => Ok(Some(RStat { is_dir: true, size: 0, modified: None })),
                 404 => Ok(None),
                 c => Err(status_err(c, &t)),
             };
         }
-        let (code, t, h) = self.small("HEAD", bucket, key, &[], &[], b"")?;
-        match code {
+        let (r, t) = self.small("HEAD", bucket, key, &[], &[], b"")?;
+        match r.status() {
             200..=299 => {
-                let size = h.get("content-length").and_then(|v| v.to_str().ok()).and_then(|v| v.parse().ok()).unwrap_or(0);
-                let modified = h.get("last-modified").and_then(|v| v.to_str().ok()).and_then(parse_http_date);
+                let size = r.header("content-length").and_then(|v| v.parse().ok()).unwrap_or(0);
+                let modified = r.header("last-modified").and_then(parse_http_date);
                 Ok(Some(RStat { is_dir: false, size, modified }))
             }
             404 => {
@@ -279,13 +274,11 @@ impl Session for S3 {
     fn open(&mut self, path: &str, offset: u64) -> io::Result<Box<dyn Read + Send>> {
         let (bucket, key) = split_bk(path);
         let range = (offset > 0).then(|| ("Range", format!("bytes={offset}-")));
-        let mut r = self.send("GET", (bucket, key), &[], range.as_slice(), &sha256_hex(b""), ())?;
-        let code = r.status().as_u16();
-        if !(200..300).contains(&code) {
-            let t = r.body_mut().read_to_string().unwrap_or_default();
-            return Err(status_err(code, &t));
+        let mut r = self.send("GET", (bucket, key), &[], range.as_slice(), &sha256_hex(b""), Payload::None)?;
+        if !r.is_ok() {
+            return Err(status_err(r.status(), &r.text().unwrap_or_default()));
         }
-        Ok(Box::new(r.into_body().into_reader()))
+        Ok(Box::new(r.body))
     }
 
     fn create(&mut self, path: &str, _offset: u64, size: u64) -> io::Result<Box<dyn RemoteWriter>> {
@@ -297,16 +290,11 @@ impl Session for S3 {
         if size <= SINGLE_MAX {
             let s3 = self.clone();
             return Ok(Box::new(Pipe::start(move |r| {
-                let mut resp = s3.send("PUT", (&bucket, &key), &[], &[("Content-Length", size.to_string())], UNSIGNED, SendBody::from_owned_reader(r))?;
-                let code = resp.status().as_u16();
-                if (200..300).contains(&code) {
-                    Ok(())
-                } else {
-                    Err(status_err(code, &resp.body_mut().read_to_string().unwrap_or_default()))
-                }
+                let mut resp = s3.send("PUT", (&bucket, &key), &[], &[], UNSIGNED, Payload::Reader(r, size))?;
+                if resp.is_ok() { Ok(()) } else { Err(status_err(resp.status(), &resp.text().unwrap_or_default())) }
             })));
         }
-        let (body, _) = self.ok("POST", &bucket, &key, &[("uploads", String::new())], &[], b"")?;
+        let body = self.ok("POST", &bucket, &key, &[("uploads", String::new())], &[], b"")?;
         let id = text(&body, "UploadId").ok_or_else(|| other("no UploadId"))?;
         // At most 10000 parts; at least 16 MiB each.
         let part = (size.div_ceil(9000) as usize).max(16 * 1024 * 1024);
@@ -327,7 +315,7 @@ impl Session for S3 {
             self.path_style = saved;
             return r;
         }
-        self.ok("PUT", bucket, &format!("{}/", key.trim_end_matches('/')), &[], &[("Content-Length", "0".into())], b"").map(drop)
+        self.ok("PUT", bucket, &format!("{}/", key.trim_end_matches('/')), &[], &[], b"").map(drop)
     }
 
     fn remove(&mut self, path: &str, is_dir: bool) -> io::Result<()> {
@@ -347,7 +335,7 @@ impl Session for S3 {
         }
         // S3 has no rename: copy on the server, then delete.
         let src = format!("/{}/{}", pct(fb, false), pct(fk, true));
-        let (t, _) = self.ok("PUT", tb, tk, &[], &[("x-amz-copy-source", src)], b"")?;
+        let t = self.ok("PUT", tb, tk, &[], &[("x-amz-copy-source", src)], b"")?;
         if crate::util::has(&t, "Error") {
             return Err(status_err(500, &t));
         }
@@ -366,5 +354,33 @@ mod tests {
         for b in ["x@evil.com#", "ab", "UPPER", "a/b", "-x1"] {
             assert!(!super::valid_bucket(b), "{b}");
         }
+    }
+
+    #[test]
+    fn listing_upload_and_errors() {
+        use super::*;
+        let list: &'static str = "<ListBucketResult><IsTruncated>false</IsTruncated><CommonPrefixes><Prefix>d/sub/</Prefix></CommonPrefixes><Contents><Key>d/</Key></Contents><Contents><Key>d/a.txt</Key><Size>7</Size><LastModified>2009-10-12T17:50:30.000Z</LastModified></Contents></ListBucketResult>";
+        let list: &'static str = format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{list}", list.len()).leak();
+        let (at, t) = sc_net::testing::server(vec![vec![
+            list,
+            "HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n",
+            "HTTP/1.1 200 OK\r\nContent-Length: 7\r\nLast-Modified: Tue, 15 Nov 1994 08:12:31 GMT\r\n\r\n",
+            "HTTP/1.1 404 Not Found\r\nContent-Length: 51\r\n\r\n<Error><Message>No such key &amp; so</Message></Error>",
+        ]]);
+        let mut c = Conn::new("t".into());
+        (c.host, c.user, c.password, c.path_style) = (at.clone(), "id".into(), "secret".into(), true);
+        let mut s = S3::new(&c);
+        let v = s.list("/buck/d").unwrap();
+        assert_eq!(v.iter().map(|i| (i.name.as_str(), i.is_dir, i.size)).collect::<Vec<_>>(), [("sub", true, 0), ("a.txt", false, 7)]);
+        let mut w = s.create("/buck/d/ő", 0, 4).unwrap();
+        w.write_all(b"data").unwrap();
+        w.finish().unwrap();
+        assert_eq!(s.stat("/buck/d/a.txt").unwrap().unwrap().size, 7);
+        let e = s.open("/buck/x", 0).err().unwrap();
+        assert_eq!((e.kind(), e.to_string().as_str()), (io::ErrorKind::NotFound, "HTTP 404 No such key & so"));
+        let q: Vec<String> = t.join().unwrap().into_iter().map(|s| s.1).collect();
+        assert!(q[0].starts_with("GET /buck/?delimiter=%2F&list-type=2&prefix=d%2F HTTP/1.1\n") && q[0].contains(&format!("\nHost: {}\n", &at[7..])) && q[0].contains("SignedHeaders=host;x-amz-content-sha256;x-amz-date"));
+        assert!(q[1].starts_with("PUT /buck/d/%C5%91 ") && q[1].contains("\nContent-Length: 4\n") && q[1].ends_with("\n\ndata"));
+        assert!(q[2].starts_with("HEAD /buck/d/a.txt "));
     }
 }

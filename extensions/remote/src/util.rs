@@ -1,8 +1,9 @@
 //! Small helpers shared by the protocols: errors, dates, encodings, a minimal XML
-//! reader (WebDAV and S3 answers), the HTTP agent and the TLS setup.
+//! reader (WebDAV and S3 answers), the HTTP client.
 
+use sc_net::http::{Client, Limits, Request, Response};
 use std::io;
-use std::sync::{Arc, OnceLock};
+use std::sync::LazyLock;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 pub fn err(kind: io::ErrorKind, msg: impl Into<String>) -> io::Error {
@@ -57,7 +58,7 @@ pub fn from_unix(secs: i64) -> Option<SystemTime> {
     if secs >= 0 { UNIX_EPOCH.checked_add(Duration::from_secs(secs as u64)) } else { UNIX_EPOCH.checked_sub(Duration::from_secs(secs.unsigned_abs())) }
 }
 
-fn at(y: i64, mo: u32, d: u32, h: i64, mi: i64, s: i64) -> Option<SystemTime> {
+pub fn at(y: i64, mo: u32, d: u32, h: i64, mi: i64, s: i64) -> Option<SystemTime> {
     if !(1..=12).contains(&mo) || !(1..=31).contains(&d) {
         return None;
     }
@@ -94,22 +95,6 @@ pub fn amz_dates(t: SystemTime) -> (String, String) {
 
 pub fn hex(b: &[u8]) -> String {
     b.iter().map(|x| format!("{x:02x}")).collect()
-}
-
-pub fn base64(b: &[u8]) -> String {
-    const T: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    let mut out = String::with_capacity(b.len().div_ceil(3) * 4);
-    for c in b.chunks(3) {
-        let n = (c[0] as u32) << 16 | (*c.get(1).unwrap_or(&0) as u32) << 8 | *c.get(2).unwrap_or(&0) as u32;
-        for i in 0..4 {
-            if i <= c.len() {
-                out.push(T[(n >> (18 - 6 * i) & 63) as usize] as char);
-            } else {
-                out.push('=');
-            }
-        }
-    }
-    out
 }
 
 /// RFC 3986 percent-encoding; '/' kept when `slash`.
@@ -237,56 +222,18 @@ pub fn escape(s: &str) -> String {
     s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;")
 }
 
-// ---- TLS / HTTP ----
+// ---- HTTP ----
 
-/// ring, as decided for the project (no C/asm toolchain needs beyond it, no aws-lc).
-#[allow(deprecated)] // only post-quantum key exchange is missing from ring
-fn provider() -> Arc<rustls::crypto::CryptoProvider> {
-    Arc::new(rustls::crypto::ring::default_provider())
+/// One client for WebDAV, S3 and downloads: keeps connections alive between requests.
+pub fn client() -> &'static Client {
+    static C: LazyLock<Client> = LazyLock::new(|| Client::new(true));
+    &C
 }
 
-/// TLS for FTPS: certificates checked by the system's verifier (company CAs work).
-pub fn tls_config() -> io::Result<Arc<rustls::ClientConfig>> {
-    use rustls_platform_verifier::BuilderVerifierExt;
-    let c = rustls::ClientConfig::builder_with_provider(provider())
-        .with_safe_default_protocol_versions()
-        .map_err(other)?
-        .with_platform_verifier()
-        .map_err(other)?
-        .with_no_client_auth();
-    Ok(Arc::new(c))
-}
-
-/// One agent for WebDAV, S3 and downloads: keeps connections alive between requests.
-pub fn agent() -> &'static ureq::Agent {
-    static A: OnceLock<ureq::Agent> = OnceLock::new();
-    A.get_or_init(|| {
-        let tls = ureq::tls::TlsConfig::builder()
-            .provider(ureq::tls::TlsProvider::Rustls)
-            .root_certs(ureq::tls::RootCerts::PlatformVerifier)
-            .unversioned_rustls_crypto_provider(provider())
-            .build();
-        ureq::Agent::config_builder()
-            .http_status_as_error(false)
-            .allow_non_standard_methods(true)
-            .timeout_connect(Some(Duration::from_secs(20)))
-            // A server that stops answering fails the job instead of hanging it.
-            .timeout_recv_response(Some(Duration::from_secs(60)))
-            .timeout_per_read(Some(Duration::from_secs(60)))
-            .timeout_per_write(Some(Duration::from_secs(60)))
-            .tls_config(tls)
-            .build()
-            .new_agent()
-    })
-}
-
-/// Maps a ureq error to io.
 /// Runs a request with the connection's own time limit for connecting and for
 /// every answer, read and write.
-pub fn run_timed(req: ureq::http::Request<impl ureq::AsSendBody>, limit: Duration) -> io::Result<ureq::http::Response<ureq::Body>> {
-    let l = Some(limit);
-    let req = agent().configure_request(req).timeout_connect(l).timeout_recv_response(l).timeout_per_read(l).timeout_per_write(l).build();
-    agent().run(req).map_err(http_err)
+pub fn run_timed(req: Request, limit: Duration) -> io::Result<Response> {
+    client().run(req.limits(Limits { connect: limit, answer: limit, step: Some(limit) }))
 }
 
 /// The server refused the login (not a file's permissions): the login prompt's cue.
@@ -307,13 +254,6 @@ pub fn auth_err(msg: String) -> io::Error {
 
 pub fn is_auth(e: &io::Error) -> bool {
     e.get_ref().is_some_and(|x| x.is::<AuthError>())
-}
-
-pub fn http_err(e: ureq::Error) -> io::Error {
-    match e {
-        ureq::Error::Io(e) => e,
-        e => other(e),
-    }
 }
 
 /// An error for an HTTP status that is not success; body text (S3 `<Message>`) included.
@@ -440,7 +380,6 @@ mod tests {
         assert_eq!(r.len(), 2);
         assert_eq!(pct_decode(&text(r[0], "href").unwrap()), "/a b/");
         assert!(has(r[0], "collection") && !has(r[1], "collection"));
-        assert_eq!(base64(b"user:pw"), "dXNlcjpwdw==");
         assert_eq!(pct("a b/ő", true), "a%20b/%C5%91");
         assert_eq!(split("/a/b"), ("/a", "b"));
         assert_eq!(split("/a"), ("/", "a"));

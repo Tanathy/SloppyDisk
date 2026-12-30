@@ -351,14 +351,6 @@ fn name_at(m: &[u8], mut at: usize) -> Option<(String, usize)> {
     None
 }
 
-/// Opens a URL with the default browser.
-pub fn open_url(url: &str) {
-    use std::process::{Command, Stdio};
-    if let Ok(mut c) = Command::new("xdg-open").arg(url).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn() {
-        std::thread::spawn(move || c.wait());
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

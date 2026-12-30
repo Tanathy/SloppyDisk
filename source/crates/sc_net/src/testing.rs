@@ -137,3 +137,30 @@ pub fn shoot(dir: &Path, name: &str, (w, h): (f32, f32), ui: &mut dyn FnMut(&mut
     hs.step();
     hs.save_png(&dir.join(format!("{name}.png")));
 }
+
+/// An HTTP server that answers each connection with the listed replies, one per
+/// request, then hangs up. Its address, and the requests it got: the number of the
+/// connection, then the request with its headers and body.
+#[allow(clippy::type_complexity)]
+pub fn server(conns: Vec<Vec<&'static str>>) -> (String, std::thread::JoinHandle<Vec<(usize, String)>>) {
+    use crate::http::{find, read_lines};
+    use std::io::{BufReader, Read, Write};
+    let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let at = format!("http://{}", l.local_addr().unwrap());
+    let t = std::thread::spawn(move || {
+        let mut seen = Vec::new();
+        for (i, replies) in conns.into_iter().enumerate() {
+            let mut c = BufReader::new(l.accept().unwrap().0);
+            for r in replies {
+                let (first, h) = read_lines(&mut c).unwrap();
+                let mut body = vec![0; find(&h, "content-length").map_or(0, |n| n.parse().unwrap())];
+                c.read_exact(&mut body).unwrap();
+                let h: String = h.iter().map(|(k, v)| format!("{k}: {v}\n")).collect();
+                seen.push((i, format!("{first}\n{h}\n{}", String::from_utf8_lossy(&body))));
+                c.get_mut().write_all(r.as_bytes()).unwrap();
+            }
+        }
+        seen
+    });
+    (at, t)
+}

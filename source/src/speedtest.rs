@@ -135,7 +135,7 @@ fn test_folder(drive: &Path, root: PathBuf) -> PathBuf {
 }
 
 fn free_space(root: &Path) -> Option<u64> {
-    fs2::available_space(root).ok()
+    sc_base::space::of(root).ok().map(|s| s.free)
 }
 
 /// The queue tells which devices work now; their test would measure the rest only,

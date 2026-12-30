@@ -3,6 +3,7 @@
 //! The preview is rebuilt only when an input changes; sizes and dates are read once.
 //! The window stays open after renaming, so the last run can be undone.
 
+use sc_base::time::Local;
 use crate::i18n::{tr, trf};
 use crate::{presets, theme, util};
 use guirust::geom::{pos, vec2, Rect};
@@ -23,7 +24,7 @@ struct Row {
     is_dir: bool,
     size: String,
     date: String,
-    mtime: chrono::NaiveDateTime,
+    mtime: Local,
 }
 
 impl Row {
@@ -34,7 +35,7 @@ impl Row {
         Row {
             size: if is_dir { tr("dir").to_string() } else { md.map_or_else(String::new, |m| util::fmt_size(m.len())) },
             date: util::fmt_date(t, &theme::date_format()),
-            mtime: t.map(|t| chrono::DateTime::<chrono::Local>::from(t).naive_local()).unwrap_or_default(),
+            mtime: t.map(Local::at).unwrap_or_default(),
             path,
             is_dir,
         }
@@ -143,7 +144,7 @@ fn range(s: &str, spec: &str) -> String {
 }
 
 /// Expands a mask for one file.
-fn expand(mask: &str, stem: &str, ext: &str, counter: &str, parent: &str, date: &chrono::NaiveDateTime) -> String {
+fn expand(mask: &str, stem: &str, ext: &str, counter: &str, parent: &str, date: &Local) -> String {
     let mut out = String::new();
     let mut rest = mask;
     while let Some(i) = rest.find('[') {
@@ -160,8 +161,8 @@ fn expand(mask: &str, stem: &str, ext: &str, counter: &str, parent: &str, date: 
             "C" if spec.is_empty() => counter.to_string(),
             "P" if spec.is_empty() => parent.to_string(),
             // [YMD] date, [hms] time of the file's modification.
-            "Y" if spec == "MD" => date.format("%Y%m%d").to_string(),
-            "h" if spec == "ms" => date.format("%H%M%S").to_string(),
+            "Y" if spec == "MD" => date.format("%Y%m%d"),
+            "h" if spec == "ms" => date.format("%H%M%S"),
             _ => format!("[{tag}]"),
         };
         out.push_str(&v);
@@ -255,7 +256,7 @@ impl MultiRename {
         let start: i64 = m.start.trim().parse().unwrap_or(1);
         let step: i64 = m.step.trim().parse().unwrap_or(1);
         let digits: usize = m.digits.trim().parse().unwrap_or(1).clamp(1, 10);
-        let re = if m.regex && !m.search.is_empty() { Some(regex_lite::Regex::new(&m.search)) } else { None };
+        let re = if m.regex && !m.search.is_empty() { Some(sc_base::regex::Regex::new(&m.search)) } else { None };
         self.preview = self
             .rows
             .iter()
@@ -494,7 +495,7 @@ mod tests {
 
     #[test]
     fn masks() {
-        let d = chrono::NaiveDateTime::default();
+        let d = Local::default();
         assert_eq!(expand("[N]_[C]", "photo", "jpg", "07", "x", &d), "photo_07");
         assert_eq!(expand("[N1-3][E]", "photo", "jpg", "1", "x", &d), "phojpg");
         assert_eq!(expand("[N2]-[P]", "photo", "jpg", "1", "dir", &d), "h-dir");

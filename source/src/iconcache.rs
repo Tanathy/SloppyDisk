@@ -204,8 +204,7 @@ fn read(file: &Path, k: &str, rec: Rec, today: u32) -> Option<Pic> {
         let _ = f.write_all(&today.to_le_bytes());
     }
     let (w, h) = (rec.w as usize, rec.h as usize);
-    let mut rgba = Vec::with_capacity(w * h * 4);
-    flate2::read::DeflateDecoder::new(&b[head.len()..]).read_to_end(&mut rgba).ok()?;
+    let rgba = sc_base::deflate::inflate(&b[head.len()..], w * h * 4).ok()?;
     (rgba.len() == w * h * 4).then_some(Pic { w, h, rgba })
 }
 
@@ -220,18 +219,12 @@ pub fn get(kind: Kind, path: &Path) -> Option<Pic> {
     read(&file, &k, rec, today)
 }
 
-fn deflate(rgba: &[u8]) -> Option<Vec<u8>> {
-    let mut z = flate2::write::DeflateEncoder::new(Vec::new(), flate2::Compression::fast());
-    z.write_all(rgba).ok()?;
-    z.finish().ok()
-}
-
 pub fn put(kind: Kind, path: &Path, pic: &Pic) {
     let Some(k) = key(kind, path) else { return };
     if pic.w > u16::MAX as usize || pic.h > u16::MAX as usize || k.len() > u16::MAX as usize {
         return;
     }
-    let Some(z) = deflate(&pic.rgba) else { return };
+    let z = sc_base::deflate::deflate(&pic.rgba, 1);
     with(|c| c.put(k, pic, &z, today()));
 }
 
@@ -370,7 +363,7 @@ mod tests {
     }
     fn put(c: &mut Cache, k: &str, n: u8, day: u32) {
         let p = pic(n);
-        c.put(k.into(), &p, &deflate(&p.rgba).unwrap(), day);
+        c.put(k.into(), &p, &sc_base::deflate::deflate(&p.rgba, 1), day);
     }
     fn seen(c: &Cache, k: &str, day: u32) -> Option<u8> {
         read(&c.file, k, *c.index.get(k)?, day).map(|p| p.rgba[0])

@@ -94,7 +94,7 @@ pub fn root_of(p: &Path) -> Option<PathBuf> {
 
 /// The drive can be read. May block for long.
 pub fn answers(root: &Path) -> bool {
-    fs2::total_space(root).is_ok()
+    sc_base::space::of(root).is_ok()
 }
 
 /// Without a medium there is no mount.

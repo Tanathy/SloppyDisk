@@ -6,8 +6,8 @@ use crate::checks;
 use crate::http::{self, Resp};
 use crate::model::*;
 use crate::vars::Vars;
+use sc_net::http::Stop;
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -40,7 +40,7 @@ pub struct Progress {
 }
 
 pub struct Run {
-    pub stop: Arc<AtomicBool>,
+    pub stop: Arc<Stop>,
     pub progress: Arc<Mutex<Progress>>,
 }
 
@@ -48,8 +48,8 @@ pub struct Run {
 pub fn data_rows(text: &str) -> Result<Vec<HashMap<String, String>>, String> {
     let t = text.trim_start_matches('\u{feff}').trim();
     if t.starts_with('[') {
-        let v: serde_json::Value = serde_json::from_str(t).map_err(|e| format!("JSON: {e}"))?;
-        return Ok(v.as_array().ok_or("JSON data must be an array of objects")?.iter().filter_map(|o| o.as_object()).map(|o| o.iter().map(|(k, v)| (k.clone(), checks::plain(v))).collect()).collect());
+        let v = sc_base::json::parse(t).map_err(|e| format!("JSON: {e}"))?;
+        return Ok(v.as_array().ok_or("JSON data must be an array of objects")?.iter().filter_map(|o| o.as_object()).map(|o| o.iter().map(|(k, v)| (k.to_string(), checks::plain(v))).collect()).collect());
     }
     let mut lines = csv(t).into_iter();
     let head = lines.next().ok_or("empty data file")?;
@@ -97,7 +97,7 @@ pub struct Plan {
 }
 
 pub fn start(plan: Plan, repaint: guirust::RepaintHandle) -> Run {
-    let stop = Arc::new(AtomicBool::new(false));
+    let stop = Arc::new(Stop::default());
     let progress = Arc::new(Mutex::new(Progress::default()));
     let (st, pr) = (stop.clone(), progress.clone());
     std::thread::spawn(move || {
@@ -115,14 +115,14 @@ fn set(list: &mut Vec<Kv>, k: &str, v: &str) {
     }
 }
 
-pub fn run(mut plan: Plan, stop: &AtomicBool, pr: &Mutex<Progress>, tick: &dyn Fn()) {
+pub fn run(mut plan: Plan, stop: &Arc<Stop>, pr: &Mutex<Progress>, tick: &dyn Fn()) {
     let paths = plan.coll.requests(&plan.at);
     let iters = if plan.data.is_empty() { plan.iterations.max(1) } else { plan.data.len() };
     pr.lock().unwrap_or_else(|e| e.into_inner()).total = iters * paths.len();
     let mut jar = plan.cookies.clone();
     for it in 0..iters {
         for path in &paths {
-            if stop.load(Ordering::Relaxed) {
+            if stop.is_set() {
                 return;
             }
             let Some(Node::Req(req)) = plan.coll.node(path).cloned() else { continue };
@@ -149,6 +149,7 @@ pub fn run(mut plan: Plan, stop: &AtomicBool, pr: &Mutex<Progress>, tick: &dyn F
                         }
                     }
                 }
+                Err(_) if stop.is_set() => return,
                 Err(e) => row.error = Some(e),
             }
             let failed = !row.passed();
@@ -224,7 +225,7 @@ mod tests {
         let coll = Collection { name: "c".into(), items: vec![Node::Req(r1), Node::Req(r2)], ..Default::default() };
         let plan = Plan { coll, at: vec![], env: vec![], globals: vec![], cookies: vec![], iterations: 2, data: vec![], delay_ms: 0, stop_on_fail: false };
         let pr = Mutex::new(Progress::default());
-        run(plan, &AtomicBool::new(false), &pr, &|| {});
+        run(plan, &Arc::default(), &pr, &|| {});
         let p = pr.into_inner().unwrap();
         assert_eq!(p.rows.len(), 4, "{:?}", p.rows);
         assert!(p.rows.iter().all(Row::passed), "{:?}", p.rows);

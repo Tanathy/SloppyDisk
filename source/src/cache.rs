@@ -631,7 +631,7 @@ fn load(path: &Path, size: u64) -> Option<Loaded> {
         Ok(bytes)
     };
     let bytes = read().ok().filter(|b| b.len() as u64 == size)?;
-    let crc = crc32fast::hash(&bytes);
+    let crc = sc_base::crc::hash(&bytes);
     Some(Loaded { bytes, crc, modified: md.modified().ok() })
 }
 
@@ -674,7 +674,7 @@ mod tests {
         }
         let (Take::Memory(x), Take::Memory(y)) = (a.take(&small, &go), b.take(&small, &go)) else { panic!("not in memory") };
         assert!(Arc::ptr_eq(&x, &y));
-        assert_eq!(x.crc, crc32fast::hash(&[1; 50]));
+        assert_eq!(x.crc, sc_base::crc::hash(&[1; 50]));
         drop((x, y));
         a.release(&small);
         assert_eq!(USED.load(Ordering::Relaxed), 50);

@@ -10,10 +10,10 @@ name = "disk_clone"
 crate-type = ["cdylib"]
 
 [dependencies]
+sc_base = { path = "../../source/crates/sc_base" }
 sc_api = { path = "../../source/crates/sc_api" }
 guirust = { path = "../../../../GUI Systems/RUST GUI" }
 # Checksums of the partition table and of the blocks copied.
-crc32fast = "1.5"
 
 [target.'cfg(not(windows))'.dependencies]
 libc = "0.2"

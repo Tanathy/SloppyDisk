@@ -562,17 +562,16 @@ fn download(url: &str, dest: &Path, p: &dyn JobProgress) -> io::Result<()> {
     let part = dest.join(format!("{name}.sc-part"));
     let have = std::fs::metadata(&part).map_or(0, |m| m.len());
     p.set_current(&name);
-    let mut req = ureq::http::Request::builder().method("GET").uri(url);
+    let mut req = sc_net::http::Request::new("GET", url);
     if have > 0 {
         req = req.header("Range", format!("bytes={have}-"));
     }
-    let resp = crate::util::agent().run(req.body(()).map_err(crate::util::other)?).map_err(crate::util::http_err)?;
-    let code = resp.status().as_u16();
-    if !(200..300).contains(&code) {
-        return Err(crate::util::status_err(code, ""));
+    let resp = crate::util::client().run(req)?;
+    if !resp.is_ok() {
+        return Err(crate::util::status_err(resp.status(), ""));
     }
-    let resumed = code == 206;
-    let len = resp.body().content_length().unwrap_or(0);
+    let resumed = resp.status() == 206;
+    let len = resp.body.length().unwrap_or(0);
     p.set_total(if resumed { have + len } else { len }.max(1));
     let f = if resumed {
         p.advance(have);
@@ -581,7 +580,7 @@ fn download(url: &str, dest: &Path, p: &dyn JobProgress) -> io::Result<()> {
         std::fs::File::create(&part)?
     };
     let mut f = f;
-    let mut r = resp.into_body().into_reader();
+    let mut r = resp.body;
     let mut buf = vec![0u8; 256 * 1024];
     loop {
         if p.cancelled() {

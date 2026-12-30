@@ -306,7 +306,7 @@ impl View {
             ui.request_repaint();
         }
         if let Some(u) = out.double_clicked.and_then(|i| rows[i].0.url()) {
-            sys::open_url(&u);
+            let _ = sc_net::open_url(&u);
         }
         if let Some(i) = out.clicked {
             self.selected = Some(rows[i].0.ip);
@@ -402,7 +402,7 @@ impl View {
             }
             if resp.double_clicked {
                 if let Some(u) = n.url() {
-                    sys::open_url(&u);
+                    let _ = sc_net::open_url(&u);
                 }
             }
         }
@@ -424,7 +424,7 @@ impl View {
             }
             if let Some(u) = n.url() {
                 if ui.button(tr("ns_browser")).clicked {
-                    sys::open_url(&u);
+                    let _ = sc_net::open_url(&u);
                 }
             }
             act

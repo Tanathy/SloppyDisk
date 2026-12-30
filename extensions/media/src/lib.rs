@@ -428,6 +428,27 @@ mod tests {
         std::fs::remove_dir_all(&d).unwrap();
     }
 
+    /// What the file before still draws does not get into the next one.
+    #[test]
+    fn a_sound_has_no_picture_of_the_file_before() {
+        let d = dir("before");
+        let (film, sound) = (d.join("a.avi"), d.join("b.wav"));
+        avi(&film);
+        wav(&sound);
+        let mut p = Player::new(RepaintHandle::headless(), 0.0, true);
+        p.fit(60, 500);
+        for i in 0..6 {
+            p.open(Some(&film), Start::First);
+            wait(&p, |s| s.frame.is_some());
+            // Each asks for the picture again, some of them after the next file is chosen.
+            (0..40).for_each(|k| p.fit(60 - (k + i) % 9, 500));
+            p.open(Some(&sound), Start::First);
+            assert!(wait(&p, |s| s.ready).frame.is_none());
+        }
+        drop(p);
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
     struct A(View);
 
     impl guirust::App for A {

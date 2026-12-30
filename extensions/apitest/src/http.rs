@@ -6,6 +6,8 @@ use crate::model::{enabled, AuthKind, BodyKind, Cookie, Request, Settings, RAW_T
 use crate::util::*;
 use crate::vars::Vars;
 use guirust::RepaintHandle;
+use sc_base::json;
+use sc_net::http::{self, Client, Limits, Response, Stop};
 use std::io::{Read, Write};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -141,8 +143,8 @@ pub fn prepare(r: &Request, auth: &crate::model::Auth, v: &Vars, jar: &[Cookie])
             set_type(&mut p, mime_of(&path));
         }
         BodyKind::GraphQl => {
-            let vars: serde_json::Value = if b.gql_vars.trim().is_empty() { serde_json::Value::Null } else { serde_json::from_str(&v.apply(&b.gql_vars)).map_err(|e| format!("GraphQL variables: {e}"))? };
-            let mut o = serde_json::json!({ "query": v.apply(&b.gql_query) });
+            let vars = if b.gql_vars.trim().is_empty() { json::Value::Null } else { json::parse(&v.apply(&b.gql_vars)).map_err(|e| format!("GraphQL variables: {e}"))? };
+            let mut o = sc_base::json_object! {"query": v.apply(&b.gql_query)};
             if !vars.is_null() {
                 o["variables"] = vars;
             }
@@ -306,7 +308,7 @@ pub struct State {
 /// A request in flight, shared with the UI.
 #[derive(Default)]
 pub struct Live {
-    pub cancel: AtomicBool,
+    pub cancel: Arc<Stop>,
     pub state: Mutex<State>,
 }
 
@@ -336,33 +338,20 @@ pub fn clean_cache(all_old: bool) {
     }
 }
 
-fn agent(s: &Settings) -> ureq::Agent {
-    let tls = ureq::tls::TlsConfig::builder()
-        .provider(ureq::tls::TlsProvider::Rustls)
-        .root_certs(ureq::tls::RootCerts::PlatformVerifier)
-        .unversioned_rustls_crypto_provider(sc_net::tls::provider())
-        .disable_verification(!s.verify)
-        .build();
-    ureq::Agent::config_builder()
-        .http_status_as_error(false)
-        .allow_non_standard_methods(true)
-        .max_redirects(if s.follow { s.max_redirects } else { 0 })
-        .max_redirects_will_error(false)
-        .save_redirect_history(true)
-        .timeout_connect(Some(Duration::from_millis(s.timeout_ms.clamp(1000, 600_000))))
-        .timeout_recv_response(Some(Duration::from_millis(s.timeout_ms.clamp(1000, 600_000))))
-        .tls_config(tls)
-        .build()
-        .new_agent()
-}
-
-fn run_once(agent: &ureq::Agent, p: &Prepared) -> Result<ureq::http::Response<ureq::Body>, String> {
-    let mut b = ureq::http::Request::builder().method(p.method.as_str()).uri(p.url.as_str());
+fn run_once(c: &Client, s: &Settings, p: &Prepared, stop: Option<&Arc<Stop>>) -> Result<Response, String> {
+    let t = Duration::from_millis(s.timeout_ms.clamp(1000, 600_000));
+    // No limit between two reads: an event stream may be silent for long.
+    let mut r = http::Request::new(&p.method, p.url.as_str()).limits(Limits { connect: t, answer: t, step: None }).redirects(if s.follow { s.max_redirects } else { 0 });
     for (k, v) in &p.headers {
-        b = b.header(k.as_str(), v.as_str());
+        r = r.header(k, v.as_str());
     }
-    let req = b.body(p.body.clone()).map_err(|e| e.to_string())?;
-    agent.run(req).map_err(|e| e.to_string())
+    if !p.body.is_empty() {
+        r = r.body(http::Payload::Bytes(&p.body));
+    }
+    if let Some(stop) = stop {
+        r = r.stop(stop.clone());
+    }
+    c.run(r).map_err(|e| e.to_string())
 }
 
 fn sse_feed(buf: &mut String, cur: &mut Event, out: &mut Vec<Event>) {
@@ -415,30 +404,28 @@ fn run(mut p: Prepared, s: &Settings, digest: Option<(String, String)>, live: &L
             r.request();
         }
     };
-    let agent = agent(s);
+    let client = Client::new(s.verify);
     let t0 = Instant::now();
-    let mut r = run_once(&agent, &p)?;
-    if let (401, Some((u, pw))) = (r.status().as_u16(), &digest) {
-        let ch = r.headers().get_all("www-authenticate").iter().filter_map(|v| v.to_str().ok()).find(|v| v.trim_start().to_ascii_lowercase().starts_with("digest")).map(str::to_string);
+    let mut r = run_once(&client, s, &p, Some(&live.cancel))?;
+    if let (401, Some((u, pw))) = (r.status(), &digest) {
+        let ch = r.head.headers.iter().find(|h| h.0.eq_ignore_ascii_case("www-authenticate") && h.1.to_ascii_lowercase().starts_with("digest")).map(|h| h.1.clone());
         if let Some(ch) = ch {
             let (_, _, path, q) = split_url(&p.url);
             let uri = if q.is_empty() { path } else { format!("{path}?{q}") };
             if let Some(h) = crate::auth::digest(&ch, u, pw, &p.method, &uri, &sc_vault::hex(&crate::vars::random_bytes::<8>())) {
                 p.set_header("Authorization", &h);
-                r = run_once(&agent, &p)?;
+                r = run_once(&client, s, &p, Some(&live.cancel))?;
             }
         }
     }
     let ttfb = t0.elapsed().as_millis() as u64;
-    use ureq::ResponseExt;
-    let status = r.status();
     let mut resp = Resp {
-        status: status.as_u16(),
-        reason: status.canonical_reason().unwrap_or("").into(),
-        version: format!("{:?}", r.version()),
-        url: r.get_uri().to_string(),
-        redirects: r.get_redirect_history().map(|h| h.iter().map(|u| u.to_string()).collect()).unwrap_or_default(),
-        headers: r.headers().iter().map(|(k, v)| (k.as_str().to_string(), String::from_utf8_lossy(v.as_bytes()).into_owned())).collect(),
+        status: r.head.status,
+        reason: r.head.reason,
+        version: r.head.version,
+        url: r.urls.last().cloned().unwrap_or_default(),
+        redirects: r.urls,
+        headers: r.head.headers,
         ttfb_ms: ttfb,
         sent: p.clone(),
         ..Default::default()
@@ -446,19 +433,19 @@ fn run(mut p: Prepared, s: &Settings, digest: Option<(String, String)>, live: &L
     let sse = resp.is_sse();
     live.lock().resp = Some(resp.clone());
     repaint();
-    let mut reader = r.into_body().into_reader();
+    let mut reader = r.body;
     let mut chunk = vec![0u8; 64 * 1024];
     let mut file: Option<std::fs::File> = None;
     let (mut sse_buf, mut sse_cur) = (String::new(), Event { time: String::new(), name: String::new(), id: String::new(), data: String::new() });
     let mut last = Instant::now();
     loop {
-        if live.cancel.load(Ordering::Relaxed) {
-            resp.truncated = true;
-            break;
-        }
         let n = match reader.read(&mut chunk) {
             Ok(0) => break,
             Ok(n) => n,
+            Err(_) if live.cancel.is_set() => {
+                resp.truncated = true;
+                break;
+            }
             Err(e) => {
                 resp.ms = t0.elapsed().as_millis() as u64;
                 live.lock().resp = Some(resp);
@@ -512,12 +499,9 @@ fn run(mut p: Prepared, s: &Settings, digest: Option<(String, String)>, live: &L
     Ok(())
 }
 
-/// Sends and waits (the runner). `stop` cancels a body that is still coming.
-pub fn send_sync(p: Prepared, s: &Settings, digest: Option<(String, String)>, stop: &AtomicBool) -> Result<Resp, String> {
-    let live = Live::default();
-    if stop.load(Ordering::Relaxed) {
-        live.cancel.store(true, Ordering::Relaxed);
-    }
+/// Sends and waits (the runner). `stop` ends it at any point.
+pub fn send_sync(p: Prepared, s: &Settings, digest: Option<(String, String)>, stop: &Arc<Stop>) -> Result<Resp, String> {
+    let live = Live { cancel: stop.clone(), ..Default::default() };
     let r = run(p, s, digest, &live, None);
     let st = live.state.into_inner().unwrap_or_else(|e| e.into_inner());
     r.and_then(|_| st.resp.ok_or_else(|| "no response".into()))
@@ -527,7 +511,7 @@ pub fn send_sync(p: Prepared, s: &Settings, digest: Option<(String, String)>, st
 /// the system browser opens the provider's login page and a one-shot listener on
 /// 127.0.0.1 takes the redirect (RFC 8252), protected with PKCE and `state`.
 pub fn oauth2_token(a: &crate::model::Auth, v: &Vars, s: &Settings, cancel: &AtomicBool) -> Result<(String, String), String> {
-    oauth2_token_with(a, v, s, cancel, &open_browser)
+    oauth2_token_with(a, v, s, cancel, &|u| sc_net::open_url(u).map_err(|e| e.to_string()))
 }
 
 fn oauth2_token_with(a: &crate::model::Auth, v: &Vars, s: &Settings, cancel: &AtomicBool, browser: &dyn Fn(&str) -> Result<(), String>) -> Result<(String, String), String> {
@@ -569,23 +553,18 @@ fn oauth2_token_with(a: &crate::model::Auth, v: &Vars, s: &Settings, cancel: &At
             pairs.push(("client_secret".into(), g("clientSecret")));
         }
     } else {
-        p.headers.push(("Authorization".into(), format!("Basic {}", b64(format!("{}:{}", pct(&g("clientId")), pct(&g("clientSecret"))).as_bytes()))));
+        p.headers.push(("Authorization".into(), format!("Basic {}", base64(format!("{}:{}", pct(&g("clientId")), pct(&g("clientSecret"))).as_bytes()))));
     }
     p.body = form(&pairs).into_bytes();
-    let mut r = run_once(&agent(s), &p)?;
-    let code = r.status().as_u16();
-    let text = r.body_mut().read_to_string().map_err(|e| e.to_string())?;
+    let mut r = run_once(&Client::new(s.verify), s, &p, None)?;
+    let code = r.status();
+    let text = r.text().map_err(|e| e.to_string())?;
     // Most providers answer JSON; some (old GitHub) a form.
-    let j: serde_json::Value = serde_json::from_str(&text).unwrap_or_else(|_| serde_json::Value::Object(query_pairs(&text).into_iter().map(|(k, v)| (k, v.into())).collect()));
+    let j = json::parse(&text).unwrap_or_else(|_| json::Value::Object(query_pairs(&text).into_iter().map(|(k, v)| (k, json::Value::String(v))).collect()));
     match j.get("access_token").and_then(|t| t.as_str()) {
         Some(t) => Ok((t.to_string(), j.get("refresh_token").and_then(|t| t.as_str()).unwrap_or("").to_string())),
         None => Err(format!("HTTP {code}: {}", j.get("error_description").or(j.get("error")).map(|e| e.to_string()).unwrap_or(text))),
     }
-}
-
-/// Opens a URL in the default browser.
-fn open_browser(url: &str) -> Result<(), String> {
-    std::process::Command::new("explorer").arg(url).spawn().map(|_| ()).map_err(|e| format!("explorer: {e}"))
 }
 
 /// PKCE pair (verifier, S256 challenge), RFC 7636.
@@ -792,15 +771,52 @@ mod tests {
         assert_eq!(buf, "partial");
     }
 
+    /// An event stream that has gone silent ends as soon as it is stopped, with what came so far.
+    #[test]
+    fn stopping_a_silent_stream() {
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let r = Request { url: format!("http://{}/", l.local_addr().unwrap()), ..Default::default() };
+        let stop = Arc::new(Stop::default());
+        let s2 = stop.clone();
+        let t = std::thread::spawn(move || {
+            let (mut s, _) = l.accept().unwrap();
+            let _ = s.read(&mut [0; 4096]).unwrap();
+            s.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\ndata: one\n\n").unwrap();
+            std::thread::sleep(Duration::from_millis(200));
+            s2.cancel();
+            // Held open: only the stop can end the request.
+            std::thread::sleep(Duration::from_secs(3));
+        });
+        let t0 = Instant::now();
+        let p = prepare(&r, &crate::model::Auth::default(), &Vars::default(), &[]).unwrap();
+        let resp = send_sync(p, &r.settings, None, &stop).unwrap();
+        assert!(t0.elapsed() < Duration::from_secs(2));
+        assert_eq!((resp.truncated, resp.events.len(), resp.events[0].data.as_str()), (true, 1, "one"));
+        t.join().unwrap();
+    }
+
     /// Real HTTPS: `cargo test -p ext_apitest -- --ignored`.
     #[test]
     #[ignore]
     fn live_https() {
         let r = Request { url: "https://example.com/".into(), ..Default::default() };
         let p = prepare(&r, &crate::model::Auth::default(), &Vars::default(), &[]).unwrap();
-        let resp = send_sync(p, &r.settings, None, &AtomicBool::new(false)).unwrap();
+        let resp = send_sync(p, &r.settings, None, &Arc::default()).unwrap();
         assert_eq!(resp.status, 200);
         assert!(resp.text().contains("Example Domain"));
         assert!(resp.ms >= resp.ttfb_ms);
+    }
+
+    /// A server with a certificate of its own making: `SC_TLS=https://127.0.0.1:port/`.
+    #[test]
+    #[ignore]
+    fn live_unknown_certificate() {
+        let mut r = Request { url: std::env::var("SC_TLS").unwrap(), ..Default::default() };
+        let send = |r: &Request| send_sync(prepare(r, &crate::model::Auth::default(), &Vars::default(), &[]).unwrap(), &r.settings, None, &Arc::default());
+        let e = send(&r).err().unwrap();
+        println!("{e}");
+        assert!(e.to_lowercase().contains("certificate"), "{e}");
+        r.settings.verify = false;
+        assert_eq!(send(&r).unwrap().status, 200);
     }
 }

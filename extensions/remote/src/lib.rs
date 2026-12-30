@@ -471,4 +471,56 @@ pub mod tests {
             println!("{proto:?}: {} items, readme {} bytes", items.len(), text.len());
         }
     }
+
+    /// A whole round against a server of one's own, in the empty folder given:
+    /// `SC_SERVER="webdav 127.0.0.1 8080 user password /folder"`.
+    #[test]
+    #[ignore]
+    fn live_round() {
+        use crate::pool::Session;
+        use std::io::{Read, Write};
+        let _turn = test_host();
+        let at = std::env::var("SC_SERVER").unwrap();
+        let a: Vec<&str> = at.split(' ').collect();
+        let mut c = store::Conn::new("round".into());
+        c.proto = store::Proto::ALL.into_iter().find(|p| p.key() == a[0]).unwrap();
+        (c.host, c.port, c.user, c.password, c.path_style) = (a[1].into(), a[2].parse().unwrap(), a[3].into(), a[4].into(), true);
+        c.passive = std::env::var("SC_ACTIVE").is_err();
+        let mut s: Box<dyn Session> = match c.proto {
+            store::Proto::S3 => Box::new(s3::S3::new(&c)),
+            store::Proto::WebDav | store::Proto::WebDavs => Box::new(dav::Dav::new(&c)),
+            p if p.is_ssh() => Box::new(ssh::Ssh::connect(&c).unwrap()),
+            _ => Box::new(ftp::Ftp::connect(&c).unwrap()),
+        };
+        let dir = format!("{}/á b", a[5]);
+        s.mkdir(&dir).unwrap();
+        for (name, size) in [("empty", 0usize), ("small é#%+&.txt", 1000), ("big", 70 << 20)] {
+            let data: Vec<u8> = (0..size).map(|i| ((i * 31) >> 7) as u8).collect();
+            let path = format!("{dir}/{name}");
+            let t = std::time::Instant::now();
+            let mut w = s.create(&path, 0, size as u64).unwrap();
+            data.chunks(100_000).for_each(|b| w.write_all(b).unwrap());
+            w.finish().unwrap();
+            let up = t.elapsed();
+            let i = s.list(&dir).unwrap().into_iter().find(|i| i.name == name).unwrap_or_else(|| panic!("{name}"));
+            assert_eq!((i.is_dir, i.size), (false, size as u64), "{name}");
+            assert_eq!(s.stat(&path).unwrap().unwrap().size, size as u64);
+            for from in [0, size / 3] {
+                let mut got = Vec::new();
+                s.open(&path, from as u64).unwrap().read_to_end(&mut got).unwrap();
+                assert!(got == data[from..], "{name} from {from}");
+            }
+            println!("{name}: up {up:?}, all {:?}", t.elapsed());
+        }
+        s.rename(&format!("{dir}/empty"), &format!("{dir}/moved")).unwrap();
+        assert!(s.stat(&format!("{dir}/empty")).unwrap().is_none());
+        assert!(s.open(&format!("{dir}/none"), 0).is_err());
+        // Reading may be given up in the middle.
+        s.open(&format!("{dir}/big"), 0).unwrap().read_exact(&mut [0; 1000]).unwrap();
+        for i in s.list(&dir).unwrap() {
+            s.remove(&format!("{dir}/{}", i.name), false).unwrap();
+        }
+        s.remove(&dir, true).unwrap();
+        println!("{} ok", c.proto.key());
+    }
 }

@@ -2,7 +2,7 @@
 
 use crate::http::Resp;
 use crate::model::{Check, CheckKind, Extract, From, OPS};
-use serde_json::Value;
+use sc_base::json::{self, Value};
 
 /// `$.a.b[0]["c d"]`, `a.b.0`, `items[*].id` → the matching values.
 pub fn json_path<'a>(root: &'a Value, path: &str) -> Vec<&'a Value> {
@@ -43,7 +43,7 @@ pub fn json_path<'a>(root: &'a Value, path: &str) -> Vec<&'a Value> {
         for v in at {
             match (s.as_str(), v) {
                 ("*", Value::Array(a)) => next.extend(a.iter()),
-                ("*", Value::Object(o)) => next.extend(o.values()),
+                ("*", Value::Object(o)) => next.extend(o.iter().map(|m| m.1)),
                 (k, Value::Array(a)) => {
                     if let Ok(i) = k.parse::<i64>() {
                         let i = if i < 0 { a.len() as i64 + i } else { i };
@@ -103,7 +103,7 @@ fn compare(actual: Option<&str>, op: &str, want: &str) -> bool {
 /// (passed, description with the actual value).
 pub fn run(c: &Check, r: &Resp, want: &str, target: &str) -> (bool, String) {
     let op = OPS.get(c.op).copied().unwrap_or("equals");
-    let json = || serde_json::from_slice::<Value>(&r.body).ok();
+    let json = || json::parse_bytes(&r.body).ok();
     let (what, actual): (String, Option<String>) = match c.kind {
         CheckKind::Status => ("status".into(), Some(r.status.to_string())),
         CheckKind::Time => ("time".into(), Some(r.ms.to_string())),
@@ -134,7 +134,7 @@ pub fn extract(e: &Extract, r: &Resp, path: &str) -> Option<String> {
         From::Header => r.header(path).map(str::to_string),
         From::Cookie => r.headers.iter().filter(|h| h.0.eq_ignore_ascii_case("set-cookie")).filter_map(|h| h.1.split(';').next()?.split_once('=')).find(|(k, _)| k.trim() == path.trim()).map(|(_, v)| v.trim().to_string()),
         From::Json => {
-            let j: Value = serde_json::from_slice(&r.body).ok()?;
+            let j = json::parse_bytes(&r.body).ok()?;
             json_path(&j, path).first().map(|v| plain(v))
         }
     }
@@ -143,6 +143,7 @@ pub fn extract(e: &Extract, r: &Resp, path: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use sc_base::json::ToJson;
 
     fn resp(body: &str) -> Resp {
         Resp { status: 201, ms: 50, headers: vec![("Content-Type".into(), "application/json".into()), ("Set-Cookie".into(), "sid=abc; Path=/".into())], body: body.as_bytes().to_vec(), ..Default::default() }
@@ -150,11 +151,11 @@ mod tests {
 
     #[test]
     fn paths_and_checks() {
-        let j: Value = serde_json::from_str(r#"{"a":{"b":[{"c":1},{"c":2}]},"x y":"s"}"#).unwrap();
-        assert_eq!(json_path(&j, "$.a.b[1].c")[0], &Value::from(2));
-        assert_eq!(json_path(&j, "a.b.0.c")[0], &Value::from(1));
-        assert_eq!(json_path(&j, "a.b[-1].c")[0], &Value::from(2));
-        assert_eq!(json_path(&j, "$['x y']")[0], &Value::from("s"));
+        let j = json::parse(r#"{"a":{"b":[{"c":1},{"c":2}]},"x y":"s"}"#).unwrap();
+        assert_eq!(json_path(&j, "$.a.b[1].c")[0], &2u32.to_json());
+        assert_eq!(json_path(&j, "a.b.0.c")[0], &1u32.to_json());
+        assert_eq!(json_path(&j, "a.b[-1].c")[0], &2u32.to_json());
+        assert_eq!(json_path(&j, "$['x y']")[0], &"s".to_json());
         assert_eq!(json_path(&j, "a.b[*].c").len(), 2);
         let r = resp(r#"{"id": 7, "name": "n", "tags": []}"#);
         let c = |kind, target: &str, op: &str, value: &str| Check { on: true, kind, target: target.into(), op: OPS.iter().position(|o| *o == op).unwrap(), value: value.into() };

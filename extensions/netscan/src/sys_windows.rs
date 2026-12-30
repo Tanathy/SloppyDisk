@@ -111,11 +111,6 @@ pub fn clock() -> String {
     format!("{:02}:{:02}:{:02}", t[4], t[5], t[6])
 }
 
-#[link(name = "shell32")]
-extern "system" {
-    fn ShellExecuteW(hwnd: isize, op: *const u16, file: *const u16, params: *const u16, dir: *const u16, show: i32) -> isize;
-}
-
 fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain([0]).collect()
 }
@@ -268,11 +263,4 @@ pub fn dns(name: &str, kind: u16) -> Result<Vec<Rec>, i32> {
     // SAFETY: the list DnsQuery_W allocated; 1 = DnsFreeRecordList.
     unsafe { DnsRecordListFree(list, 1) };
     Ok(out)
-}
-
-/// Opens a URL with the default browser.
-pub fn open_url(url: &str) {
-    let (op, f) = (wide("open"), wide(url));
-    // SAFETY: NUL-terminated strings that outlive the call; 1 = SW_SHOWNORMAL.
-    unsafe { ShellExecuteW(0, op.as_ptr(), f.as_ptr(), std::ptr::null(), std::ptr::null(), 1) };
 }

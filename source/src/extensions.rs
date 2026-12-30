@@ -48,6 +48,16 @@ pub fn load_all() -> Vec<Extension> {
     v
 }
 
+/// The id an extension had before (`replaces`), with its present one, of everything installed.
+pub fn replaced() -> Vec<(String, String)> {
+    let Ok(rd) = std::fs::read_dir(crate::util::ext_dir()) else { return Vec::new() };
+    let old = |e: &std::fs::DirEntry| {
+        let text = std::fs::read_to_string(e.path().join("extension.ini")).ok()?;
+        text.lines().filter_map(|l| l.split_once('=')).find(|(k, _)| k.trim() == "replaces").map(|(_, v)| v.trim().to_string())
+    };
+    rd.flatten().filter_map(|e| Some((old(&e)?, e.file_name().to_string_lossy().into_owned()))).collect()
+}
+
 /// One extension folder (`<id>/extension.ini`).
 pub fn load_dir(dir: &Path) -> Option<Extension> {
     let text = std::fs::read_to_string(dir.join("extension.ini")).ok()?;

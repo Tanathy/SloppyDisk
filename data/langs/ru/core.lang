@@ -437,6 +437,7 @@ pref_about = О программе
 about_version = Версия
 about_author = Автор
 about_donate = Поддержать
+about_licenses = Лицензии
 ext_check = Проверить
 ext_checking = Проверка…
 ext_downloading = Загрузка…

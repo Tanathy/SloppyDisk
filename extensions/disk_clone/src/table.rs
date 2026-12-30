@@ -165,7 +165,7 @@ fn gpt(d: &mut dyn Disk, at: u64) -> io::Result<Option<(Scheme, Vec<Part>)>> {
     }
     let mut own = h[..len].to_vec();
     put(&mut own, 16, &[0; 4]);
-    if crc32fast::hash(&own) != u32le(&h, 16) {
+    if sc_base::crc::hash(&own) != u32le(&h, 16) {
         return Ok(None);
     }
     let (entries, entry) = (u32le(&h, 80), u32le(&h, 84));
@@ -175,7 +175,7 @@ fn gpt(d: &mut dyn Disk, at: u64) -> io::Result<Option<(Scheme, Vec<Part>)>> {
     let bytes = (entries * entry) as usize;
     let mut e = vec![0; bytes.next_multiple_of(s as usize)];
     let Some(place) = u64le(&h, 72).checked_mul(s) else { return Ok(None) };
-    if d.read(place, &mut e).is_err() || crc32fast::hash(&e[..bytes]) != u32le(&h, 88) {
+    if d.read(place, &mut e).is_err() || sc_base::crc::hash(&e[..bytes]) != u32le(&h, 88) {
         return Ok(None);
     }
     let mut parts = Vec::new();
@@ -297,8 +297,8 @@ impl Table {
             put(&mut h, 56, &id);
             put(&mut h, 80, &entries.to_le_bytes());
             put(&mut h, 84, &entry.to_le_bytes());
-            put(&mut h, 88, &crc32fast::hash(&array[..bytes]).to_le_bytes());
-            let sum = crc32fast::hash(&h[..92]);
+            put(&mut h, 88, &sc_base::crc::hash(&array[..bytes]).to_le_bytes());
+            let sum = sc_base::crc::hash(&h[..92]);
             put(&mut h, 16, &sum.to_le_bytes());
             d.write(place * s, &array)?;
             d.write(own * s, &h)?;

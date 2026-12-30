@@ -158,35 +158,51 @@ mod master {
 #[cfg(windows)]
 mod dpapi {
     use std::io;
-    use windows_sys::Win32::Foundation::LocalFree;
-    use windows_sys::Win32::Security::Cryptography::{CryptProtectData, CryptUnprotectData, CRYPTPROTECT_UI_FORBIDDEN, CRYPT_INTEGER_BLOB};
+    use std::ffi::c_void;
+    use std::ptr::{null, null_mut};
 
-    fn run(data: &[u8], protect: bool) -> io::Result<Vec<u8>> {
-        let input = CRYPT_INTEGER_BLOB { cbData: data.len() as u32, pbData: data.as_ptr() as *mut u8 };
-        let mut out = CRYPT_INTEGER_BLOB { cbData: 0, pbData: std::ptr::null_mut() };
+    /// CRYPT_INTEGER_BLOB.
+    #[repr(C)]
+    struct Blob {
+        len: u32,
+        data: *mut u8,
+    }
+
+    /// Both calls have the same form.
+    type Turn = unsafe extern "system" fn(*const Blob, *mut c_void, *const Blob, *const c_void, *const c_void, u32, *mut Blob) -> i32;
+
+    #[link(name = "crypt32")]
+    extern "system" {
+        fn CryptProtectData(data: *const Blob, name: *mut c_void, entropy: *const Blob, reserved: *const c_void, prompt: *const c_void, flags: u32, out: *mut Blob) -> i32;
+        fn CryptUnprotectData(data: *const Blob, name: *mut c_void, entropy: *const Blob, reserved: *const c_void, prompt: *const c_void, flags: u32, out: *mut Blob) -> i32;
+    }
+
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn LocalFree(p: *mut c_void) -> *mut c_void;
+    }
+
+    fn run(data: &[u8], turn: Turn) -> io::Result<Vec<u8>> {
+        const NO_UI: u32 = 1;
+        let input = Blob { len: data.len() as u32, data: data.as_ptr() as *mut u8 };
+        let mut out = Blob { len: 0, data: null_mut() };
         // SAFETY: `input` points to `data` for the call; `out` is filled by the API and freed below.
-        let ok = unsafe {
-            if protect {
-                CryptProtectData(&input, std::ptr::null(), std::ptr::null(), std::ptr::null(), std::ptr::null(), CRYPTPROTECT_UI_FORBIDDEN, &mut out)
-            } else {
-                CryptUnprotectData(&input, std::ptr::null_mut(), std::ptr::null(), std::ptr::null(), std::ptr::null(), CRYPTPROTECT_UI_FORBIDDEN, &mut out)
-            }
-        };
+        let ok = unsafe { turn(&input, null_mut(), null(), null(), null(), NO_UI, &mut out) };
         if ok == 0 {
             return Err(io::Error::last_os_error());
         }
-        // SAFETY: the API returned `cbData` bytes at `pbData`, allocated with LocalAlloc.
-        let v = unsafe { std::slice::from_raw_parts(out.pbData, out.cbData as usize).to_vec() };
-        unsafe { LocalFree(out.pbData.cast()) };
+        // SAFETY: the API returned `len` bytes at `data`, allocated with LocalAlloc.
+        let v = unsafe { std::slice::from_raw_parts(out.data, out.len as usize).to_vec() };
+        unsafe { LocalFree(out.data.cast()) };
         Ok(v)
     }
 
     pub fn protect(data: &[u8]) -> io::Result<Vec<u8>> {
-        run(data, true)
+        run(data, CryptProtectData)
     }
 
     pub fn unprotect(data: &[u8]) -> io::Result<Vec<u8>> {
-        run(data, false)
+        run(data, CryptUnprotectData)
     }
 }
 

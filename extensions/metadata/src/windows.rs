@@ -30,9 +30,10 @@ pub fn access(file: &Path, wants: &dyn Fn(&str) -> bool, f: &mut Fields) {
 /// Its content is not on this PC: reading it would download it.
 pub fn in_cloud(file: &Path) -> bool {
     use std::os::windows::fs::MetadataExt;
-    use windows::Win32::Storage::FileSystem::{FILE_ATTRIBUTE_OFFLINE, FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS, FILE_ATTRIBUTE_RECALL_ON_OPEN};
-    let far = FILE_ATTRIBUTE_OFFLINE | FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS | FILE_ATTRIBUTE_RECALL_ON_OPEN;
-    std::fs::symlink_metadata(file).is_ok_and(|m| m.file_attributes() & far.0 != 0)
+    const OFFLINE: u32 = 0x1000;
+    const RECALL_ON_OPEN: u32 = 0x4_0000;
+    const RECALL_ON_DATA_ACCESS: u32 = 0x40_0000;
+    std::fs::symlink_metadata(file).is_ok_and(|m| m.file_attributes() & (OFFLINE | RECALL_ON_OPEN | RECALL_ON_DATA_ACCESS) != 0)
 }
 
 /// Others that can be signed.
@@ -117,6 +118,7 @@ mod tests {
     #[test]
     #[ignore]
     fn columns_here() {
+        test_host();
         for p in props::all() {
             println!("{} | {}", p.name, p.label);
         }

@@ -69,6 +69,18 @@ pub fn hex_dump(b: &[u8]) -> String {
     s
 }
 
+pub fn base64(b: &[u8]) -> String {
+    const T: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(b.len().div_ceil(3) * 4);
+    for c in b.chunks(3) {
+        let n = (c[0] as u32) << 16 | (*c.get(1).unwrap_or(&0) as u32) << 8 | *c.get(2).unwrap_or(&0) as u32;
+        for i in 0..4 {
+            out.push(if i <= c.len() { T[(n >> (18 - 6 * i) & 63) as usize] as char } else { '=' });
+        }
+    }
+    out
+}
+
 /// Text when readable, else a hex dump.
 pub fn show(b: &[u8]) -> String {
     if is_text(b) { String::from_utf8_lossy(b).into_owned() } else { hex_dump(b) }
@@ -104,5 +116,6 @@ mod tests {
         assert!(is_text(b"hi\r\n") && !is_text(&[0, 1, 2]));
         assert!(hex_dump(b"ABC").starts_with("00000000  41 42 43"));
         assert_eq!(one_line("a\nb"), "a\\nb");
+        assert_eq!(["", "M", "Ma", "Man", "user:pass"].map(|s| base64(s.as_bytes())), ["", "TQ==", "TWE=", "TWFu", "dXNlcjpwYXNz"]);
     }
 }

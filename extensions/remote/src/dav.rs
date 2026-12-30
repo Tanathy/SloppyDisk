@@ -3,11 +3,11 @@
 
 use crate::pool::{Item, Session};
 use crate::store::{Conn, Proto};
-use crate::util::{base64, elements, err, has, http_err, parse_http_date, pct, pct_decode, status_err, text, Pipe};
+use crate::util::{elements, err, has, parse_http_date, pct, pct_decode, status_err, text, Pipe};
 use sc_api::{RStat, RemoteWriter};
+use sc_net::bytes::base64;
+use sc_net::http::{Request, Response, Payload};
 use std::io::{self, Read};
-use ureq::http::Request;
-use ureq::SendBody;
 
 pub struct Dav {
     /// "https://host:port"
@@ -36,33 +36,31 @@ impl Dav {
         format!("{}{}{}", self.origin, pct(&self.base, true), pct(path, true))
     }
 
-    fn req(&self, method: &str, path: &str) -> ureq::http::request::Builder {
-        let mut b = Request::builder().method(method).uri(self.url(path));
-        if let Some(a) = &self.auth {
-            b = b.header("Authorization", a);
+    fn req(&self, method: &str, path: &str) -> Request<'static> {
+        let r = Request::new(method, self.url(path));
+        match &self.auth {
+            Some(a) => r.header("Authorization", a.as_str()),
+            None => r,
         }
-        b
     }
 
-    fn run(&self, r: Result<Request<impl ureq::AsSendBody>, ureq::http::Error>) -> io::Result<ureq::http::Response<ureq::Body>> {
-        crate::util::run_timed(r.map_err(crate::util::other)?, self.timeout)
+    fn run(&self, r: Request) -> io::Result<Response> {
+        crate::util::run_timed(r, self.timeout)
     }
 
     /// Sends a request without a meaningful answer body; non-2xx is an error.
-    fn simple(&self, r: Result<Request<impl ureq::AsSendBody>, ureq::http::Error>) -> io::Result<()> {
+    fn simple(&self, r: Request) -> io::Result<()> {
         let mut resp = self.run(r)?;
-        let code = resp.status().as_u16();
-        if (200..300).contains(&code) {
+        if resp.is_ok() {
             return Ok(());
         }
-        let body = resp.body_mut().read_to_string().unwrap_or_default();
-        Err(status_err(code, &body))
+        Err(status_err(resp.status(), &resp.text().unwrap_or_default()))
     }
 
     fn propfind(&self, path: &str, depth: &str) -> io::Result<Option<String>> {
-        let mut resp = self.run(self.req("PROPFIND", path).header("Depth", depth).header("Content-Type", "application/xml; charset=utf-8").body(PROPFIND))?;
-        let code = resp.status().as_u16();
-        let body = resp.body_mut().with_config().limit(64 * 1024 * 1024).read_to_string().map_err(http_err)?;
+        let mut resp = self.run(self.req("PROPFIND", path).header("Depth", depth).header("Content-Type", "application/xml; charset=utf-8").body(Payload::Bytes(PROPFIND.as_bytes())))?;
+        let code = resp.status();
+        let body = resp.text()?;
         match code {
             207 | 200 => Ok(Some(body)),
             404 => Ok(None),
@@ -119,31 +117,75 @@ impl Session for Dav {
         if offset > 0 {
             b = b.header("Range", format!("bytes={offset}-"));
         }
-        let mut resp = self.run(b.body(()))?;
-        let code = resp.status().as_u16();
-        if !(200..300).contains(&code) {
-            let body = resp.body_mut().read_to_string().unwrap_or_default();
-            return Err(status_err(code, &body));
+        let mut resp = self.run(b)?;
+        if !resp.is_ok() {
+            return Err(status_err(resp.status(), &resp.text().unwrap_or_default()));
         }
-        Ok(Box::new(resp.into_body().into_reader()))
+        Ok(Box::new(resp.body))
     }
 
     fn create(&mut self, path: &str, _offset: u64, size: u64) -> io::Result<Box<dyn RemoteWriter>> {
-        let b = self.req("PUT", path).header("Content-Length", size.to_string());
+        let b = self.req("PUT", path);
         let this = Dav { origin: self.origin.clone(), base: self.base.clone(), auth: self.auth.clone(), timeout: self.timeout };
-        Ok(Box::new(Pipe::start(move |r| this.simple(b.body(SendBody::from_owned_reader(r))))))
+        Ok(Box::new(Pipe::start(move |r| this.simple(b.body(Payload::Reader(r, size))))))
     }
 
     fn mkdir(&mut self, path: &str) -> io::Result<()> {
-        self.simple(self.req("MKCOL", path).body(()))
+        self.simple(self.req("MKCOL", path))
     }
 
     fn remove(&mut self, path: &str, is_dir: bool) -> io::Result<()> {
         let p = if is_dir && !path.ends_with('/') { format!("{path}/") } else { path.to_string() };
-        self.simple(self.req("DELETE", &p).body(()))
+        self.simple(self.req("DELETE", &p))
     }
 
     fn rename(&mut self, from: &str, to: &str) -> io::Result<()> {
-        self.simple(self.req("MOVE", from).header("Destination", self.url(to)).header("Overwrite", "T").body(()))
+        self.simple(self.req("MOVE", from).header("Destination", self.url(to)).header("Overwrite", "T"))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Write;
+
+    fn dav(at: &str) -> Dav {
+        let mut c = Conn::new("t".into());
+        (c.proto, c.host, c.user, c.password) = (Proto::WebDav, format!("127.0.0.1:{}/base dir", at.rsplit(':').next().unwrap()), "u".into(), "p".into());
+        let mut d = Dav::new(&c);
+        d.origin = at.into();
+        d
+    }
+
+    #[test]
+    fn folders_and_files() {
+        let list = "HTTP/1.1 207 Multi-Status\r\nContent-Length: 370\r\n\r\n<d:multistatus xmlns:d=\"DAV:\"><d:response><d:href>/base%20dir/a/</d:href><d:resourcetype><d:collection/></d:resourcetype></d:response><d:response><d:href>/base%20dir/a/%C3%A9%26.txt</d:href><d:getcontentlength>12</d:getcontentlength><d:getlastmodified>Tue, 15 Nov 1994 08:12:31 GMT</d:getlastmodified></d:response>                                                                       </d:multistatus>";
+        let list: &'static str = list.replace("370", &list.split_once("\r\n\r\n").unwrap().1.len().to_string()).leak();
+        let (at, t) = sc_net::testing::server(vec![vec![
+            list,
+            "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n",
+            "HTTP/1.1 206 Partial Content\r\nContent-Length: 3\r\n\r\nxyz",
+            "HTTP/1.1 201 Created\r\nContent-Length: 0\r\n\r\n",
+            "HTTP/1.1 201 Created\r\nContent-Length: 0\r\n\r\n",
+            "HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n",
+        ]]);
+        let mut d = dav(&at);
+        let v = d.list("/a").unwrap();
+        assert_eq!((v.len(), v[0].name.as_str(), v[0].is_dir, v[0].size), (1, "é&.txt", false, 12));
+        assert!(d.stat("/none").unwrap().is_none());
+        let mut text = String::new();
+        d.open("/a/é&.txt", 5).unwrap().read_to_string(&mut text).unwrap();
+        assert_eq!(text, "xyz");
+        let mut w = d.create("/new", 0, 4).unwrap();
+        w.write_all(b"data").unwrap();
+        w.finish().unwrap();
+        d.rename("/new", "/a/b c").unwrap();
+        assert_eq!(d.remove("/a", true).unwrap_err().kind(), io::ErrorKind::PermissionDenied);
+        let s: Vec<String> = t.join().unwrap().into_iter().map(|s| s.1).collect();
+        assert!(s[0].starts_with("PROPFIND /base%20dir/a/ HTTP/1.1\n") && s[0].contains("\nDepth: 1\n") && s[0].contains("\nAuthorization: Basic dTpw\n") && s[0].ends_with(PROPFIND));
+        assert!(s[2].starts_with("GET /base%20dir/a/%C3%A9%26.txt ") && s[2].contains("\nRange: bytes=5-\n"));
+        assert!(s[3].starts_with("PUT /base%20dir/new ") && s[3].contains("\nContent-Length: 4\n") && s[3].ends_with("\n\ndata"));
+        assert!(s[4].starts_with("MOVE /base%20dir/new ") && s[4].contains(&format!("\nDestination: {at}/base%20dir/a/b%20c\n")));
+        assert!(s[5].starts_with("DELETE /base%20dir/a/ "));
     }
 }

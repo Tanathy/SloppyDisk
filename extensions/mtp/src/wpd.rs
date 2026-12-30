@@ -3,17 +3,45 @@
 
 use crate::{clean, join, names, split};
 use sc_api::{tr, RStat, RemoteWriter};
+use sc_base::com;
+use sc_base::com::{check, out, out_text, wide, Guid, Key, Object, Raw, Variant};
 use std::collections::HashMap;
 use std::io;
+use std::ptr::{null, null_mut};
 use std::sync::mpsc::{channel, Sender};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
-use windows::core::{w, GUID, HSTRING, PROPVARIANT, PWSTR};
-use windows::Win32::Devices::PortableDevices::*;
-use windows::Win32::System::Com::StructuredStorage::{PropVariantChangeType, PropVariantToFileTime, PROPVAR_CHANGE_FLAGS};
-use windows::Win32::System::Com::*;
-use windows::Win32::System::Variant::{PSTF_UTC, VT_LPWSTR};
-use windows::Win32::UI::Shell::PropertiesSystem::PROPERTYKEY;
+
+/// Classes, each with the interface asked of it.
+const MANAGER: [Guid; 2] = [Guid::new(0x0af10cec_2ecd_4b92_9581_34f6ae0637f3), Guid::new(0xa1567595_4c2f_4574_a6fa_ecef917b9a40)];
+const DEVICE: [Guid; 2] = [Guid::new(0xf7c0039a_4762_488a_b4b3_760ef9a1ba9b), Guid::new(0x625e2df8_6392_4cf0_9ad1_3cfa5f17775c)];
+const VALUES: [Guid; 2] = [Guid::new(0x0c15d503_d017_47ce_9016_7b3f978721cc), Guid::new(0x6848f6f2_3155_4f86_b6f5_263eeeab3143)];
+const KEYS: [Guid; 2] = [Guid::new(0xde2d022d_2480_43be_97f0_d1fa2cf98f4f), Guid::new(0xdada2357_e0ad_492e_98db_dd61c53ba353)];
+const VARIANTS: [Guid; 2] = [Guid::new(0x08a99e2f_6d6d_4b80_af5a_baf2bcbe4cb9), Guid::new(0x89b2e422_4f1b_4316_bcef_a44afea83eb3)];
+
+const fn object_key(id: u32) -> Key {
+    Key { set: Guid::new(0xef6b490d_5cd8_437a_affc_da8b60ee4a3c), id }
+}
+const PARENT_ID: Key = object_key(3);
+const NAME: Key = object_key(4);
+const FORMAT: Key = object_key(6);
+const CONTENT_TYPE: Key = object_key(7);
+const SIZE: Key = object_key(11);
+const FILE_NAME: Key = object_key(12);
+const MODIFIED: Key = object_key(19);
+const CLIENT_NAME: Key = Key { set: Guid::new(0x204d9f0c_2292_4080_9f42_40664e70f859), id: 2 };
+const DEFAULT_RESOURCE: Key = Key { set: Guid::new(0xe81e79be_34f0_41bf_b53f_f1a06ae87842), id: 0 };
+
+const FOLDER: Guid = Guid::new(0x27e2e392_a111_48e0_ab0c_e17705a05f85);
+const FUNCTIONAL_OBJECT: Guid = Guid::new(0x99ed0160_17ff_4c44_9d98_1d7a6f941921);
+const GENERIC_FILE: Guid = Guid::new(0x0085e0a6_8d34_45d7_bc5c_447e59c73d48);
+const UNSPECIFIED: Guid = Guid::new(0x30000000_ae6c_4804_98ba_c57b46965fe7);
+const PROPERTIES_ONLY: Guid = Guid::new(0x30010000_ae6c_4804_98ba_c57b46965fe7);
+
+#[link(name = "propsys")]
+extern "system" {
+    fn PropVariantToFileTime(v: *const Variant, zone: u32, out: *mut [u32; 2]) -> i32;
+}
 
 #[derive(Clone)]
 pub struct Obj {
@@ -24,7 +52,8 @@ pub struct Obj {
 
 struct Dev {
     pnp: String,
-    content: Option<IPortableDeviceContent>,
+    /// IPortableDeviceContent.
+    content: Option<Object>,
     /// Folder path → its children, as last listed.
     dirs: HashMap<String, Vec<Obj>>,
 }
@@ -32,9 +61,10 @@ struct Dev {
 #[derive(Default)]
 struct State {
     devs: HashMap<String, Dev>,
-    streams: HashMap<u64, IStream>,
+    /// Of type IStream, here and below.
+    streams: HashMap<u64, Object>,
     /// Uploads: the stream, the folder, and the object it replaces.
-    uploads: HashMap<u64, (IStream, String, String, Option<String>)>,
+    uploads: HashMap<u64, (Object, String, String, Option<String>)>,
     next: u64,
 }
 
@@ -45,8 +75,7 @@ fn sender() -> &'static Mutex<Sender<Job>> {
     TX.get_or_init(|| {
         let (tx, rx) = channel::<Job>();
         std::thread::spawn(move || {
-            // SAFETY: plain COM initialisation of this thread.
-            let _ = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
+            let _ = com::start();
             let mut st = State::default();
             for job in rx {
                 job(&mut st);
@@ -65,26 +94,66 @@ fn call<R: Send + 'static>(f: impl FnOnce(&mut State) -> R + Send + 'static) -> 
     rx.recv().expect("WPD thread")
 }
 
-fn err(e: windows::core::Error) -> io::Error {
-    io::Error::other(e.message())
+fn err(e: com::Error) -> io::Error {
+    io::Error::other(e.to_string())
 }
 
 fn not_found() -> io::Error {
     io::Error::new(io::ErrorKind::NotFound, tr("mtp_not_found"))
 }
 
-fn take(p: PWSTR) -> String {
-    // SAFETY: a string WPD allocated for us; freed once read.
-    unsafe {
-        let s = p.to_string().unwrap_or_default();
-        CoTaskMemFree(Some(p.0 as _));
-        s
+fn create([class, id]: &[Guid; 2]) -> io::Result<Object> {
+    com::create(class, id).map_err(err)
+}
+
+/// IPortableDeviceValues.
+struct Values(Object);
+
+impl Values {
+    fn new() -> io::Result<Values> {
+        create(&VALUES).map(Values)
+    }
+
+    fn set_text(&self, k: &Key, v: &str) -> io::Result<()> {
+        // SAFETY: a call with live arguments, here and below.
+        check(unsafe { com!(self.0, 7, (k => *const Key, wide(v).as_ptr() => *const u16) -> i32) }).map_err(err)
+    }
+
+    fn set_size(&self, v: u64) -> io::Result<()> {
+        check(unsafe { com!(self.0, 13, (&SIZE => *const Key, v => u64) -> i32) }).map_err(err)
+    }
+
+    fn set_guid(&self, k: &Key, v: &Guid) -> io::Result<()> {
+        check(unsafe { com!(self.0, 27, (k => *const Key, v => *const Guid) -> i32) }).map_err(err)
+    }
+
+    fn text(&self, k: &Key) -> Option<String> {
+        out_text(|o| unsafe { com!(self.0, 8, (k => *const Key, o => *mut *mut u16) -> i32) }).ok().filter(|s| !s.is_empty())
+    }
+
+    fn size(&self) -> Option<u64> {
+        let mut v = 0;
+        check(unsafe { com!(self.0, 14, (&SIZE => *const Key, &mut v => *mut u64) -> i32) }).ok()?;
+        Some(v)
+    }
+
+    fn guid(&self, k: &Key) -> Option<Guid> {
+        let mut v = Guid::default();
+        check(unsafe { com!(self.0, 28, (k => *const Key, &mut v => *mut Guid) -> i32) }).ok()?;
+        Some(v)
+    }
+
+    fn value(&self, k: &Key) -> Option<Variant> {
+        let mut v = Variant::default();
+        check(unsafe { com!(self.0, 6, (k => *const Key, &mut v => *mut Variant) -> i32) }).ok()?;
+        Some(v)
     }
 }
 
-fn create<T: windows::core::Interface>(clsid: &GUID) -> io::Result<T> {
-    // SAFETY: in-process WPD class objects.
-    unsafe { CoCreateInstance(clsid, None, CLSCTX_INPROC_SERVER) }.map_err(err)
+/// The IPortableDeviceProperties of a content.
+fn properties(c: &Object) -> io::Result<Object> {
+    // SAFETY: a call on an object we hold.
+    out(|o| unsafe { com!(c, 4, (o => *mut Raw) -> i32) }).map_err(err)
 }
 
 /// WPD is part of Windows.
@@ -115,95 +184,95 @@ pub fn refresh() -> Vec<String> {
 }
 
 fn enumerate() -> io::Result<Vec<(String, String)>> {
-    let m: IPortableDeviceManager = create(&PortableDeviceManager)?;
-    // SAFETY: two-call pattern: count, then a buffer of that many PWSTRs.
+    let m = create(&MANAGER)?;
+    // SAFETY: two-call pattern: count, then a buffer of that many strings, ours to free.
     unsafe {
-        let _ = m.RefreshDeviceList();
+        com!(m, 4, () -> i32);
         let mut n = 0u32;
-        m.GetDevices(std::ptr::null_mut(), &mut n).map_err(err)?;
-        let mut ids = vec![PWSTR::null(); n as usize];
+        check(com!(m, 3, (null_mut() => *mut *mut u16, &mut n => *mut u32) -> i32)).map_err(err)?;
+        let mut ids = vec![null_mut(); n as usize];
         if n > 0 {
-            m.GetDevices(ids.as_mut_ptr(), &mut n).map_err(err)?;
+            check(com!(m, 3, (ids.as_mut_ptr() => *mut *mut u16, &mut n => *mut u32) -> i32)).map_err(err)?;
         }
-        let mut out = Vec::new();
+        let mut found = Vec::new();
         for id in ids.into_iter().take(n as usize) {
-            let pnp = take(id);
+            let pnp = com::take_text(id);
             if is_storage(&pnp) {
                 continue;
             }
-            let key = HSTRING::from(pnp.as_str());
+            let key = wide(&pnp);
             let mut len = 0u32;
-            let _ = m.GetDeviceFriendlyName(&key, PWSTR::null(), &mut len);
+            com!(m, 5, (key.as_ptr() => *const u16, null_mut() => *mut u16, &mut len => *mut u32) -> i32);
             let mut buf = vec![0u16; len.max(1) as usize];
-            let friendly = match m.GetDeviceFriendlyName(&key, PWSTR(buf.as_mut_ptr()), &mut len) {
+            let got = check(com!(m, 5, (key.as_ptr() => *const u16, buf.as_mut_ptr() => *mut u16, &mut len => *mut u32) -> i32));
+            let friendly = match got {
                 Ok(()) => String::from_utf16_lossy(&buf[..buf.iter().position(|&c| c == 0).unwrap_or(buf.len())]),
                 Err(_) => String::new(),
             };
             let friendly = if friendly.trim().is_empty() { "MTP".to_string() } else { friendly };
-            out.push((pnp, friendly));
+            found.push((pnp, friendly));
         }
-        Ok(out)
+        Ok(found)
     }
 }
 
-fn content(st: &mut State, dev: &str) -> io::Result<IPortableDeviceContent> {
+fn content(st: &mut State, dev: &str) -> io::Result<Object> {
     let d = st.devs.get_mut(dev).ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, tr("mtp_gone")))?;
     if let Some(c) = &d.content {
         return Ok(c.clone());
     }
-    let device: IPortableDevice = create(&PortableDeviceFTM)?;
-    let info: IPortableDeviceValues = create(&PortableDeviceValues)?;
-    // SAFETY: COM calls with live arguments.
+    let device = create(&DEVICE)?;
+    let info = Values::new()?;
+    info.set_text(&CLIENT_NAME, "Sloppy Disk")?;
+    // SAFETY: calls with live arguments.
     let c = unsafe {
-        info.SetStringValue(&WPD_CLIENT_NAME, w!("Sloppy Disk")).map_err(err)?;
-        device.Open(&HSTRING::from(d.pnp.as_str()), &info).map_err(err)?;
-        device.Content().map_err(err)?
+        check(com!(device, 3, (wide(&d.pnp).as_ptr() => *const u16, info.0.raw() => Raw) -> i32)).map_err(err)?;
+        out(|o| com!(device, 5, (o => *mut Raw) -> i32)).map_err(err)?
     };
     d.content = Some(c.clone());
     Ok(c)
 }
 
 /// OLE automation date → time, via the system's own conversion.
-fn time_of(v: &PROPVARIANT) -> Option<SystemTime> {
-    // SAFETY: reads a PROPVARIANT we own.
-    let ft = unsafe { PropVariantToFileTime(v, PSTF_UTC) }.ok()?;
-    let t = ((ft.dwHighDateTime as u64) << 32) | ft.dwLowDateTime as u64;
+fn time_of(v: &Variant) -> Option<SystemTime> {
+    let mut t = [0; 2];
+    // SAFETY: reads a value we own; 0 is UTC.
+    check(unsafe { PropVariantToFileTime(v, 0, &mut t) }).ok()?;
+    let t = u64::from(t[1]) << 32 | u64::from(t[0]);
     // FILETIME counts 100 ns from 1601; Unix time starts 11644473600 s later.
     let secs = (t / 10_000_000).checked_sub(11_644_473_600)?;
     Some(UNIX_EPOCH + Duration::from_secs(secs) + Duration::from_nanos((t % 10_000_000) * 100))
 }
 
-fn children(c: &IPortableDeviceContent, parent: &str) -> io::Result<Vec<Obj>> {
-    // SAFETY: COM calls; returned strings are freed by `take`.
+fn children(c: &Object, parent: &str) -> io::Result<Vec<Obj>> {
+    let props = properties(c)?;
+    let keys = create(&KEYS)?;
+    // SAFETY: calls with live arguments; the strings handed over are freed.
     unsafe {
-        let props = c.Properties().map_err(err)?;
-        let keys: IPortableDeviceKeyCollection = create(&PortableDeviceKeyCollection)?;
-        for k in [WPD_OBJECT_NAME, WPD_OBJECT_ORIGINAL_FILE_NAME, WPD_OBJECT_SIZE, WPD_OBJECT_CONTENT_TYPE, WPD_OBJECT_DATE_MODIFIED] {
-            keys.Add(&k).map_err(err)?;
+        for k in [NAME, FILE_NAME, SIZE, CONTENT_TYPE, MODIFIED] {
+            check(com!(keys, 5, (&k => *const Key) -> i32)).map_err(err)?;
         }
-        let e = c.EnumObjects(0, &HSTRING::from(parent), None).map_err(err)?;
-        let mut out = Vec::new();
+        let e = out(|o| com!(c, 3, (0 => u32, wide(parent).as_ptr() => *const u16, null_mut() => Raw, o => *mut Raw) -> i32)).map_err(err)?;
+        let mut found = Vec::new();
         loop {
-            let mut ids = [PWSTR::null(); 64];
+            let mut ids = [null_mut(); 64];
             let mut got = 0u32;
-            let hr = e.Next(&mut ids, &mut got);
+            let hr = com!(e, 3, (ids.len() as u32 => u32, ids.as_mut_ptr() => *mut *mut u16, &mut got => *mut u32) -> i32);
             for &id in &ids[..got as usize] {
-                let id = take(id);
-                let Ok(v) = props.GetValues(&HSTRING::from(id.as_str()), &keys) else { continue };
-                let s = |k: &PROPERTYKEY| v.GetStringValue(k).ok().map(take).filter(|s| !s.is_empty());
-                let Some(name) = s(&WPD_OBJECT_ORIGINAL_FILE_NAME).or_else(|| s(&WPD_OBJECT_NAME)) else { continue };
-                let kind = v.GetGuidValue(&WPD_OBJECT_CONTENT_TYPE).unwrap_or_default();
-                let is_dir = kind == WPD_CONTENT_TYPE_FOLDER || kind == WPD_CONTENT_TYPE_FUNCTIONAL_OBJECT;
-                let size = if is_dir { 0 } else { v.GetUnsignedLargeIntegerValue(&WPD_OBJECT_SIZE).unwrap_or(0) };
-                let modified = v.GetValue(&WPD_OBJECT_DATE_MODIFIED).ok().and_then(|p| time_of(&p));
-                out.push(Obj { name: clean(&name), id, stat: RStat { is_dir, size, modified } });
+                let id = com::take_text(id);
+                let Ok(v) = out(|o| com!(props, 5, (wide(&id).as_ptr() => *const u16, keys.raw() => Raw, o => *mut Raw) -> i32)).map(Values) else { continue };
+                let Some(name) = v.text(&FILE_NAME).or_else(|| v.text(&NAME)) else { continue };
+                let is_dir = matches!(v.guid(&CONTENT_TYPE), Some(FOLDER | FUNCTIONAL_OBJECT));
+                let size = if is_dir { 0 } else { v.size().unwrap_or(0) };
+                let modified = v.value(&MODIFIED).and_then(|v| time_of(&v));
+                found.push(Obj { name: clean(&name), id, stat: RStat { is_dir, size, modified } });
             }
-            if hr.is_err() || hr.0 != 0 || got == 0 {
-                hr.ok().map_err(err)?;
+            if hr != 0 || got == 0 {
+                check(hr).map_err(err)?;
                 break;
             }
         }
-        Ok(out)
+        Ok(found)
     }
 }
 
@@ -243,8 +312,7 @@ fn find(st: &mut State, dev: &str, path: &str, fresh: bool) -> io::Result<Option
 
 fn id_of(st: &mut State, dev: &str, path: &str) -> io::Result<String> {
     if path == "/" {
-        // SAFETY: a static wide string.
-        return Ok(unsafe { WPD_DEVICE_OBJECT_ID.to_string() }.unwrap_or_default());
+        return Ok("DEVICE".into());
     }
     let o = match find(st, dev, path, false)? {
         Some(o) => Some(o),
@@ -280,15 +348,15 @@ pub fn open(dev: &str, path: &str) -> io::Result<Box<dyn io::Read + Send>> {
     call(move |st| {
         let id = id_of(st, &dev, &path)?;
         let c = content(st, &dev)?;
-        let mut stream = None;
+        const READ: u32 = 0;
         let mut optimal = 0u32;
-        // SAFETY: COM calls with live arguments.
-        unsafe {
-            let r = c.Transfer().map_err(err)?;
-            r.GetStream(&HSTRING::from(id.as_str()), &WPD_RESOURCE_DEFAULT, STGM_READ.0, &mut optimal, &mut stream).map_err(err)?;
-        }
+        // SAFETY: calls with live arguments.
+        let stream = unsafe {
+            let r = out(|o| com!(c, 5, (o => *mut Raw) -> i32)).map_err(err)?;
+            out(|o| com!(r, 5, (wide(&id).as_ptr() => *const u16, &DEFAULT_RESOURCE => *const Key, READ => u32, &mut optimal => *mut u32, o => *mut Raw) -> i32)).map_err(err)?
+        };
         st.next += 1;
-        st.streams.insert(st.next, stream.ok_or_else(not_found)?);
+        st.streams.insert(st.next, stream);
         Ok(st.next)
     })
     .map(|h| Box::new(Reader { h }) as _)
@@ -300,7 +368,7 @@ fn read(h: u64, max: usize) -> io::Result<Vec<u8>> {
         let mut buf = vec![0u8; max];
         let mut got = 0u32;
         // SAFETY: the buffer outlives the call and holds `max` bytes.
-        unsafe { s.Read(buf.as_mut_ptr().cast(), max as u32, Some(&mut got)) }.ok().map_err(err)?;
+        check(unsafe { com!(s, 3, (buf.as_mut_ptr() => *mut u8, max as u32 => u32, &mut got => *mut u32) -> i32) }).map_err(err)?;
         buf.truncate(got as usize);
         Ok(buf)
     })
@@ -360,15 +428,11 @@ impl Drop for Writer {
     }
 }
 
-fn values(parent: &str, name: &str) -> io::Result<IPortableDeviceValues> {
-    let v: IPortableDeviceValues = create(&PortableDeviceValues)?;
-    let (parent, name) = (HSTRING::from(parent), HSTRING::from(name));
-    // SAFETY: COM calls with live arguments.
-    unsafe {
-        v.SetStringValue(&WPD_OBJECT_PARENT_ID, &parent).map_err(err)?;
-        v.SetStringValue(&WPD_OBJECT_NAME, &name).map_err(err)?;
-        v.SetStringValue(&WPD_OBJECT_ORIGINAL_FILE_NAME, &name).map_err(err)?;
-    }
+fn values(parent: &str, name: &str) -> io::Result<Values> {
+    let v = Values::new()?;
+    v.set_text(&PARENT_ID, parent)?;
+    v.set_text(&NAME, name)?;
+    v.set_text(&FILE_NAME, name)?;
     Ok(v)
 }
 
@@ -381,21 +445,19 @@ pub fn create_file(dev: &str, path: &str, size: u64) -> io::Result<Box<dyn Remot
         let old = find(st, &dev, &path, true)?.map(|o| o.id);
         let c = content(st, &dev)?;
         let v = values(&parent, &name)?;
-        let mut stream = None;
+        v.set_size(size)?;
+        v.set_guid(&CONTENT_TYPE, &GENERIC_FILE)?;
+        v.set_guid(&FORMAT, &UNSPECIFIED)?;
         let mut optimal = 0u32;
-        let mut cookie = PWSTR::null();
-        // SAFETY: COM calls with live arguments.
-        unsafe {
-            v.SetUnsignedLargeIntegerValue(&WPD_OBJECT_SIZE, size).map_err(err)?;
-            v.SetGuidValue(&WPD_OBJECT_CONTENT_TYPE, &WPD_CONTENT_TYPE_GENERIC_FILE).map_err(err)?;
-            v.SetGuidValue(&WPD_OBJECT_FORMAT, &WPD_OBJECT_FORMAT_UNSPECIFIED).map_err(err)?;
-            c.CreateObjectWithPropertiesAndData(&v, &mut stream, &mut optimal, &mut cookie).map_err(err)?;
-        }
-        if !cookie.is_null() {
-            take(cookie);
-        }
+        let mut cookie = null_mut();
+        // SAFETY: a call with live arguments; the cookie is ours to free.
+        let stream = unsafe {
+            let s = out(|o| com!(c, 7, (v.0.raw() => Raw, o => *mut Raw, &mut optimal => *mut u32, &mut cookie => *mut *mut u16) -> i32));
+            com::take_text(cookie);
+            s.map_err(err)?
+        };
         st.next += 1;
-        st.uploads.insert(st.next, (stream.ok_or_else(not_found)?, dev, dir, old));
+        st.uploads.insert(st.next, (stream, dev, dir, old));
         Ok(st.next)
     })
     .map(|h| Box::new(Writer { h, done: false }) as _)
@@ -408,7 +470,7 @@ fn write(h: u64, data: Vec<u8>) -> io::Result<()> {
         while at < data.len() {
             let mut put = 0u32;
             // SAFETY: the slice is live for the call.
-            unsafe { s.Write(data[at..].as_ptr().cast(), (data.len() - at) as u32, Some(&mut put)) }.ok().map_err(err)?;
+            check(unsafe { com!(s, 4, (data[at..].as_ptr() => *const u8, (data.len() - at) as u32 => u32, &mut put => *mut u32) -> i32) }).map_err(err)?;
             if put == 0 {
                 return Err(io::ErrorKind::WriteZero.into());
             }
@@ -423,12 +485,12 @@ fn finish(h: u64, keep: bool) -> io::Result<()> {
     call(move |st| {
         let (s, dev, dir, old) = st.uploads.remove(&h).ok_or_else(not_found)?;
         if !keep {
-            // SAFETY: COM call on a live stream.
-            let _ = unsafe { s.Revert() };
+            // SAFETY: Revert on a live stream.
+            unsafe { com!(s, 9, () -> i32) };
             return Ok(());
         }
-        // SAFETY: as above.
-        unsafe { s.Commit(STGC_DEFAULT) }.map_err(err)?;
+        // SAFETY: Commit, as above.
+        check(unsafe { com!(s, 8, (0 => u32) -> i32) }).map_err(err)?;
         drop(s);
         forget(st, &dev, &dir);
         if let Some(old) = old {
@@ -446,16 +508,10 @@ pub fn mkdir(dev: &str, path: &str) -> io::Result<()> {
         let parent = id_of(st, &dev, &dir)?;
         let c = content(st, &dev)?;
         let v = values(&parent, &name)?;
-        let mut id = PWSTR::null();
-        // SAFETY: COM calls with live arguments.
-        unsafe {
-            v.SetGuidValue(&WPD_OBJECT_CONTENT_TYPE, &WPD_CONTENT_TYPE_FOLDER).map_err(err)?;
-            v.SetGuidValue(&WPD_OBJECT_FORMAT, &WPD_OBJECT_FORMAT_PROPERTIES_ONLY).map_err(err)?;
-            c.CreateObjectWithPropertiesOnly(&v, &mut id).map_err(err)?;
-        }
-        if !id.is_null() {
-            take(id);
-        }
+        v.set_guid(&CONTENT_TYPE, &FOLDER)?;
+        v.set_guid(&FORMAT, &PROPERTIES_ONLY)?;
+        // SAFETY: a call with live arguments.
+        out_text(|o| unsafe { com!(c, 6, (v.0.raw() => Raw, o => *mut *mut u16) -> i32) }).map_err(err)?;
         forget(st, &dev, &dir);
         Ok(())
     })
@@ -463,14 +519,12 @@ pub fn mkdir(dev: &str, path: &str) -> io::Result<()> {
 
 fn delete(st: &mut State, dev: &str, id: &str) -> io::Result<()> {
     let c = content(st, dev)?;
-    let ids: IPortableDevicePropVariantCollection = create(&PortableDevicePropVariantCollection)?;
-    // SAFETY: COM calls; WPD wants object ids as VT_LPWSTR.
+    const RECURSIVE: u32 = 1;
+    let ids = create(&VARIANTS)?;
+    // SAFETY: calls with live arguments; the collection copies what is added.
     unsafe {
-        let bstr = PROPVARIANT::from(id);
-        let mut v = PROPVARIANT::default();
-        PropVariantChangeType(&mut v, &bstr, PROPVAR_CHANGE_FLAGS(0), VT_LPWSTR).map_err(err)?;
-        ids.Add(&v).map_err(err)?;
-        c.Delete(PORTABLE_DEVICE_DELETE_WITH_RECURSION.0 as u32, &ids, std::ptr::null_mut()).map_err(err)
+        Variant::with_text(id, |v| check(com!(ids, 5, (v => *const Variant) -> i32))).map_err(err)?;
+        check(com!(c, 8, (RECURSIVE => u32, ids.raw() => Raw, null_mut() => *mut Raw) -> i32)).map_err(err)
     }
 }
 
@@ -496,14 +550,13 @@ pub fn rename(dev: &str, from: &str, to: &str) -> io::Result<()> {
         let dir = a.to_string();
         let id = id_of(st, &dev, &from)?;
         let c = content(st, &dev)?;
-        let v: IPortableDeviceValues = create(&PortableDeviceValues)?;
-        let name = HSTRING::from(name);
-        // SAFETY: COM calls with live arguments.
-        unsafe {
-            v.SetStringValue(&WPD_OBJECT_ORIGINAL_FILE_NAME, &name).map_err(err)?;
-            v.SetStringValue(&WPD_OBJECT_NAME, &name).map_err(err)?;
-            c.Properties().map_err(err)?.SetValues(&HSTRING::from(id.as_str()), &v).map_err(err)?;
-        }
+        let v = Values::new()?;
+        v.set_text(&FILE_NAME, name)?;
+        v.set_text(&NAME, name)?;
+        let props = properties(&c)?;
+        // The results by property, which nobody asks for, are still handed over.
+        // SAFETY: a call with live arguments.
+        out(|o| unsafe { com!(props, 6, (wide(&id).as_ptr() => *const u16, v.0.raw() => Raw, o => *mut Raw) -> i32) }).map_err(err)?;
         forget(st, &dev, &dir);
         forget(st, &dev, &from);
         Ok(())
@@ -512,23 +565,40 @@ pub fn rename(dev: &str, from: &str, to: &str) -> io::Result<()> {
 
 /// Device arrival and removal (WPD interface class) → `on_change`, on a system thread.
 pub fn watch(on_change: fn()) {
-    use windows::Win32::Devices::DeviceAndDriverInstallation::*;
+    use std::ffi::c_void;
+    type Changed = unsafe extern "system" fn(*mut c_void, *const c_void, u32, *const c_void, u32) -> u32;
+    /// CM_NOTIFY_FILTER for a class of interfaces, 0; the longest kind of filter has 400 bytes.
+    #[repr(C)]
+    struct Filter {
+        size: u32,
+        flags: u32,
+        kind: u32,
+        reserved: u32,
+        /// With the place of a handle, which lies on 8 bytes.
+        align: [usize; 0],
+        class: Guid,
+        rest: [u8; 384],
+    }
+    #[link(name = "cfgmgr32")]
+    extern "system" {
+        fn CM_Register_Notification(filter: *const Filter, context: *const c_void, f: Changed, out: *mut *mut c_void) -> u32;
+    }
     static CB: OnceLock<fn()> = OnceLock::new();
     if CB.set(on_change).is_err() {
         return;
     }
-    unsafe extern "system" fn cb(_: HCMNOTIFICATION, _: *const core::ffi::c_void, _: CM_NOTIFY_ACTION, _: *const CM_NOTIFY_EVENT_DATA, _: u32) -> u32 {
+    unsafe extern "system" fn cb(_: *mut c_void, _: *const c_void, _: u32, _: *const c_void, _: u32) -> u32 {
         if let Some(f) = CB.get() {
             f();
         }
         0
     }
-    let mut filter = CM_NOTIFY_FILTER { cbSize: std::mem::size_of::<CM_NOTIFY_FILTER>() as u32, FilterType: CM_NOTIFY_FILTER_TYPE_DEVICEINTERFACE, ..Default::default() };
-    filter.u.DeviceInterface.ClassGuid = GUID::from_u128(0x6ac27878_a6fa_4155_ba85_f98f491d4f33);
-    let mut h = HCMNOTIFICATION::default();
+    let class = Guid::new(0x6ac27878_a6fa_4155_ba85_f98f491d4f33);
+    let filter = Filter { size: size_of::<Filter>() as u32, flags: 0, kind: 0, reserved: 0, align: [], class, rest: [0; 384] };
+    let mut h = null_mut();
     // SAFETY: the filter is read during the call; the callback is a plain function.
     // The registration lives as long as the process.
-    let _ = unsafe { CM_Register_Notification(&filter, None, Some(cb), &mut h) };
+    unsafe { CM_Register_Notification(&filter, null(), cb, &mut h) };
 }
 
 #[cfg(test)]
@@ -539,6 +609,45 @@ mod tests {
     fn device_names() {
         assert!(is_storage(r"\\?\SWD#WPDBUSENUM#_??_USBSTOR#DISK&VEN_SANDISK#{53f56307-b6bf-11d0-94f2-00a0c91efb8b}"));
         assert!(!is_storage(r"\\?\usb#vid_18d1&pid_4ee1#abc#{6ac27878-a6fa-4155-ba85-f98f491d4f33}"));
+    }
+
+    /// What a device is asked and told with, without one.
+    #[test]
+    fn values_come_back() {
+        call(|_| {
+            let v = values("o1", "é.txt").unwrap();
+            v.set_size(5 << 32).unwrap();
+            v.set_guid(&CONTENT_TYPE, &FOLDER).unwrap();
+            assert_eq!([&PARENT_ID, &NAME, &FILE_NAME].map(|k| v.text(k).unwrap()), ["o1", "é.txt", "é.txt"]);
+            assert_eq!((v.size(), v.guid(&CONTENT_TYPE), v.text(&CLIENT_NAME)), (Some(5 << 32), Some(FOLDER), None));
+            assert!(v.value(&NAME).is_some_and(|v| !v.is_empty()) && v.value(&MODIFIED).is_none());
+
+            let ids = create(&VARIANTS).unwrap();
+            let (mut n, mut got) = (0u32, Variant::default());
+            // SAFETY: Add, GetCount and GetAt of the collection.
+            unsafe {
+                assert_eq!(Variant::with_text("o7", |v| com!(ids, 5, (v => *const Variant) -> i32)), 0);
+                assert_eq!(com!(ids, 3, (&mut n => *mut u32) -> i32), 0);
+                assert_eq!(com!(ids, 4, (0 => u32, &mut got => *mut Variant) -> i32), 0);
+            }
+            assert!(n == 1 && !got.is_empty());
+            let keys = create(&KEYS).unwrap();
+            // SAFETY: Add and GetCount of the keys.
+            unsafe {
+                assert_eq!(com!(keys, 5, (&SIZE => *const Key) -> i32), 0);
+                assert_eq!(com!(keys, 3, (&mut n => *mut u32) -> i32), 0);
+            }
+            assert_eq!(n, 1);
+        });
+    }
+
+    #[test]
+    fn dates_of_devices() {
+        // VT_DATE: days since 1899-12-30.
+        let v = [7u64, 45_000.5f64.to_bits(), 0];
+        // SAFETY: a value of the same size that holds nothing to free.
+        let t = time_of(unsafe { &*v.as_ptr().cast::<Variant>() }).unwrap();
+        assert_eq!(t.duration_since(UNIX_EPOCH).unwrap().as_secs(), (45_000 - 25_569) * 86_400 + 43_200);
     }
 
     /// Lists every connected MTP device's top level; a no-op without one.

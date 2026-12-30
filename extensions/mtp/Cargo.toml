@@ -13,16 +13,7 @@ crate-type = ["cdylib"]
 sc_api = { path = "../../source/crates/sc_api" }
 
 [target.'cfg(windows)'.dependencies]
-# Windows Portable Devices (WPD) COM API and device arrival notifications.
-windows = { version = "0.58", features = [
-    "Win32_Devices_PortableDevices",
-    "Win32_Devices_DeviceAndDriverInstallation",
-    "Win32_Foundation",
-    "Win32_System_Com",
-    "Win32_System_Com_StructuredStorage",
-    "Win32_System_Variant",
-    "Win32_UI_Shell_PropertiesSystem",
-] }
+sc_base = { path = "../../source/crates/sc_base" }
 
 [target.'cfg(not(windows))'.dependencies]
 sc_gio = { path = "../../source/crates/sc_gio" }

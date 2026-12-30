@@ -46,7 +46,7 @@ fn into(dir: &Path, path: &Path, shown: &Path) -> io::Result<()> {
         fs::DirBuilder::new().recursive(true).mode(0o700).create(d)?;
     }
     let name = path.file_name().ok_or(io::ErrorKind::InvalidInput)?.to_string_lossy().into_owned();
-    let date = chrono::Local::now().format("%Y-%m-%dT%H:%M:%S");
+    let date = sc_base::time::Local::now().format("%Y-%m-%dT%H:%M:%S");
     for i in 1.. {
         let as_name = if i == 1 { name.clone() } else { format!("{name}.{i}") };
         let note = info.join(format!("{as_name}.trashinfo"));

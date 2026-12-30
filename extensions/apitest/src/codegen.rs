@@ -14,7 +14,7 @@ fn cmd(s: &str) -> String {
 }
 
 fn js(s: &str) -> String {
-    serde_json::Value::String(s.to_string()).to_string()
+    sc_base::json::Value::String(s.to_string()).to_string()
 }
 
 fn ps(s: &str) -> String {

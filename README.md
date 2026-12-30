@@ -38,7 +38,7 @@ Developed and vibed by Tanathy, with Roxxy and Claude.
 | | |
 | --- | --- |
 | ![API tester](screenshots/api-tester.png)<br>API tester | ![HEX editor](screenshots/hex.png)<br>HEX editor |
-| ![Remote connections](screenshots/connections.png)<br>Remote connections | ![Duplicate images](screenshots/duplicates.png)<br>Duplicate images |
+| ![Remote connections](screenshots/connections.png)<br>Remote connections | ![Duplicate image finder](screenshots/duplicates.png)<br>Duplicate image finder |
 
 ## Extensions
 
@@ -55,7 +55,7 @@ Developed and vibed by Tanathy, with Roxxy and Claude.
 | Folder overview | Files of a folder and its subfolders by kind, in the quick view (Ctrl+Q) |
 | Media player | Video and audio in the quick view (Ctrl+Q) |
 | File metadata | EXIF, audio, video, document, program signature and rights fields as list columns, with search |
-| Duplicate images | Duplicate and near-duplicate pictures |
+| Duplicate image finder | Copies of pictures at any size, quality or turn, look-alikes with the difference framed, cut-outs |
 | Recovery | Deleted files and lost partitions |
 | Disk cloning | Whole disks and partitions onto disks or into VHD, VHDX and VMDK files, and back |
 | API tester, Sockets, WebSocket | HTTP and network testing |
@@ -69,7 +69,7 @@ Developed and vibed by Tanathy, with Roxxy and Claude.
 | | x86-64 | ARM64 |
 | --- | --- | --- |
 | Portable, updates itself | [tar.gz](releases/linux-x64/sloppydisk-linux-x64.tar.gz) | [tar.gz](releases/linux-arm64/sloppydisk-linux-arm64.tar.gz) |
-| Debian, Ubuntu | [deb](releases/linux-x64/sloppydisk_0.94b_amd64.deb) | [deb](releases/linux-arm64/sloppydisk_0.94b_arm64.deb) |
+| Debian, Ubuntu | [deb](releases/linux-x64/sloppydisk_0.95a_amd64.deb) | [deb](releases/linux-arm64/sloppydisk_0.95a_arm64.deb) |
 
 The portable one needs `curl` and `libxkbcommon`. Saved passwords need a master password on Linux, and files cannot be dragged out of the window there yet.
 
