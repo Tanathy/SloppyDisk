@@ -437,6 +437,7 @@ pref_about = Névjegy
 about_version = Verzió
 about_author = Készítette
 about_donate = Támogatás
+about_donate_text = Ha tetszik a munkám, és a segítségedre szolgált, meghívhatsz egy kávéra.
 about_licenses = Licencek
 ext_check = Ellenőrzés
 ext_checking = Ellenőrzés…

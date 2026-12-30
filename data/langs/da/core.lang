@@ -437,6 +437,7 @@ pref_about = Om
 about_version = Version
 about_author = Lavet af
 about_donate = Støt
+about_donate_text = Hvis du kan lide mit arbejde, og det har været til nytte for dig, kan du give mig en kop kaffe.
 about_licenses = Licenser
 ext_check = Kontrollér
 ext_checking = Kontrollerer…

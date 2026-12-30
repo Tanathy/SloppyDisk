@@ -1,16 +1,16 @@
 {
     "name":  "Sloppy Disk",
-    "version":  "0.96a",
+    "version":  "0.96b",
     "platform":  "win-x64",
     "exe":  {
                 "asset":  "releases/win-x64/sloppydisk-win-x64.zip",
-                "size":  2498386,
-                "sha256":  "c5c05ad4ee58574693ae9c6bea4cae2307fc6c1341a12e37e2bfe4a2d7f92127"
+                "size":  2507305,
+                "sha256":  "b58f72fb37aeaf58a53028d007cf59410d01a7f5bba225518897a60533155aff"
             },
     "data":  {
                  "asset":  "data/releases/data.zip",
-                 "size":  263962,
-                 "sha256":  "b622e9339c7ac78a7d609c142272664ba02917c40a6e3eb38baf6976e8262561"
+                 "size":  265262,
+                 "sha256":  "8d6cfde3620f76fdaf9a486d369778de86072e38ea34e354d4447436df310203"
              },
     "extensions":  [
                        {
@@ -19,7 +19,7 @@
                            "description":  "HTTP requests, collections, environments, auth, checks, runner; for testing",
                            "asset":  "extensions/apitest/releases/apitest-win-x64.zip",
                            "size":  833704,
-                           "sha256":  "35b17c2658d1ad5f978b82ae70e0b05de4d0ef1cdc7849496aa27b11b17f87a7"
+                           "sha256":  "389715cac0834f7c72a7ecbac19282ce1ac36d24b9913921872fca4a4d97bac5"
                        },
                        {
                            "id":  "archive",
@@ -27,7 +27,7 @@
                            "description":  "zip, 7z, tar, gz, bz2, xz, zst: browse, extract, pack, modify",
                            "asset":  "extensions/archive/releases/archive-win-x64.zip",
                            "size":  628184,
-                           "sha256":  "d89138caca984d4588defb5f662d1422dd73940ec4985f7ae3318916c07d0e3c"
+                           "sha256":  "62489fc483930ef08f96ded55b96e2ec320e72b6ce407bcc0c5264806e29b01b"
                        },
                        {
                            "id":  "disk_clone",
@@ -35,7 +35,7 @@
                            "description":  "Whole disks and partitions onto disks or into VHD, VHDX and VMDK files, and back",
                            "asset":  "extensions/disk_clone/releases/disk_clone-win-x64.zip",
                            "size":  795735,
-                           "sha256":  "6782a44cb861b3423184322dcf5a5e5b3e18c0215a5cc06d147c2082dbbd59d3"
+                           "sha256":  "0accf2d71405ec9430ac3bb34603aee47a64d68caa2c012c3ab399659d2f2b41"
                        },
                        {
                            "id":  "folder_overview",
@@ -43,7 +43,7 @@
                            "description":  "Ctrl+Q on a folder: its files by kind, with subfolders",
                            "asset":  "extensions/folder_overview/releases/folder_overview-win-x64.zip",
                            "size":  179201,
-                           "sha256":  "fd32ac94201edc1060a4904484f6fc0589b8846a56884a03fc356a8995a08837"
+                           "sha256":  "c229290d819158811a44fa40f03b901b8a6de8c30c1184d6f9ab6dc0ffab02c5"
                        },
                        {
                            "id":  "hex",
@@ -51,7 +51,7 @@
                            "description":  "Binary / HEX editor in the third column",
                            "asset":  "extensions/hex/releases/hex-win-x64.zip",
                            "size":  194409,
-                           "sha256":  "a32d570de34415907ffff4e37789f4c9f837ea7aa726c182712a646f9b647f4f"
+                           "sha256":  "d42bd34095b9a0d35bbc4b4fa12a94c6f2a829ea2ad3f7089dc2734c66b93442"
                        },
                        {
                            "id":  "image_dupes",
@@ -59,7 +59,7 @@
                            "description":  "Finds duplicate and near-duplicate pictures; tells real copies from look-alikes with different content",
                            "asset":  "extensions/image_dupes/releases/image_dupes-win-x64.zip",
                            "size":  881476,
-                           "sha256":  "bc6f789295745cb75d9c0d663e989fe0d74e06a95fa8e599dac26818ad5b2fbb",
+                           "sha256":  "4f606cdcd63dc623177cc73b16ad8f0033e7bb91a7e555d75bb5f414fa23ad03",
                            "replaces":  "dupes"
                        },
                        {
@@ -68,7 +68,7 @@
                            "description":  "F3 preview for images; arrows browse the folder",
                            "asset":  "extensions/image_viewer/releases/image_viewer-win-x64.zip",
                            "size":  341434,
-                           "sha256":  "c9ce1373899d3fd04dd8ad67318dfca4ff060c78e8fef1f0912e71ffd640a1c5"
+                           "sha256":  "54280c1b35841ffe0062cb3ff4f764f1859f2452af5a96460ceecfc5c710eedf"
                        },
                        {
                            "id":  "media",
@@ -76,63 +76,63 @@
                            "description":  "Ctrl+Q plays video and audio",
                            "asset":  "extensions/media/releases/media-win-x64.zip",
                            "size":  281453,
-                           "sha256":  "67d0e79ba172a7ecd239f9df8241a623757c09badbeaa2319ac8e04986e1956e"
+                           "sha256":  "8c312ee50eb52994055d97058d2dfa96e16be6907231c777cb80179b70b760ac"
                        },
                        {
                            "id":  "metadata",
                            "name":  "File metadata",
                            "description":  "Reads GPS position, camera, author, title, artist and more from photos, PNG and audio files, for the list\u0027s columns",
                            "asset":  "extensions/metadata/releases/metadata-win-x64.zip",
-                           "size":  172264,
-                           "sha256":  "64b2f04121177b800836c36542174f994669b004962eb85fbbab8d2080826560"
+                           "size":  172265,
+                           "sha256":  "8d446144449932ec5a00c8aa765bf721107badd729b41bd7c4dd4caca2e8764b"
                        },
                        {
                            "id":  "model_viewer",
                            "name":  "3D model viewer",
                            "description":  "3D models in the quick view: turn, pan, zoom; thumbnails",
                            "asset":  "extensions/model_viewer/releases/model_viewer-win-x64.zip",
-                           "size":  686508,
-                           "sha256":  "25c0ce1140f436db6daffe2b5d2d07668d96e7eb25ab1d59d51221c0bf2dd77f"
+                           "size":  686509,
+                           "sha256":  "6e12b299f54f9e891d459f6ba2435758b25834c1b701ee9ef789c55b51d01f95"
                        },
                        {
                            "id":  "mtp",
                            "name":  "Phones (MTP)",
                            "description":  "Phones, cameras and players connected over MTP, in the panels",
                            "asset":  "extensions/mtp/releases/mtp-win-x64.zip",
-                           "size":  184550,
-                           "sha256":  "b16a988c6b26f0ba6dea3e6edfb7de230642ae4a71a119767d33c549e8b189f4"
+                           "size":  184547,
+                           "sha256":  "61c98ad9760d35909342f6d373e583566313416b9797a5e5483c8a05266ec869"
                        },
                        {
                            "id":  "netscan",
                            "name":  "Network scan",
                            "description":  "Map of the local network with each device\u0027s name, maker and services; ping and DNS lookup",
                            "asset":  "extensions/netscan/releases/netscan-win-x64.zip",
-                           "size":  1219543,
-                           "sha256":  "75a1e2f7dc7e265d27a2b351af5609a6551111b32c5c5cf548e713d2c23d941c"
+                           "size":  1219542,
+                           "sha256":  "6c30ebe8f62cff0879cf856eb3dde80f70de24fc2e08014cea4f2b6585d460e4"
                        },
                        {
                            "id":  "network",
                            "name":  "Network",
                            "description":  "Computers and shares of the local network in the drive bar",
                            "asset":  "extensions/network/releases/network-win-x64.zip",
-                           "size":  110100,
-                           "sha256":  "c2cb100e74c4297b5edd438e99875657c2354c80816818e5a43c65e012106e48"
+                           "size":  110099,
+                           "sha256":  "82e16fd9aa080028c8f83d545257ee2ac0d770ccb4d23a1610ce2ebe80a6465d"
                        },
                        {
                            "id":  "recovery",
                            "name":  "Recovery",
                            "description":  "Deleted files and lost partitions from a drive",
                            "asset":  "extensions/recovery/releases/recovery-win-x64.zip",
-                           "size":  1231763,
-                           "sha256":  "5fcd4db65ca880d905906a94f1868a8e79022e2ab563fbcd743f1e566ac6fb40"
+                           "size":  1231764,
+                           "sha256":  "015fbdceb30a97bbd5e82663e3f4055a40c84ad8b6a780565ec687de0515df1c"
                        },
                        {
                            "id":  "remote",
                            "name":  "Remote connections",
                            "description":  "FTP, FTPS, SFTP, SCP, S3 and WebDAV in the panels; URL download",
                            "asset":  "extensions/remote/releases/remote-win-x64.zip",
-                           "size":  2320757,
-                           "sha256":  "016fc8ec31bf736a6e744594d9d9c9b09f132217799cd57cad118df686d172e8"
+                           "size":  2320759,
+                           "sha256":  "61457a06153e1d2cdb09ccfa2acfe081a39caeada2011632f94d9c32b5601ec8"
                        },
                        {
                            "id":  "sockets",
@@ -140,15 +140,15 @@
                            "description":  "TCP/TLS, UDP, MQTT and DNS; for network testing",
                            "asset":  "extensions/sockets/releases/sockets-win-x64.zip",
                            "size":  381065,
-                           "sha256":  "f8a1e719e8a355fce8c290a9225222c16ad2b252b7cb3cb2e4ebce83f2072545"
+                           "sha256":  "850ed86b3ebe785f26a1feaea23b1439824374b6bf377d5fc456d9c294cb142a"
                        },
                        {
                            "id":  "websocket",
                            "name":  "WebSocket",
                            "description":  "WebSocket client and server, Socket.IO; for network testing",
                            "asset":  "extensions/websocket/releases/websocket-win-x64.zip",
-                           "size":  367692,
-                           "sha256":  "385bf81b6d6fe76fa55d5059084bd82c0ef8cf029d0030c464c081e69e993e3d"
+                           "size":  367693,
+                           "sha256":  "5dc930e9734848dc32609c8b42b5aca4a2867fae2ec7fb101923a41ee4d38570"
                        }
                    ]
 }

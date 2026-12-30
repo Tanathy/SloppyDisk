@@ -1,5 +1,11 @@
 # Release notes
 
+## 0.96b
+
+2026-12-30
+
+- Ko-fi button with its cup on the About page.
+
 ## 0.96a
 
 2026-12-30

@@ -437,6 +437,7 @@ pref_about = Σχετικά
 about_version = Έκδοση
 about_author = Δημιουργός
 about_donate = Στήριξε
+about_donate_text = Αν σου αρέσει η δουλειά μου και σου φάνηκε χρήσιμη, μπορείς να με κεράσεις έναν καφέ.
 about_licenses = Άδειες χρήσης
 ext_check = Έλεγχος
 ext_checking = Έλεγχος…

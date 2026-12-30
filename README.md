@@ -69,7 +69,7 @@ Developed and vibed by Tanathy, with Roxxy and Claude.
 | | x86-64 | ARM64 |
 | --- | --- | --- |
 | Portable, updates itself | [tar.gz](releases/linux-x64/sloppydisk-linux-x64.tar.gz) | [tar.gz](releases/linux-arm64/sloppydisk-linux-arm64.tar.gz) |
-| Debian, Ubuntu | [deb](releases/linux-x64/sloppydisk_0.96a_amd64.deb) | [deb](releases/linux-arm64/sloppydisk_0.96a_arm64.deb) |
+| Debian, Ubuntu | [deb](releases/linux-x64/sloppydisk_0.96b_amd64.deb) | [deb](releases/linux-arm64/sloppydisk_0.96b_arm64.deb) |
 
 The portable one needs `curl`, OpenSSL (3 or 1.1.1) and `libxkbcommon`. Saved passwords need a master password on Linux, and files cannot be dragged out of the window there yet.
 
@@ -77,4 +77,6 @@ The portable one needs `curl`, OpenSSL (3 or 1.1.1) and `libxkbcommon`. Saved pa
 
 ## Donation
 
-Sloppy Disk is free. If you find it useful, you can support its development on [Ko-fi](https://ko-fi.com/tanathy).
+If you like my work and it was of use to you, you can buy me a coffee.
+
+[<img src="source/src/icons/kofi.png" width="48" alt="Ko-fi">](https://ko-fi.com/tanathy)

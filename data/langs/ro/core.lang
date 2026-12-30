@@ -437,6 +437,7 @@ pref_about = Despre
 about_version = Versiune
 about_author = Creat de
 about_donate = Susține
+about_donate_text = Dacă îți place munca mea și ți-a fost de folos, îmi poți face cinste cu o cafea.
 about_licenses = Licențe
 ext_check = Verifică
 ext_checking = Se verifică…

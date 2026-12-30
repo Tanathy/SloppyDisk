@@ -3254,9 +3254,10 @@ impl App {
                             ui.form_row(tr("about_version"), LW, |ui| look::value(ui, util::VERSION));
                             ui.form_row(tr("about_author"), LW, |ui| look::value(ui, util::AUTHOR));
                             ui.form_row(tr("about_donate"), LW, |ui| {
-                                if ui.button("Ko-fi").clicked {
+                                if ui.image_button(kofi(), 24.0, "Ko-fi").clicked {
                                     link = Some(util::DONATE_URL.into());
                                 }
+                                ui.label_wrapped(tr("about_donate_text"));
                             });
                             // A packaged installation is updated by the system.
                             if !util::packaged() {
@@ -5133,6 +5134,19 @@ mod find_and_bar_tests {
         for part in ["OpenSSL", "Inter (font)", "Material Symbols (icons)", "Rust standard library"] {
             assert!(text.contains(part), "{part}");
         }
+    }
+
+    #[test]
+    fn the_about_page_opens_ko_fi() {
+        let mut h = guirust::testing::Harness::new(App::new(), (1280.0, 820.0));
+        h.step();
+        h.app.prefs_open = true;
+        h.app.prefs_tab = ABOUT_TAB;
+        let size = (760.0, 600.0);
+        let at = h.viewport_text_rects("prefs", size, "Ko-fi")[0];
+        // On the cup, left of the text.
+        h.viewport_click("prefs", size, guirust::geom::pos(at.left() - 18.0, at.center().y));
+        assert_eq!(util::OPENED.take(), Some(PathBuf::from(util::DONATE_URL)));
     }
 
     #[test]

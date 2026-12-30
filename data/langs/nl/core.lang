@@ -437,6 +437,7 @@ pref_about = Over
 about_version = Versie
 about_author = Gemaakt door
 about_donate = Steunen
+about_donate_text = Als je mijn werk leuk vindt en er iets aan had, kun je me op een koffie trakteren.
 about_licenses = Licenties
 ext_check = Controleren
 ext_checking = Bezig met controleren…

@@ -1,16 +1,16 @@
 {
  "name": "Sloppy Disk",
- "version": "0.96a",
+ "version": "0.96b",
  "platform": "linux-x64",
  "exe": {
   "asset": "releases/linux-x64/sloppydisk-linux-x64.tar.gz",
-  "size": 2574119,
-  "sha256": "6c2a437208e14fbc6a2146a7ed92d69c4d83413fdd12dbda902d924f1d53730f"
+  "size": 2583357,
+  "sha256": "ff2880e691d25e9f005789f4278573e73dc5a8944cfd7fbe37392bf2c01011e6"
  },
  "data": {
   "asset": "data/releases/data.tar.gz",
-  "size": 198652,
-  "sha256": "7cd4b1549b986fd7d54007c9d523640985e5ed463b8382b3e511012cc139ca8e"
+  "size": 200033,
+  "sha256": "d74e4e6961d976ad1e73af63305337aef5d31d6d89c15e3d1d7ef50ac8d9fdb5"
  },
  "extensions": [
   {

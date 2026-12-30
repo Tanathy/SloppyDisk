@@ -437,6 +437,7 @@ pref_about = O programu
 about_version = Različica
 about_author = Avtor
 about_donate = Podpri
+about_donate_text = Če ti je moje delo všeč in ti je koristilo, me lahko povabiš na kavo.
 about_licenses = Licence
 ext_check = Preveri
 ext_checking = Preverjanje…
