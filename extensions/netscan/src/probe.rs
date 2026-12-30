@@ -292,8 +292,7 @@ fn get(ip: Ipv4Addr, port: u16, tls: bool, path: &str) -> Option<Reply> {
     tcp.set_write_timeout(Some(Duration::from_millis(1500))).ok()?;
     let mut s: Box<dyn Stream> = if tls {
         let cfg = sc_net::tls::client_config(false, &[b"http/1.1"]).ok()?;
-        let conn = rustls::ClientConnection::new(cfg, sc_net::tls::server_name(&ip.to_string()).ok()?).ok()?;
-        Box::new(rustls::StreamOwned::new(conn, tcp))
+        Box::new(sc_net::tls::Stream::connect(&cfg, &ip.to_string(), tcp).ok()?)
     } else {
         Box::new(tcp)
     };

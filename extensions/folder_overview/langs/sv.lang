@@ -1,5 +1,5 @@
 folder_overview = Mappöversikt
-folder_overview_desc = En mapps filer efter typ, i snabbvisningen (Ctrl+Q)
+folder_overview_desc = En mapps filer efter typ, i snabbvisningen
 fo_document = Dokument
 fo_text = Text
 fo_image = Bilder

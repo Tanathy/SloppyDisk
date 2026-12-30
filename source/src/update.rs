@@ -5,7 +5,6 @@
 //! (`data/manifest.json`): an update fetches the packages whose hash differs in the repo's.
 
 use sc_base::json::{self, Value};
-use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Mutex;
@@ -459,7 +458,7 @@ fn fetch_zip(src: &Source, p: &Package, dir: &Path) -> Result<(), String> {
     let r = (|| {
         download(&format!("{}{}", src.assets, p.asset), &zip)?;
         let bytes = std::fs::read(&zip).map_err(|e| e.to_string())?;
-        if sha256(&bytes) != p.sha256 {
+        if sha256(&bytes).map_err(|e| e.to_string())? != p.sha256 {
             return Err(format!("{}: checksum mismatch", p.asset));
         }
         let _ = std::fs::remove_dir_all(dir);
@@ -472,8 +471,8 @@ fn fetch_zip(src: &Source, p: &Package, dir: &Path) -> Result<(), String> {
     r
 }
 
-fn sha256(bytes: &[u8]) -> String {
-    Sha256::digest(bytes).iter().map(|b| format!("{b:02x}")).collect()
+fn sha256(bytes: &[u8]) -> std::io::Result<String> {
+    Ok(sc_vault::hex(&sc_crypt::hash(sc_crypt::Kind::Sha256, bytes)?))
 }
 
 fn cache(src: &Source, name: &str) -> PathBuf {
@@ -524,7 +523,7 @@ mod tests {
 
     fn zip(dir: &Path, to: &Path) -> String {
         run("tar", &["-a".as_ref(), "-cf".as_ref(), to.as_os_str(), "-C".as_ref(), dir.as_os_str(), ".".as_ref()]).unwrap();
-        sha256(&std::fs::read(to).unwrap())
+        sha256(&std::fs::read(to).unwrap()).unwrap()
     }
 
     fn files(root: &Path, name: &str, content: &[(&str, &str)]) -> PathBuf {

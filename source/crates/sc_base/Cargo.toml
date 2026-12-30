@@ -3,6 +3,3 @@ name = "sc_base"
 version = "0.1.0"
 edition = "2021"
 description = "Small basics of the app and its extensions: local time, disk space, CRC-32, substring search, regular expressions, JSON, loading libraries"
-
-[target.'cfg(not(windows))'.dependencies]
-libc = "0.2"

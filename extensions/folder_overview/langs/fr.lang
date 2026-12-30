@@ -1,5 +1,5 @@
 folder_overview = Aperçu de dossier
-folder_overview_desc = Fichiers d’un dossier par type, dans l’aperçu rapide (Ctrl+Q)
+folder_overview_desc = Fichiers d’un dossier par type, dans l’aperçu rapide
 fo_document = Documents
 fo_text = Texte
 fo_image = Images

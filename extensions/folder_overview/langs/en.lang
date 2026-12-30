@@ -1,5 +1,5 @@
 folder_overview = Folder overview
-folder_overview_desc = Files of a folder by kind, in the quick view (Ctrl+Q)
+folder_overview_desc = Files of a folder by kind, in the quick view
 fo_document = Documents
 fo_text = Text
 fo_image = Pictures

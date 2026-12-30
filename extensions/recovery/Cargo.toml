@@ -10,11 +10,9 @@ name = "recovery"
 crate-type = ["cdylib"]
 
 [dependencies]
+sc_base = { path = "../../source/crates/sc_base" }
 sc_api = { path = "../../source/crates/sc_api" }
 guirust = { path = "../../../../GUI Systems/RUST GUI" }
-
-[target.'cfg(not(windows))'.dependencies]
-libc = "0.2"
 
 [dev-dependencies]
 sc_net = { path = "../../source/crates/sc_net" }

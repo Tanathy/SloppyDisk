@@ -1,5 +1,5 @@
 folder_overview = Resumen de carpeta
-folder_overview_desc = Los archivos de una carpeta por tipo, en la vista rápida (Ctrl+Q)
+folder_overview_desc = Los archivos de una carpeta por tipo, en la vista rápida
 fo_document = Documentos
 fo_text = Texto
 fo_image = Imágenes

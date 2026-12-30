@@ -1,5 +1,5 @@
 ns_name = Pregled omrežja
-ns_desc = Zemljevid krajevnega omrežja z imenom, izdelovalcem in storitvami vsake naprave; ping in poizvedbe DNS.
+ns_desc = Zemljevid krajevnega omrežja z imenom, izdelovalcem in storitvami vsake naprave; ping in poizvedbe DNS
 ns_open = Pregled omrežja
 ns_title = Omrežje
 ns_tab_scan = Omrežje

@@ -1,5 +1,5 @@
 md_name = Metadáta súborov
-md_desc = Údaje uložené v súboroch pre stĺpce zoznamu: fotografie (EXIF), zvuk, video, dokumenty, podpis a hlavička programov, práva (pravé tlačidlo na hlavičke stĺpca).
+md_desc = Údaje uložené v súboroch pre stĺpce zoznamu: fotografie (EXIF), zvuk, video, dokumenty, podpis a hlavička programov, práva
 md_dimensions = Rozmery
 md_camera = Fotoaparát
 md_taken = Nasnímané
@@ -48,4 +48,4 @@ md_g_message = Správa
 md_g_calendar = Kalendár
 md_g_program = Program
 md_g_file = Súbor
-md_desc_linux = Údaje uložené v súboroch pre stĺpce zoznamu: fotografie (EXIF), zvuk, hlavička programov, práva (pravé tlačidlo na hlavičke stĺpca).
+md_desc_linux = Údaje uložené v súboroch pre stĺpce zoznamu: fotografie (EXIF), zvuk, hlavička programov, práva

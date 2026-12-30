@@ -1,5 +1,5 @@
 ns_name = Netværksscanning
-ns_desc = Kort over det lokale netværk med hver enheds navn, producent og tjenester; ping og DNS-opslag.
+ns_desc = Kort over det lokale netværk med hver enheds navn, producent og tjenester; ping og DNS-opslag
 ns_open = Netværksscanning
 ns_title = Netværk
 ns_tab_scan = Netværk

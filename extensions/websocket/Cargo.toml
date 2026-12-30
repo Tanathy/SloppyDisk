@@ -14,4 +14,4 @@ sc_api = { path = "../../source/crates/sc_api" }
 sc_net = { path = "../../source/crates/sc_net" }
 guirust = { path = "../../../../GUI Systems/RUST GUI" }
 # The handshake answers with a SHA-1 of the key.
-sha1 = "0.10"
+sc_crypt = { path = "../../source/crates/sc_crypt" }

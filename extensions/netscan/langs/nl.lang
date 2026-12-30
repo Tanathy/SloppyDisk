@@ -1,5 +1,5 @@
 ns_name = Netwerkscan
-ns_desc = Kaart van het lokale netwerk met naam, fabrikant en diensten van elk apparaat; ping en DNS-opzoeking.
+ns_desc = Kaart van het lokale netwerk met naam, fabrikant en diensten van elk apparaat; ping en DNS-opzoeking
 ns_open = Netwerkscan
 ns_title = Netwerk
 ns_tab_scan = Netwerk

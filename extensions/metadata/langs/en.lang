@@ -1,5 +1,5 @@
 md_name = File metadata
-md_desc = What is written inside files, for the list's columns: photos (EXIF), sound, video, documents, signature and header of programs, rights (right-click the column header).
+md_desc = What is written inside files, for the list's columns: photos (EXIF), sound, video, documents, signature and header of programs, rights
 md_dimensions = Dimensions
 md_camera = Camera
 md_taken = Taken
@@ -48,4 +48,4 @@ md_g_message = Message
 md_g_calendar = Calendar
 md_g_program = Program
 md_g_file = File
-md_desc_linux = What is written inside files, for the list's columns: photos (EXIF), sound, header of programs, rights (right-click the column header).
+md_desc_linux = What is written inside files, for the list's columns: photos (EXIF), sound, header of programs, rights

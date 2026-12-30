@@ -1,5 +1,19 @@
 # Release notes
 
+## 0.96a
+
+2026-12-30
+
+- Encryption, hashes and TLS come from the system: CNG and SChannel on Windows, OpenSSL on Linux. Certificates are checked by the system too, on Windows with revocation.
+- Linux: OpenSSL 3 or 1.1.1 is required.
+- SFTP and SCP still bring their own OpenSSL.
+- The licence file is a third of its former size.
+- The list sorts by metadata columns too, by value: sizes, dates and numbers in their own order. Files without a value stay at the end.
+- Text typed right after F7 is no longer lost.
+- The question at closing counts every unfinished task and says how many wait for a decision.
+- Long tab titles of the third column wrap onto more lines.
+- Columns that stay empty in a list, such as Servers, are not shown.
+
 ## 0.95b
 
 2026-12-30

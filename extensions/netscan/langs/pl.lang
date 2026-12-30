@@ -1,5 +1,5 @@
 ns_name = Skan sieci
-ns_desc = Mapa sieci lokalnej z nazwą, producentem i usługami każdego urządzenia; ping i zapytania DNS.
+ns_desc = Mapa sieci lokalnej z nazwą, producentem i usługami każdego urządzenia; ping i zapytania DNS
 ns_open = Skan sieci
 ns_title = Sieć
 ns_tab_scan = Sieć

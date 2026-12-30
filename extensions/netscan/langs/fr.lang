@@ -1,5 +1,5 @@
 ns_name = Analyse réseau
-ns_desc = Carte du réseau local avec le nom, le fabricant et les services de chaque appareil ; ping et résolution DNS.
+ns_desc = Carte du réseau local avec le nom, le fabricant et les services de chaque appareil ; ping et résolution DNS
 ns_open = Analyse réseau
 ns_title = Réseau
 ns_tab_scan = Réseau

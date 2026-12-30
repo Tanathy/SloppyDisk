@@ -104,10 +104,9 @@ fn offset_at(secs: i64) -> i32 {
 /// Seconds ahead of UTC at a time; 0 where the system has no answer.
 #[cfg(not(windows))]
 fn offset_at(secs: i64) -> i32 {
-    // SAFETY: a plain structure (its text pointer may be null), filled by the call.
-    let mut l: libc::tm = unsafe { std::mem::zeroed() };
+    let mut l = crate::sys::tm::zeroed();
     // SAFETY: valid pointers.
-    if unsafe { libc::localtime_r(&secs, &mut l) }.is_null() { 0 } else { l.tm_gmtoff as i32 }
+    if unsafe { crate::sys::localtime_r(&secs, &mut l) }.is_null() { 0 } else { l.tm_gmtoff as i32 }
 }
 
 impl Local {

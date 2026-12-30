@@ -185,6 +185,28 @@ impl Variant {
         self.kind == 0
     }
 
+    /// A single number, yes/no or date; a date as seconds since 1970.
+    pub fn number(&self) -> Option<f64> {
+        let b = self.value[0] as u64;
+        Some(match self.kind {
+            2 => b as i16 as f64,
+            3 | 22 => b as i32 as f64,
+            4 => f32::from_bits(b as u32) as f64,
+            5 => f64::from_bits(b),
+            // True is -1.
+            11 => f64::from(b as u16 != 0),
+            16 => b as i8 as f64,
+            17 => b as u8 as f64,
+            18 => b as u16 as f64,
+            19 | 23 => b as u32 as f64,
+            20 => b as i64 as f64,
+            21 => b as f64,
+            // FILETIME: 100 ns since 1601.
+            64 => b as f64 / 1e7 - 11_644_473_600.0,
+            _ => return None,
+        })
+    }
+
     /// A string (VT_LPWSTR) that stays the caller's; `f` gets to see it.
     pub fn with_text<R>(s: &str, f: impl FnOnce(&Variant) -> R) -> R {
         let text = wide(s);
@@ -327,6 +349,11 @@ mod tests {
         // SAFETY: plain bytes.
         let b: [u8; 16] = unsafe { std::mem::transmute(ID) };
         assert_eq!(b, [0x58, 0xd5, 0x79, 0x6f, 0x96, 0x3e, 0x49, 0x45, 0xa1, 0xd1, 0x7d, 0x75, 0xd2, 0x28, 0x88, 0x14]);
+        for (kind, bits, n) in [(2, 0xFFFF, Some(-1.0)), (19, 0xFFFF_FFFF, Some(4_294_967_295.0)), (5, 1.5f64.to_bits(), Some(1.5)), (11, 0xFFFF, Some(1.0)), (64, 116_444_736_010_000_000, Some(1.0)), (0x1013, 1, None)] {
+            let mut v = std::mem::ManuallyDrop::new(Variant { kind, ..Variant::default() });
+            v.value[0] = bits as usize;
+            assert_eq!(v.number(), n, "{kind}");
+        }
         assert_eq!((size_of::<Key>(), size_of::<Variant>()), (20, 8 + 2 * size_of::<usize>().max(8)));
     }
 }

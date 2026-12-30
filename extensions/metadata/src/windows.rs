@@ -1,7 +1,7 @@
 //! What Windows itself says of a file: its rights, its signature, its property system.
 
-use crate::{access, props, sign, Fields, OWN, PROGRAMS, R};
-use sc_api::{tr, Field};
+use crate::{access, pixels, props, sign, Fields, OWN, PROGRAMS, R};
+use sc_api::{tr, Field, Value};
 use std::fs::File;
 use std::path::Path;
 
@@ -51,25 +51,30 @@ pub fn values(file: &Path, ext: &str, want: &[String], f: &mut Fields) {
 /// The properties of Windows: those asked for, and those that fill in for a field of
 /// ours the file's own reader did not find.
 fn properties(file: &Path, want: &[String], f: &mut Fields) {
-    let missing: Vec<_> = OWN.iter().filter(|o| !o.2.is_empty() && (want.is_empty() || want.iter().any(|w| w == o.0)) && !f.0.iter().any(|v| v.0 == o.0)).collect();
+    let missing: Vec<_> = OWN.iter().filter(|o| !o.2.is_empty() && (want.is_empty() || want.iter().any(|w| w == o.0)) && !f.0.iter().any(|v| v.key == o.0)).collect();
     let used = |p: &props::Prop| missing.iter().any(|o| o.2.contains(&p.name.as_str()));
     let pick: Vec<&props::Prop> = props::all().iter().filter(|p| used(p) || if want.is_empty() { props::telling(&p.name) } else { want.contains(&p.name) }).collect();
     if pick.is_empty() {
         return;
     }
     let vals = props::read(file, &pick);
-    let get = |k: &str| vals.iter().find(|v| v.0 == k).map(|v| v.1.as_str());
+    let get = |k: &str| vals.iter().find(|v| v.0 == k).map(|v| (v.1.as_str(), v.2));
     for o in &missing {
         match o.0 {
             "md_dimensions" => {
-                let video = get("System.Video.FrameWidth").zip(get("System.Video.FrameHeight")).map(|(w, h)| format!("{w} × {h}"));
-                f.put(o.0, video.or(get("System.Image.Dimensions").map(|d| d.replace(" x ", " × "))).unwrap_or_default());
+                let video = get("System.Video.FrameWidth").zip(get("System.Video.FrameHeight")).map(|((w, _), (h, _))| format!("{w} × {h}"));
+                let text = video.or(get("System.Image.Dimensions").map(|d| d.0.replace(" x ", " × "))).unwrap_or_default();
+                f.sorted(o.0, &text, pixels(&text));
             }
-            _ => f.put(o.0, o.2.first().and_then(|k| get(k)).unwrap_or_default()),
+            _ => {
+                if let Some((text, order)) = o.2.first().and_then(|k| get(k)) {
+                    f.sorted(o.0, text, order);
+                }
+            }
         }
     }
     let ours = |k: &str| OWN.iter().any(|o| o.2.contains(&k));
-    f.0.extend(vals.into_iter().filter(|v| !ours(v.0)).map(|(k, v)| (k.to_string(), v)));
+    f.0.extend(vals.into_iter().filter(|v| !ours(v.0)).map(|(k, text, order)| Value { key: k.into(), text, order }));
 }
 
 #[cfg(test)]

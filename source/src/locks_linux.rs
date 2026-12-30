@@ -37,7 +37,7 @@ pub fn programs(path: &Path, known: &[super::Program]) -> Vec<super::Program> {
         let p = known.iter().find(|k| k.processes.contains(&x)).cloned().unwrap_or_else(|| {
             let dir = Path::new("/proc").join(x.pid.to_string());
             // SAFETY: no arguments, never fails.
-            let own = std::fs::metadata(&dir).is_ok_and(|m| m.uid() == unsafe { libc::geteuid() });
+            let own = std::fs::metadata(&dir).is_ok_and(|m| m.uid() == unsafe { sc_base::sys::geteuid() });
             super::Program { name: std::fs::read_to_string(dir.join("comm")).unwrap_or_default().trim().into(), closable: own, processes: Vec::new() }
         });
         super::merge(&mut out, vec![super::Program { processes: vec![x], ..p }]);
@@ -50,7 +50,7 @@ pub fn close(p: &super::Program) -> io::Result<()> {
     let alive = |x: &&Process| process(x.pid) == Some(**x) && !ended(x.pid);
     for x in p.processes.iter().filter(alive) {
         // SAFETY: a signal to a process whose start time was just checked.
-        if unsafe { libc::kill(x.pid as i32, libc::SIGTERM) } != 0 {
+        if unsafe { sc_base::sys::kill(x.pid as i32, sc_base::sys::SIGTERM) } != 0 {
             return Err(io::Error::last_os_error());
         }
     }

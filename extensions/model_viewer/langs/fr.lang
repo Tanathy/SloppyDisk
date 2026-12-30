@@ -1,5 +1,5 @@
 model_viewer = Visionneuse de modèles 3D
-model_viewer_desc = Modèles 3D dans l’aperçu rapide (F3, Ctrl+Q)
+model_viewer_desc = Modèles 3D dans l’aperçu rapide
 model_bad = Endommagé ou pas un modèle 3D
 model_empty = Rien à afficher dans le modèle
 model_too_large = Le modèle est trop grand pour l’aperçu rapide

@@ -1,5 +1,5 @@
 net_name = Síť
-net_desc = Prochází připojené jednotky, síťová umístění, počítače a jejich sdílené složky.
+net_desc = Prochází připojené jednotky, síťová umístění, počítače a jejich sdílené složky
 net_open = Okolní síť
 net_root_label = Síť
 net_login_title = Přihlášení: {0}

@@ -720,12 +720,11 @@ pub(super) fn rgb(y: u8, cb: u8, cr: u8) -> [u8; 3] {
 }
 
 fn rgb_row(y: &[u8], cb: &[u8], cr: &[u8], out: &mut [[u8; 3]]) {
-    let mut done = 0;
     #[cfg(target_arch = "x86_64")]
-    if std::arch::is_x86_feature_detected!("avx2") {
-        // SAFETY: the processor has it.
-        done = unsafe { super::avx2::rgb(y, cb, cr, out) };
-    }
+    // SAFETY: the processor has it.
+    let done = if std::arch::is_x86_feature_detected!("avx2") { unsafe { super::avx2::rgb(y, cb, cr, out) } } else { 0 };
+    #[cfg(not(target_arch = "x86_64"))]
+    let done = 0;
     for (o, ((y, cb), cr)) in out[done..].iter_mut().zip(y[done..].iter().zip(&cb[done..]).zip(&cr[done..])) {
         *o = rgb(*y, *cb, *cr);
     }

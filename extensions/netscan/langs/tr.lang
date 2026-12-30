@@ -1,5 +1,5 @@
 ns_name = Ağ taraması
-ns_desc = Her aygıtın adı, üreticisi ve hizmetleriyle yerel ağın haritası; ping ve DNS sorgusu.
+ns_desc = Her aygıtın adı, üreticisi ve hizmetleriyle yerel ağın haritası; ping ve DNS sorgusu
 ns_open = Ağ taraması
 ns_title = Ağ
 ns_tab_scan = Ağ

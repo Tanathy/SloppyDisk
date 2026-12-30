@@ -1,5 +1,5 @@
 model_viewer = 3D-modelviewer
-model_viewer_desc = 3D-modellen in de snelweergave (F3, Ctrl+Q)
+model_viewer_desc = 3D-modellen in de snelweergave
 model_bad = Beschadigd of geen 3D-model
 model_empty = Niets om te tonen in het model
 model_too_large = Het model is te groot voor de snelweergave

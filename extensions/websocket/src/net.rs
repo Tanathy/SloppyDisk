@@ -170,7 +170,7 @@ fn run_client(o: &ClientOpts, log: &Log, rx: &Receiver<Cmd>, hex: &AtomicBool, o
     let tls = if url.tls() { Some(sc_net::tls::client_config(o.verify, &[b"http/1.1"]).map_err(|e| e.to_string())?) } else { None };
     let mut stream = http::dial(&url, None, tls, HANDSHAKE, None).map_err(|e| e.to_string())?;
     if let Some(t) = stream.tls() {
-        log.push(Dir::Info, "", format!("TLS: {}", sc_net::tls::describe(t)));
+        log.push(Dir::Info, "", format!("TLS: {}", t.describe()));
     }
     stream.set_limit(Some(HANDSHAKE));
     let (mut ws, head) = ws::connect(stream, &url, &headers)?;

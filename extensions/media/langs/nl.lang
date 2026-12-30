@@ -1,5 +1,5 @@
 media = Mediaspeler
-media_desc = Video en audio in de snelle weergave (Ctrl+Q)
+media_desc = Video en audio in de snelle weergave
 media_start = Geopend bestand
 media_first = Eerste beeld, gepauzeerd
 media_play = Speelt af

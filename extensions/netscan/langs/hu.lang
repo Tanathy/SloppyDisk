@@ -1,5 +1,5 @@
 ns_name = Hálózati felderítés
-ns_desc = A helyi hálózat térképe az eszközök nevével, gyártójával és szolgáltatásaival; ping és DNS-lekérdezés.
+ns_desc = A helyi hálózat térképe az eszközök nevével, gyártójával és szolgáltatásaival; ping és DNS-lekérdezés
 ns_open = Hálózati felderítés
 ns_title = Hálózat
 ns_tab_scan = Hálózat

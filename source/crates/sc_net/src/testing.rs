@@ -60,7 +60,6 @@ fn lay() -> sc_api::Layout {
         col_date: 120.0,
         col_attr: 40.0,
         button_height: 26.0,
-        toolbar_height: 44.0,
         dir_brackets: true,
         size_bytes: false,
         crumb_arrow: 0.0,

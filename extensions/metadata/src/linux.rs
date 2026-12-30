@@ -3,6 +3,7 @@
 
 use crate::{be16, be32, head, vorbis, Fields, R};
 use sc_api::Field;
+use sc_base::sys;
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::ffi::{CStr, CString};
@@ -36,8 +37,8 @@ pub fn access(file: &Path, wants: &dyn Fn(&str) -> bool, f: &mut Fields) {
     }
     if wants("md_rights") {
         // SAFETY: a NUL-terminated path.
-        let may = |m| unsafe { libc::access(path.as_ptr(), m) } == 0;
-        f.put("md_rights", [(libc::R_OK, 'r'), (libc::W_OK, 'w'), (libc::X_OK, 'x')].map(|(m, c)| if may(m) { c } else { '-' }).iter().collect::<String>());
+        let may = |m| unsafe { sys::access(path.as_ptr(), m) } == 0;
+        f.put("md_rights", [(sys::R_OK, 'r'), (sys::W_OK, 'w'), (sys::X_OK, 'x')].map(|(m, c)| if may(m) { c } else { '-' }).iter().collect::<String>());
     }
     if wants("md_acl") {
         if let Ok(m) = std::fs::metadata(file) {
@@ -62,7 +63,7 @@ fn mode(m: u32) -> String {
 fn attr(path: &CStr, name: &CStr) -> Option<String> {
     let mut b = vec![0u8; 4096];
     // SAFETY: writes at most the buffer's length.
-    let n = unsafe { libc::getxattr(path.as_ptr(), name.as_ptr(), b.as_mut_ptr().cast(), b.len()) };
+    let n = unsafe { sys::getxattr(path.as_ptr(), name.as_ptr(), b.as_mut_ptr().cast(), b.len()) };
     b.truncate(usize::try_from(n).ok()?);
     Some(String::from_utf8_lossy(&b).into_owned())
 }
@@ -79,12 +80,12 @@ fn name(id: u32, group: bool) -> String {
     // SAFETY: the records point into `buf`, which outlives them; read only when found.
     let found = unsafe {
         if group {
-            let (mut r, mut out) = (std::mem::zeroed::<libc::group>(), std::ptr::null_mut());
-            libc::getgrgid_r(id, &mut r, p, len, &mut out);
+            let (mut r, mut out) = (sys::group::zeroed(), std::ptr::null_mut());
+            sys::getgrgid_r(id, &mut r, p, len, &mut out);
             (!out.is_null()).then(|| CStr::from_ptr(r.gr_name).to_string_lossy().into_owned())
         } else {
-            let (mut r, mut out) = (std::mem::zeroed::<libc::passwd>(), std::ptr::null_mut());
-            libc::getpwuid_r(id, &mut r, p, len, &mut out);
+            let (mut r, mut out) = (sys::passwd::zeroed(), std::ptr::null_mut());
+            sys::getpwuid_r(id, &mut r, p, len, &mut out);
             (!out.is_null()).then(|| CStr::from_ptr(r.pw_name).to_string_lossy().into_owned())
         }
     };
@@ -125,7 +126,7 @@ pub fn content(ext: &str, h: &mut File, f: &mut Fields) -> R<()> {
     match ext {
         "gif" | "bmp" | "webp" => {
             if let Some((w, hh)) = size(&head(h, 32)?) {
-                f.put("md_dimensions", format!("{w} × {hh}"));
+                f.size(w, hh);
             }
         }
         "ogg" | "oga" | "opus" | "ogv" => ogg(&head(h, 1 << 20)?, f),
@@ -258,13 +259,19 @@ mod tests {
     }
 
     #[test]
+    fn owners_have_names() {
+        assert_eq!([name(0, false), name(0, true)], ["root", "root"]);
+        assert_eq!([name(4_000_000_123, false), name(4_000_000_123, true)], ["4000000123", "4000000123"]);
+    }
+
+    #[test]
     fn where_a_download_came_from() {
         test_host();
         let file = std::env::temp_dir().join(format!("sc_md_src_{}", std::process::id()));
         std::fs::write(&file, "text").unwrap();
         let (p, url) = (CString::new(file.as_os_str().as_bytes()).unwrap(), b"https://example.com/a.txt");
         // SAFETY: live, sized arguments.
-        let set = unsafe { libc::setxattr(p.as_ptr(), c"user.xdg.origin.url".as_ptr(), url.as_ptr().cast(), url.len(), 0) } == 0;
+        let set = unsafe { sys::setxattr(p.as_ptr(), c"user.xdg.origin.url".as_ptr(), url.as_ptr().cast(), url.len(), 0) } == 0;
         let f = Fields(Metadata.metadata(&file, &["md_source".to_string()]));
         std::fs::remove_file(&file).unwrap();
         // Not every file system keeps attributes.

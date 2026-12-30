@@ -1,5 +1,5 @@
 model_viewer = 3D modell néző
-model_viewer_desc = 3D modellek a gyorsnézetben (F3, Ctrl+Q)
+model_viewer_desc = 3D modellek a gyorsnézetben
 model_bad = Sérült, vagy nem 3D modell
 model_empty = A modellben nincs megjeleníthető alakzat
 model_too_large = A modell túl nagy a gyorsnézethez

@@ -37,7 +37,7 @@ pub fn split_host(s: &str) -> Option<(String, u16)> {
 
 pub enum Stream {
     Plain(TcpStream),
-    Tls(Box<rustls::StreamOwned<rustls::ClientConnection, TcpStream>>),
+    Tls(Box<sc_net::tls::Stream<TcpStream>>),
 }
 
 impl Read for Stream {
@@ -72,20 +72,16 @@ pub fn connect(host: &str, port: u16, tls: Option<bool>, alpn: &[&[u8]], log: &L
     let _ = tcp.set_nodelay(true);
     let Some(verify) = tls else { return Ok(Stream::Plain(tcp)) };
     let cfg = sc_net::tls::client_config(verify, alpn)?;
-    let conn = rustls::ClientConnection::new(cfg, sc_net::tls::server_name(host)?).map_err(io::Error::other)?;
-    let mut s = rustls::StreamOwned::new(conn, tcp);
-    s.sock.set_read_timeout(Some(CONNECT))?;
-    while s.conn.is_handshaking() {
-        s.conn.complete_io(&mut s.sock)?;
-    }
-    log.push(Dir::Info, "", sc_net::tls::describe(&s.conn));
+    tcp.set_read_timeout(Some(CONNECT))?;
+    let s = sc_net::tls::Stream::connect(&cfg, host, tcp)?;
+    log.push(Dir::Info, "", s.session().describe());
     Ok(Stream::Tls(Box::new(s)))
 }
 
 fn set_tick(s: &Stream) {
     let t = match s {
         Stream::Plain(t) => t,
-        Stream::Tls(t) => &t.sock,
+        Stream::Tls(t) => t.sock(),
     };
     let _ = t.set_read_timeout(Some(TICK));
 }
@@ -115,8 +111,7 @@ fn pump(mut s: Stream, rx: &Receiver<Cmd>, log: &Log, peer: &str, hex: &AtomicBo
                 }
                 Ok(Cmd::Close) | Err(TryRecvError::Disconnected) => {
                     if let Stream::Tls(t) = &mut s {
-                        t.conn.send_close_notify();
-                        let _ = t.flush();
+                        let _ = t.close();
                     }
                     log.push(Dir::Info, peer, tr("sk_closed"));
                     return;

@@ -1,5 +1,5 @@
 net_name = Rețea
-net_desc = Răsfoiește unitățile mapate, locațiile din rețea, calculatoarele și partajările lor.
+net_desc = Răsfoiește unitățile mapate, locațiile din rețea, calculatoarele și partajările lor
 net_open = Vecinătatea rețelei
 net_root_label = Rețea
 net_login_title = Autentificare: {0}

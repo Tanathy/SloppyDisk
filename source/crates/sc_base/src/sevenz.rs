@@ -128,7 +128,7 @@ pub trait Opener {
 pub trait Seal {
     fn props(&self) -> Vec<u8>;
     /// Gets a multiple of 16 bytes, one after the other.
-    fn cover(&mut self, b: &mut [u8]);
+    fn cover(&mut self, b: &mut [u8]) -> io::Result<()>;
 }
 
 /// What an unpacking may use.
@@ -714,7 +714,7 @@ impl<W: Write> Out<'_, '_, W> {
     fn cover(&mut self, n: usize) -> io::Result<()> {
         let mut b = std::mem::take(&mut self.held);
         if let Some(s) = &mut self.seal {
-            s.cover(&mut b[..n]);
+            s.cover(&mut b[..n])?;
         }
         self.put(&b[..n])?;
         b.drain(..n);
@@ -995,12 +995,13 @@ mod tests {
         fn props(&self) -> Vec<u8> {
             vec![7, 8]
         }
-        fn cover(&mut self, b: &mut [u8]) {
+        fn cover(&mut self, b: &mut [u8]) -> io::Result<()> {
             assert_eq!(b.len() % 16, 0);
             for b in b {
                 *b ^= self.1 ^ self.2;
                 self.2 = self.2.wrapping_add(1);
             }
+            Ok(())
         }
     }
 

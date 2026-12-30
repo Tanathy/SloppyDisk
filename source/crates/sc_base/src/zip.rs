@@ -384,9 +384,9 @@ impl Read for Checked<'_> {
 pub trait Seal {
     /// What stands before the data.
     fn head(&mut self) -> Vec<u8>;
-    fn cover(&mut self, b: &mut [u8]);
+    fn cover(&mut self, b: &mut [u8]) -> io::Result<()>;
     /// What stands behind it.
-    fn tail(&mut self) -> Vec<u8>;
+    fn tail(&mut self) -> io::Result<Vec<u8>>;
 }
 
 pub struct Meta<'a> {
@@ -423,7 +423,7 @@ impl<W: Write> Write for Out<'_, '_, W> {
             Some(s) => {
                 self.buf.clear();
                 self.buf.extend(b);
-                s.cover(&mut self.buf);
+                s.cover(&mut self.buf)?;
                 self.to.write_all(&self.buf)?;
             }
         }
@@ -520,7 +520,7 @@ impl<W: Write + Seek> Writer<W> {
         }
         packed += out.n;
         if let Some(s) = out.seal.take() {
-            let t = s.tail();
+            let t = s.tail()?;
             self.to.write_all(&t)?;
             packed += t.len() as u64;
         }
@@ -704,11 +704,12 @@ mod tests {
         fn head(&mut self) -> Vec<u8> {
             vec![1; 18]
         }
-        fn cover(&mut self, b: &mut [u8]) {
+        fn cover(&mut self, b: &mut [u8]) -> io::Result<()> {
             b.iter_mut().for_each(|b| *b ^= self.0);
+            Ok(())
         }
-        fn tail(&mut self) -> Vec<u8> {
-            vec![2; 10]
+        fn tail(&mut self) -> io::Result<Vec<u8>> {
+            Ok(vec![2; 10])
         }
     }
 

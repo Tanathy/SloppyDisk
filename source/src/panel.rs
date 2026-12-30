@@ -24,6 +24,8 @@ pub enum SortKey {
     Ext,
     Size,
     Modified,
+    /// A metadata column: `Panel::sort_field`.
+    Field,
     /// Ctrl+F7: the order the file system returned.
     Unsorted,
 }
@@ -106,8 +108,10 @@ enum ColPick {
     Delete(String),
 }
 
+/// What a metadata cell shows, and what it sorts by where that is not the text.
+type MetaVal = (String, Option<f64>);
 /// Values the extensions read from inside the files: lowercase name → key of the field → value.
-type MetaMap = std::collections::HashMap<String, std::collections::HashMap<String, String>>;
+type MetaMap = std::collections::HashMap<String, std::collections::HashMap<String, MetaVal>>;
 /// What a reading (`Panel::read_meta`) has so far; the last one of a discovery has the
 /// fields found and the number of files with each.
 struct MetaPart {
@@ -256,12 +260,18 @@ pub struct Panel {
     pub entries: Entries,
     pub cursor: usize,
     pub sort: SortKey,
+    sort_field: String,
+    /// The values of the sorted metadata column have arrived: the rows get their order
+    /// when no pointer gesture holds a row.
+    resort_due: bool,
     pub asc: bool,
     pub show_hidden: bool,
     /// Ext, Size, Date, Attr widths; 0 = the style's default.
     pub col_w: [f32; 4],
     /// Which of Ext, Size, Date and Attr are shown.
     pub cols: [bool; 4],
+    /// Those no row of an extension's own listing (network, servers) fills: not shown.
+    bare: [bool; 4],
     pub dirs_first: bool,
     pub error: Option<String>,
     /// Open tabs (folder paths); `tab` is the shown one and follows navigation.
@@ -469,13 +479,28 @@ const BRIEF_TURN: f32 = 40.0;
 /// The sort arrow at the right end of a column header, with the gap before it.
 const ARROW_ROOM: f32 = 20.0;
 
+/// A column header; `sorted`: by this column, upwards or not.
+fn head_label(p: &guirust::paint::Painter, r: Rect, label: &str, sorted: Option<bool>, hovered: bool) {
+    let c = theme::p();
+    let col = if sorted.is_some() || hovered { c.text } else { c.text_dim };
+    // Solid arrow at the column's right edge, as the tables have it; the label ends before it.
+    let arrow = Rect::from_min_size(pos((r.right() - ARROW_ROOM + 6.0).round(), (r.center().y - 3.0).round()), vec2(8.0, 6.0));
+    let room = if sorted.is_some() { Rect::from_min_max(r.min, pos(arrow.left() - 6.0, r.bottom())) } else { r };
+    gfx::text_left(&p.with_clip(room), r.left(), r.center().y, label, col);
+    if let Some(asc) = sorted {
+        let (tip, base) = if asc { (arrow.top(), arrow.bottom()) } else { (arrow.bottom(), arrow.top()) };
+        p.convex(vec![pos(arrow.left(), base), pos(arrow.right(), base), pos(arrow.center().x, tip)], col);
+    }
+}
+
 fn sort_slice(entries: &mut [Entry], (key, asc, dirs_first): (SortKey, bool, bool)) {
     let start = usize::from(entries.first().is_some_and(|e| e.is_parent));
     entries[start..].sort_by(|a, b| {
         let dirs = if dirs_first { b.is_dir.cmp(&a.is_dir) } else { std::cmp::Ordering::Equal };
         dirs.then_with(|| {
             let o = match key {
-                SortKey::Name => a.lname.cmp(&b.lname),
+                // A metadata column: `sort_entries` goes on from the names.
+                SortKey::Name | SortKey::Field => a.lname.cmp(&b.lname),
                 SortKey::Ext => a.lext().cmp(b.lext()).then(a.lname.cmp(&b.lname)),
                 SortKey::Size => a.size.cmp(&b.size).then(a.lname.cmp(&b.lname)),
                 SortKey::Modified => a.modified.cmp(&b.modified).then(a.lname.cmp(&b.lname)),
@@ -485,6 +510,46 @@ fn sort_slice(entries: &mut [Entry], (key, asc, dirs_first): (SortKey, bool, boo
             if asc { o } else { o.reverse() }
         })
     });
+}
+
+/// Texts as people order them: any case, numbers inside by their value.
+fn natural(a: &str, b: &str) -> std::cmp::Ordering {
+    use std::cmp::Ordering;
+    let (mut a, mut b) = (a, b);
+    let digits = |s: &str| s.find(|c: char| !c.is_ascii_digit()).unwrap_or(s.len());
+    loop {
+        let (n, m) = (digits(a), digits(b));
+        if n > 0 && m > 0 {
+            let (x, y) = (a[..n].trim_start_matches('0'), b[..m].trim_start_matches('0'));
+            let o = x.len().cmp(&y.len()).then_with(|| x.cmp(y));
+            if o != Ordering::Equal {
+                return o;
+            }
+            (a, b) = (&a[n..], &b[m..]);
+            continue;
+        }
+        let (mut i, mut j) = (a.chars(), b.chars());
+        match (i.next(), j.next()) {
+            (Some(x), Some(y)) => match x.to_lowercase().cmp(y.to_lowercase()) {
+                Ordering::Equal => (a, b) = (i.as_str(), j.as_str()),
+                o => return o,
+            },
+            (x, y) => return x.is_some().cmp(&y.is_some()),
+        }
+    }
+}
+
+/// Order of two metadata values; files without one come last both ways.
+fn by_value(a: Option<&MetaVal>, b: Option<&MetaVal>, asc: bool) -> std::cmp::Ordering {
+    use std::cmp::Ordering;
+    let (Some(a), Some(b)) = (a, b) else { return b.is_some().cmp(&a.is_some()) };
+    let o = match (a.1, b.1) {
+        (Some(x), Some(y)) => x.total_cmp(&y),
+        (None, None) => natural(&a.0, &b.0),
+        // A number the extension could not make out: after the known ones.
+        (x, _) => if x.is_some() { Ordering::Less } else { Ordering::Greater },
+    };
+    if asc { o } else { o.reverse() }
 }
 
 fn parent_entry(parent: &Path, fm: &Fmt) -> Entry {
@@ -564,10 +629,13 @@ impl Panel {
             entries: Default::default(),
             cursor: 0,
             sort: SortKey::Name,
+            sort_field: String::new(),
+            resort_due: false,
             asc: true,
             show_hidden: s.show_hidden,
             col_w: s.col_w,
             cols: s.cols,
+            bare: [false; 4],
             dirs_first: s.dirs_first,
             error: None,
             tabs: vec![PathBuf::new()],
@@ -771,7 +839,10 @@ impl Panel {
             v.push(en);
         }
         self.arc = None;
+        let has = |f: fn(&Entry) -> bool| v.iter().all(|e| e.is_parent) || v.iter().any(|e| !e.is_parent && f(e));
+        let bare = [!has(|e| !e.ext().is_empty()), !has(|e| !e.size_str.is_empty()), !has(|e| !e.date_str.is_empty()), !has(|e| !e.attr.is_empty())];
         self.finish_load(path, v, focus, String::new());
+        self.bare = bare;
         Ok(())
     }
 
@@ -879,13 +950,13 @@ impl Panel {
                 let mut vals = std::collections::HashMap::new();
                 for p in crate::plugin::enabled() {
                     let all = if discover && !dir { p.metadata(&path, &[]) } else { Vec::new() };
-                    all.iter().for_each(|v| *found.entry(v.0.clone()).or_default() += 1);
+                    all.iter().for_each(|v| *found.entry(v.key.clone()).or_default() += 1);
                     let asked = if want.is_empty() { Vec::new() } else { p.metadata(&path, &want) };
-                    for (k, v) in all.into_iter().chain(asked) {
+                    for v in all.into_iter().chain(asked) {
                         // One line a cell.
-                        let v = v.split_whitespace().collect::<Vec<_>>().join(" ");
-                        if !v.is_empty() {
-                            vals.entry(k).or_insert(v);
+                        let text = v.text.split_whitespace().collect::<Vec<_>>().join(" ");
+                        if !text.is_empty() {
+                            vals.entry(v.key).or_insert((text, v.order));
                         }
                     }
                 }
@@ -920,14 +991,25 @@ impl Panel {
             if let Some(found) = part.done {
                 self.meta_busy = false;
                 self.found = found;
+                // Not before: the rows would jump about while the values arrive.
+                self.resort_due = self.sort == SortKey::Field;
             }
             self.meas = None;
+        }
+        if self.resort_due && self.band.is_none() && self.right_hold.is_none() {
+            self.resort_due = false;
+            let seen = (self.top_idx..self.top_idx + self.page_rows().max(1) as usize).contains(&self.cursor);
+            self.resort();
+            self.scroll_to_cursor |= seen && self.cursor > 0;
         }
     }
 
     pub fn set_fields(&mut self, f: Vec<String>) {
         self.fields = f;
         self.meas = None;
+        if self.sort == SortKey::Field && !self.fields.contains(&self.sort_field) {
+            self.set_sort(SortKey::Name);
+        }
         if !self.fields.is_empty() {
             self.set_view(View::Full);
             if self.fields.iter().any(|f| !self.meta_read.contains(f)) {
@@ -946,10 +1028,11 @@ impl Panel {
     }
 
     fn meta_val(&self, e: &Entry, f: &str) -> &str {
-        self.meta.get(&e.lname).and_then(|m| m.get(f)).map_or("", String::as_str)
+        self.meta.get(&e.lname).and_then(|m| m.get(f)).map_or("", |v| v.0.as_str())
     }
 
     fn finish_load(&mut self, path: &Path, mut v: Vec<Entry>, focus: Option<&str>, space: String) {
+        self.bare = [false; 4];
         self.filter_entries(&mut v);
         if let View::Custom(pi) = self.view {
             // The extension's command may be slow: values arrive on a thread.
@@ -1120,7 +1203,38 @@ impl Panel {
     }
 
     pub fn sort_entries(&mut self) {
-        sort_slice(&mut self.entries, (self.sort, self.asc, self.dirs_first));
+        sort_slice(&mut self.entries, (self.sort, self.asc || self.sort == SortKey::Field, self.dirs_first));
+        if self.sort != SortKey::Field {
+            return;
+        }
+        let v = std::mem::take(&mut self.entries.v);
+        let mut v: Vec<(Option<&MetaVal>, Entry)> = v.into_iter().map(|e| (self.meta.get(&e.lname).and_then(|m| m.get(&self.sort_field)), e)).collect();
+        let (start, asc, dirs_first) = (usize::from(v.first().is_some_and(|e| e.1.is_parent)), self.asc, self.dirs_first);
+        // Stable: equal values stay by name.
+        v[start..].sort_by(|a, b| {
+            let dirs = if dirs_first { b.1.is_dir.cmp(&a.1.is_dir) } else { std::cmp::Ordering::Equal };
+            dirs.then_with(|| by_value(a.0, b.0, asc))
+        });
+        self.entries = v.into_iter().map(|e| e.1).collect::<Vec<_>>().into();
+    }
+
+    /// Sorts again, the cursor staying on its file.
+    fn resort(&mut self) {
+        let focus = self.current().map(|e| e.path.clone());
+        self.sort_entries();
+        if let Some(f) = focus {
+            self.cursor = self.entries.iter().position(|e| e.path == f).unwrap_or(0);
+        }
+    }
+
+    /// By a metadata column; by the same one again: the other way round.
+    fn set_sort_field(&mut self, field: &str) {
+        if self.sort_field != field {
+            self.sort_field = field.to_string();
+            // So that `set_sort` starts upwards.
+            self.sort = SortKey::Name;
+        }
+        self.set_sort(SortKey::Field);
     }
 
     pub fn set_sort(&mut self, key: SortKey) {
@@ -1137,11 +1251,7 @@ impl Panel {
             self.sort = key;
             self.asc = true;
         }
-        let focus = self.current().map(|e| e.path.clone());
-        self.sort_entries();
-        if let Some(f) = focus {
-            self.cursor = self.entries.iter().position(|e| e.path == f).unwrap_or(0);
-        }
+        self.resort();
         self.scroll_to_cursor = true;
     }
 
@@ -1954,7 +2064,7 @@ impl Panel {
     /// Whether the column after the name's (0 = extension) is shown. The custom view's
     /// own column stands in the place of Size and the rest.
     fn shown(&self, k: usize) -> bool {
-        self.cols[k] || (k > 0 && matches!(self.view, View::Custom(_)))
+        (self.cols[k] && !self.bare[k]) || (k > 0 && matches!(self.view, View::Custom(_)))
     }
 
     pub fn show_cols(&mut self, cols: [bool; 4]) {
@@ -2034,7 +2144,7 @@ impl Panel {
         self.meta_w = self
             .fields
             .iter()
-            .map(|f| self.entries.iter().map(|e| gfx::width(p, self.meta_val(e, f))).fold(gfx::width(p, &crate::columns::label(f)), f32::max) + pad + 8.0)
+            .map(|f| self.entries.iter().map(|e| gfx::width(p, self.meta_val(e, f))).fold(gfx::width(p, &crate::columns::label(f)) + ARROW_ROOM, f32::max) + pad + 8.0)
             .collect();
     }
 
@@ -2079,6 +2189,11 @@ impl Panel {
     #[cfg(test)]
     pub fn discover(&mut self) {
         self.read_meta(true, self.fields.clone());
+    }
+
+    #[cfg(test)]
+    pub fn meta_settled(&self) -> bool {
+        !self.meta_busy && !self.resort_due
     }
 
     #[cfg(test)]
@@ -2192,12 +2307,20 @@ impl Panel {
         ui.painter().hline(head.left(), head.right(), head.bottom() - 0.5, 1.0, c.cursor_inactive);
         let p = ui.painter().with_clip(vis);
         let mut menu = false;
+        let mut by = None;
         if matches!(self.view, View::Full) {
             for (k, (f, mc)) in self.fields.iter().zip(self.meta_cols(r)).enumerate() {
                 let resp = ui.interact(mc.intersect(vis), ui.make_id(("hdr_meta", id, k)), Sense::CLICK);
                 menu |= resp.secondary_clicked;
-                gfx::text_left(&p.with_clip(mc), mc.left(), r.center().y, &crate::columns::label(f), if resp.hovered { c.text } else { c.text_dim });
+                let on = self.sort == SortKey::Field && self.sort_field == *f;
+                head_label(&p, mc, &crate::columns::label(f), on.then_some(self.asc), resp.hovered);
+                if resp.clicked {
+                    by = Some(f.clone());
+                }
             }
+        }
+        if let Some(f) = by {
+            self.set_sort_field(&f);
         }
         for i in 0..5 {
             if i > 0 && !self.shown(i - 1) {
@@ -2206,15 +2329,7 @@ impl Panel {
             let resp = ui.interact(cols[i].intersect(vis), ui.make_id(("hdr", id, i)), Sense::CLICK);
             menu |= resp.secondary_clicked;
             let on = keys[i] == Some(self.sort);
-            let col = if on || resp.hovered { c.text } else { c.text_dim };
-            // Solid arrow at the column's right edge, as the tables have it; the label ends before it.
-            let arrow = Rect::from_min_size(pos((cols[i].right() - ARROW_ROOM + 6.0).round(), (r.center().y - 3.0).round()), vec2(8.0, 6.0));
-            let label = if on { Rect::from_min_max(cols[i].min, pos(arrow.left() - 6.0, cols[i].bottom())) } else { cols[i] };
-            gfx::text_left(&p.with_clip(label), cols[i].left(), r.center().y, labels[i], col);
-            if on {
-                let (tip, base) = if self.asc { (arrow.top(), arrow.bottom()) } else { (arrow.bottom(), arrow.top()) };
-                p.convex(vec![pos(arrow.left(), base), pos(arrow.right(), base), pos(arrow.center().x, tip)], col);
-            }
+            head_label(&p, cols[i], labels[i], on.then_some(self.asc), resp.hovered);
             if resp.clicked {
                 if let Some(k) = keys[i] {
                     self.set_sort(k);
@@ -2769,6 +2884,39 @@ fn cursor_fill(p: &guirust::paint::Painter, r: Rect, active: bool, base: guirust
 #[cfg(test)]
 mod load_tests {
     use super::*;
+
+    #[test]
+    fn metadata_values_sort_by_what_they_mean() {
+        use std::cmp::Ordering::*;
+        for (a, b, o) in [("track 2", "Track 10", Less), ("a", "B", Less), ("007", "7", Equal), ("x", "x1", Less), ("", "", Equal), ("é2", "é1", Greater)] {
+            assert_eq!(natural(a, b), o, "{a} {b}");
+        }
+        let v = |s: &str, n| (s.to_string(), n);
+        let (small, big, text) = (v("900 × 10", Some(9e3)), v("80 × 800", Some(64e3)), v("?", None));
+        for (asc, o) in [(true, Less), (false, Greater)] {
+            assert_eq!(by_value(Some(&small), Some(&big), asc), o);
+            assert_eq!(by_value(Some(&big), Some(&text), asc), o);
+            assert_eq!(by_value(Some(&small), None, asc), Less, "a file without the value is last both ways");
+            assert_eq!(by_value(None, Some(&small), asc), Greater);
+        }
+        assert_eq!(by_value(None, None, true), Equal);
+    }
+
+    /// A listing of an extension shows only the columns it fills; a folder shows all.
+    #[test]
+    fn columns_nothing_fills_are_not_shown() {
+        let dir = std::env::temp_dir();
+        let mut p = Panel::new(dir.clone(), &crate::settings::Settings::load());
+        let all = p.cols;
+        let shown = |p: &Panel| std::array::from_fn::<_, 4, _>(|k| p.shown(k));
+        let rows = |note: &str, size| Ok(vec![crate::plugin::VEntry { note: note.into(), size, ..crate::plugin::VEntry::folder("New connection...".into(), "x:a".into(), "") }]);
+        p.load_virtual(Path::new("x:"), rows("<HOST>", 0), None).unwrap();
+        assert_eq!(shown(&p), [false, all[1], false, false]);
+        p.load_virtual(Path::new("x:"), Ok(Vec::new()), None).unwrap();
+        assert_eq!(shown(&p), all, "an empty listing keeps its header");
+        p.load(&dir, None).unwrap();
+        assert_eq!(shown(&p), all);
+    }
 
     /// A refresh while a slow first listing is on its way does not drop it.
     #[test]

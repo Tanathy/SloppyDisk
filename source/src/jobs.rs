@@ -1029,7 +1029,11 @@ impl Jobs {
     /// Jobs running or waiting (copy, move, delete, remote, extension jobs).
     /// "Copying file.txt" per job, for the quit warning.
     pub fn labels(&self) -> Vec<String> {
-        self.tasks.iter().map(|t| format!("{} {}", t.title(), t.label)).collect()
+        let ask = |t: &Task| match t.conflicts() {
+            0 => String::new(),
+            n => format!(" ({})", trf("conflicts_decide", &[&n.to_string()])),
+        };
+        self.tasks.iter().map(|t| format!("{} {}{}", t.title(), t.label, ask(t))).collect()
     }
 
     /// Open conflicts of all jobs.

@@ -52,20 +52,20 @@ mod sys {
 
     pub unsafe fn open(name: &OsStr) -> Result<*mut c_void, String> {
         let path = crate::c_path(name).map_err(|e| e.to_string())?;
-        let h = libc::dlopen(path.as_ptr(), libc::RTLD_LAZY | libc::RTLD_LOCAL);
+        let h = crate::sys::dlopen(path.as_ptr(), crate::sys::RTLD_LAZY | crate::sys::RTLD_LOCAL);
         if !h.is_null() {
             return Ok(h);
         }
-        let e = libc::dlerror();
+        let e = crate::sys::dlerror();
         Err(if e.is_null() { name.to_string_lossy().into_owned() } else { CStr::from_ptr(e).to_string_lossy().into_owned() })
     }
 
     pub unsafe fn symbol(h: *mut c_void, name: &CStr) -> *mut c_void {
-        libc::dlsym(h, name.as_ptr())
+        crate::sys::dlsym(h, name.as_ptr())
     }
 
     pub unsafe fn close(h: *mut c_void) {
-        libc::dlclose(h);
+        crate::sys::dlclose(h);
     }
 }
 

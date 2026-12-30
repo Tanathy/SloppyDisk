@@ -1,7 +1,9 @@
 //! Sockets, /proc and the name server itself.
 
 use super::{Adapter, Echo, Rec, KINDS};
-use std::ffi::CStr;
+use sc_base::sys;
+use sc_base::time::Local;
+use std::ffi::{c_char, CStr};
 use std::io::{self, Read, Write};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, TcpStream, UdpSocket};
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
@@ -9,21 +11,15 @@ use std::time::{Duration, Instant};
 
 /// Local wall-clock time: "19:52:10".
 pub fn clock() -> String {
-    // SAFETY: plain out parameters.
-    let t = unsafe {
-        let now = libc::time(std::ptr::null_mut());
-        let mut t: libc::tm = std::mem::zeroed();
-        libc::localtime_r(&now, &mut t);
-        t
-    };
-    format!("{:02}:{:02}:{:02}", t.tm_hour, t.tm_min, t.tm_sec)
+    let t = Local::now();
+    format!("{:02}:{:02}:{:02}", t.hour, t.min, t.sec)
 }
 
 /// IPv4 adapters with an address, without the loopback.
 pub fn adapters() -> Vec<Adapter> {
     let mut list = std::ptr::null_mut();
     // SAFETY: the list is freed below.
-    if unsafe { libc::getifaddrs(&mut list) } != 0 {
+    if unsafe { sys::getifaddrs(&mut list) } != 0 {
         return Vec::new();
     }
     let (mut macs, mut out) = (Vec::new(), Vec::new());
@@ -33,19 +29,19 @@ pub fn adapters() -> Vec<Adapter> {
         unsafe {
             let a = &*p;
             p = a.ifa_next;
-            if a.ifa_addr.is_null() || a.ifa_flags & libc::IFF_LOOPBACK as u32 != 0 || a.ifa_flags & libc::IFF_UP as u32 == 0 {
+            if a.ifa_addr.is_null() || a.ifa_flags & sys::IFF_LOOPBACK != 0 || a.ifa_flags & sys::IFF_UP == 0 {
                 continue;
             }
             let name = CStr::from_ptr(a.ifa_name).to_string_lossy().into_owned();
-            let ip = |s: *const libc::sockaddr| Ipv4Addr::from((*s.cast::<libc::sockaddr_in>()).sin_addr.s_addr.to_ne_bytes());
+            let ip = |s: *const sys::sockaddr| Ipv4Addr::from((*s.cast::<sys::sockaddr_in>()).sin_addr.to_ne_bytes());
             match i32::from((*a.ifa_addr).sa_family) {
-                libc::AF_PACKET => {
-                    let ll = &*a.ifa_addr.cast::<libc::sockaddr_ll>();
+                sys::AF_PACKET => {
+                    let ll = &*a.ifa_addr.cast::<sys::sockaddr_ll>();
                     let mut mac = [0; 6];
                     mac.copy_from_slice(&ll.sll_addr[..6]);
                     macs.push((name, mac, ll.sll_ifindex));
                 }
-                libc::AF_INET => {
+                sys::AF_INET => {
                     let mask = if a.ifa_netmask.is_null() { Ipv4Addr::new(255, 255, 255, 0) } else { ip(a.ifa_netmask) };
                     out.push(Adapter { gateway: gateway(&name), description: name, mac: [0; 6], ip: ip(a.ifa_addr), mask, dhcp: None });
                 }
@@ -54,7 +50,7 @@ pub fn adapters() -> Vec<Adapter> {
         }
     }
     // SAFETY: allocated by getifaddrs.
-    unsafe { libc::freeifaddrs(list) };
+    unsafe { sys::freeifaddrs(list) };
     for a in &mut out {
         if let Some((_, mac, index)) = macs.iter().find(|m| m.0 == a.description) {
             a.mac = *mac;
@@ -83,12 +79,8 @@ fn dhcp(index: i32) -> Option<Ipv4Addr> {
     lease.lines().find_map(|l| l.strip_prefix("SERVER_ADDRESS="))?.parse().ok()
 }
 
-fn address(ip: Ipv4Addr) -> libc::sockaddr_in {
-    // SAFETY: a plain structure, valid when zeroed.
-    let mut sa: libc::sockaddr_in = unsafe { std::mem::zeroed() };
-    sa.sin_family = libc::AF_INET as _;
-    sa.sin_addr.s_addr = u32::from_ne_bytes(ip.octets());
-    sa
+fn address(ip: Ipv4Addr) -> sys::sockaddr_in {
+    sys::sockaddr_in { sin_family: sys::AF_INET as u16, sin_addr: u32::from_ne_bytes(ip.octets()), ..sys::sockaddr_in::zeroed() }
 }
 
 /// By the system's `ping`, which has the right this program lacks.
@@ -111,15 +103,15 @@ pub fn ping(ip: Ipv4Addr, timeout: Duration) -> Option<Echo> {
     const REPLY: u8 = 0;
     // SAFETY: plain socket calls with buffers of the lengths passed; the socket closes itself.
     unsafe {
-        let fd = libc::socket(libc::AF_INET, libc::SOCK_DGRAM | libc::SOCK_CLOEXEC, libc::IPPROTO_ICMP);
+        let fd = sys::socket(sys::AF_INET, sys::SOCK_DGRAM | sys::SOCK_CLOEXEC, sys::IPPROTO_ICMP);
         if fd < 0 {
             return ping_program(ip, timeout);
         }
         let s = OwnedFd::from_raw_fd(fd);
         let on = 1i32;
-        libc::setsockopt(fd, libc::IPPROTO_IP, libc::IP_RECVTTL, (&raw const on).cast(), 4);
+        sys::setsockopt(fd, sys::IPPROTO_IP, sys::IP_RECVTTL, (&raw const on).cast(), 4);
         let sa = address(ip);
-        if libc::connect(fd, (&raw const sa).cast(), size_of_val(&sa) as u32) != 0 {
+        if sys::connect(fd, (&raw const sa).cast(), size_of_val(&sa) as u32) != 0 {
             return None;
         }
         // Id and checksum are the kernel's; the sequence number tells the answer from others.
@@ -128,36 +120,29 @@ pub fn ping(ip: Ipv4Addr, timeout: Duration) -> Option<Echo> {
         msg[7] = 1;
         msg[8..].copy_from_slice(b"Sloppy Disk ping 0123456789abcde");
         let start = Instant::now();
-        if libc::send(fd, msg.as_ptr().cast(), msg.len(), 0) < 0 {
+        if sys::send(fd, msg.as_ptr().cast(), msg.len(), 0) < 0 {
             return None;
         }
         loop {
             let left = timeout.checked_sub(start.elapsed())?;
-            let mut poll = libc::pollfd { fd: s.as_raw_fd(), events: libc::POLLIN, revents: 0 };
-            if libc::poll(&mut poll, 1, left.as_millis().max(1) as i32) <= 0 {
+            let mut poll = sys::pollfd { fd: s.as_raw_fd(), events: sys::POLLIN, revents: 0 };
+            if sys::poll(&mut poll, 1, left.as_millis().max(1) as i32) <= 0 {
                 return None;
             }
             let (mut buf, mut ctl) = ([0u8; 128], [0u64; 8]);
-            let mut iov = libc::iovec { iov_base: buf.as_mut_ptr().cast(), iov_len: buf.len() };
-            let mut m: libc::msghdr = std::mem::zeroed();
+            let mut iov = sys::iovec { iov_base: buf.as_mut_ptr().cast(), iov_len: buf.len() };
+            let mut m = sys::msghdr::zeroed();
             m.msg_iov = &mut iov;
             m.msg_iovlen = 1;
             m.msg_control = ctl.as_mut_ptr().cast();
-            m.msg_controllen = size_of_val(&ctl) as _;
-            let n = libc::recvmsg(fd, &mut m, 0);
+            m.msg_controllen = size_of_val(&ctl);
+            let n = sys::recvmsg(fd, &mut m, 0);
             if n < 0 {
                 return None;
             }
             if n >= 8 && buf[0] == REPLY && buf[6..8] == [0, 1] {
                 let rtt = start.elapsed().as_millis() as u32;
-                let mut ttl = 0;
-                let mut c = libc::CMSG_FIRSTHDR(&m);
-                while !c.is_null() {
-                    if (*c).cmsg_level == libc::IPPROTO_IP && (*c).cmsg_type == libc::IP_TTL {
-                        ttl = libc::CMSG_DATA(c).cast::<i32>().read_unaligned() as u8;
-                    }
-                    c = libc::CMSG_NXTHDR(&m, c);
-                }
+                let ttl = sys::controls(&m).iter().find(|c| (c.0, c.1) == (sys::IPPROTO_IP, sys::IP_TTL)).map_or(0, |c| c.2.cast::<i32>().read_unaligned() as u8);
                 return Some(Echo { rtt, ttl });
             }
         }
@@ -210,10 +195,10 @@ fn neighbour(table: &str, ip: Ipv4Addr) -> Neighbour {
 /// Name of an address, by whatever the system resolves it with.
 pub fn reverse(ip: Ipv4Addr) -> Option<String> {
     let sa = address(ip);
-    let mut host = [0 as libc::c_char; 1025];
+    let mut host = [0 as c_char; 1025];
     // SAFETY: buffers sized as passed; the name is NUL-terminated.
     let name = unsafe {
-        let r = libc::getnameinfo((&raw const sa).cast(), size_of_val(&sa) as u32, host.as_mut_ptr(), host.len() as u32, std::ptr::null_mut(), 0, libc::NI_NAMEREQD);
+        let r = sys::getnameinfo((&raw const sa).cast(), size_of_val(&sa) as u32, host.as_mut_ptr(), host.len() as u32, std::ptr::null_mut(), 0, sys::NI_NAMEREQD);
         (r == 0).then(|| CStr::from_ptr(host.as_ptr()).to_string_lossy().into_owned())
     };
     name.filter(|s| !s.is_empty() && s.parse::<Ipv4Addr>().is_err())
@@ -365,6 +350,29 @@ mod tests {
         let arp = "IP address       HW type     Flags       HW address            Mask     Device\n10.0.0.1   0x1   0x2   02:00:5e:00:00:01   *   eth0\n10.0.0.2   0x1   0x0   00:00:00:00:00:00   *   eth0\n";
         let at = |n| neighbour(arp, Ipv4Addr::new(10, 0, 0, n));
         assert_eq!([at(1), at(2), at(3)], [Neighbour::Known([2, 0, 0x5e, 0, 0, 1]), Neighbour::Asking, Neighbour::Missing]);
+    }
+
+    #[test]
+    fn adapters_are_those_of_the_kernel() {
+        for a in adapters() {
+            assert!(UdpSocket::bind((a.ip, 0)).is_ok(), "an address of this machine: {}", a.ip);
+            assert_eq!(u32::from(a.mask).leading_ones(), u32::from(a.mask).count_ones(), "{}", a.mask);
+            let mac = std::fs::read_to_string(format!("/sys/class/net/{}/address", a.description)).unwrap();
+            // A tunnel has none, or a longer one.
+            if mac.trim().len() == 17 {
+                assert_eq!(a.mac.map(|b| format!("{b:02x}")).join(":"), mac.trim());
+            }
+        }
+    }
+
+    #[test]
+    fn this_machine_answers_with_its_own_ttl() {
+        let ttl = std::fs::read_to_string("/proc/sys/net/ipv4/ip_default_ttl").unwrap().trim().parse().unwrap();
+        // None: neither the socket nor the program is allowed here.
+        if let Some(e) = ping(Ipv4Addr::LOCALHOST, Duration::from_secs(1)) {
+            assert_eq!(e.ttl, ttl);
+        }
+        assert!(reverse(Ipv4Addr::LOCALHOST).is_none_or(|n| !n.is_empty()));
     }
 
     #[test]

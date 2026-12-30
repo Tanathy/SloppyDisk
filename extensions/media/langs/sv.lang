@@ -1,5 +1,5 @@
 media = Mediespelare
-media_desc = Video och ljud i snabbvisningen (Ctrl+Q)
+media_desc = Video och ljud i snabbvisningen
 media_start = Öppnad fil
 media_first = Första bilden, pausad
 media_play = Spelas upp

@@ -1,5 +1,5 @@
 hex_name = Binary / HEX editor
-hex_desc = Views and edits any file byte by byte (Ctrl+F3).
+hex_desc = Views and edits any file byte by byte
 hex_open = HEX editor
 hex_no_file = Put the cursor on a file first.
 hex_too_large = The file is too large for the HEX editor ({0}).

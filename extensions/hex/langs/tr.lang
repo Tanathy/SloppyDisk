@@ -1,5 +1,5 @@
 hex_name = İkili / HEX düzenleyici
-hex_desc = Her dosyayı bayt bayt gösterir ve düzenler (Ctrl+F3).
+hex_desc = Her dosyayı bayt bayt gösterir ve düzenler
 hex_open = HEX düzenleyici
 hex_no_file = Önce imleci bir dosyanın üzerine getir.
 hex_too_large = Dosya HEX düzenleyici için çok büyük ({0}).

@@ -1,5 +1,5 @@
 md_name = Filmetadata
-md_desc = Det som står inuti filer, för listans kolumner: foton (EXIF), ljud, video, dokument, signatur och huvud för program, rättigheter (högerklicka på kolumnrubriken).
+md_desc = Det som står inuti filer, för listans kolumner: foton (EXIF), ljud, video, dokument, signatur och huvud för program, rättigheter
 md_dimensions = Mått
 md_camera = Kamera
 md_taken = Taget
@@ -48,4 +48,4 @@ md_g_message = Meddelande
 md_g_calendar = Kalender
 md_g_program = Program
 md_g_file = Fil
-md_desc_linux = Det som står inuti filer, för listans kolumner: foton (EXIF), ljud, huvud för program, rättigheter (högerklicka på kolumnrubriken).
+md_desc_linux = Det som står inuti filer, för listans kolumner: foton (EXIF), ljud, huvud för program, rättigheter

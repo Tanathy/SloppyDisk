@@ -1,5 +1,5 @@
 folder_overview = Mappeoversikt
-folder_overview_desc = Filene i en mappe etter type, i hurtigvisningen (Ctrl+Q)
+folder_overview_desc = Filene i en mappe etter type, i hurtigvisningen
 fo_document = Dokumenter
 fo_text = Tekst
 fo_image = Bilder

@@ -1,5 +1,5 @@
 md_name = Bestandsmetadata
-md_desc = Gegevens uit bestanden voor de kolommen van de lijst: foto's (EXIF), audio, video, documenten, handtekening en header van programma's, rechten (rechtsklik op de kolomkop).
+md_desc = Gegevens uit bestanden voor de kolommen van de lijst: foto's (EXIF), audio, video, documenten, handtekening en header van programma's, rechten
 md_dimensions = Afmetingen
 md_camera = Camera
 md_taken = Gemaakt op
@@ -48,4 +48,4 @@ md_g_message = Bericht
 md_g_calendar = Agenda
 md_g_program = Programma
 md_g_file = Bestand
-md_desc_linux = Gegevens uit bestanden voor de kolommen van de lijst: foto's (EXIF), audio, header van programma's, rechten (rechtsklik op de kolomkop).
+md_desc_linux = Gegevens uit bestanden voor de kolommen van de lijst: foto's (EXIF), audio, header van programma's, rechten

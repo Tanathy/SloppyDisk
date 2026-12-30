@@ -1,5 +1,5 @@
 media = Mediasoitin
-media_desc = Video ja ääni pikakatselussa (Ctrl+Q)
+media_desc = Video ja ääni pikakatselussa
 media_start = Avattu tiedosto
 media_first = Ensimmäinen kuva, pysäytettynä
 media_play = Toistuu

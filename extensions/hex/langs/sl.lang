@@ -1,5 +1,5 @@
 hex_name = Dvojiški / HEX urejevalnik
-hex_desc = Prikaže in ureja katero koli datoteko bajt za bajtom (Ctrl+F3).
+hex_desc = Prikaže in ureja katero koli datoteko bajt za bajtom
 hex_open = HEX urejevalnik
 hex_no_file = Najprej postavi kazalec na datoteko.
 hex_too_large = Datoteka je prevelika za HEX urejevalnik ({0}).

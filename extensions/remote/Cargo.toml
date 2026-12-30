@@ -13,9 +13,8 @@ crate-type = ["cdylib"]
 sc_api = { path = "../../source/crates/sc_api" }
 sc_net = { path = "../../source/crates/sc_net" }
 guirust = { path = "../../../../GUI Systems/RUST GUI" }
-# SFTP and SCP (libssh2 with OpenSSL built in: CNG lacks curve25519, ECDH and ed25519, which current servers require).
-ssh2 = { version = "0.9", features = ["vendored-openssl", "openssl-on-win32"] }
-rustls = { version = "0.23", default-features = false, features = ["std"] }
 # S3 request signing (AWS Signature V4).
-sha2 = "0.10"
-hmac = "0.12"
+sc_crypt = { path = "../../source/crates/sc_crypt" }
+# SFTP and SCP (libssh2 with OpenSSL built in: CNG lacks curve25519 and ed25519, which current servers require,
+# and on Linux one build has to run with the system's OpenSSL 3 and 1.1.1).
+ssh2 = { version = "0.9", features = ["vendored-openssl", "openssl-on-win32"] }

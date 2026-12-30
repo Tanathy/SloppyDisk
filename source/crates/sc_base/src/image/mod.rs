@@ -362,12 +362,11 @@ fn doubled(near: &[u8], far: &[u8], up: (u16, u16), out: &mut [u8]) {
     // The ends have no neighbour: they count as their own.
     out[0] = ((sum(0) * 4 + up.0) >> 4) as u8;
     let (mids, tail) = out[1..].as_chunks_mut::<2>();
-    let mut done = 0;
     #[cfg(target_arch = "x86_64")]
-    if std::arch::is_x86_feature_detected!("avx2") {
-        // SAFETY: the processor has it.
-        done = unsafe { avx2::doubled(near, far, up, mids) };
-    }
+    // SAFETY: the processor has it.
+    let done = if std::arch::is_x86_feature_detected!("avx2") { unsafe { avx2::doubled(near, far, up, mids) } } else { 0 };
+    #[cfg(not(target_arch = "x86_64"))]
+    let done = 0;
     for (i, o) in mids.iter_mut().enumerate().skip(done) {
         let (a, b) = (sum(i), sum(i + 1));
         *o = [((a * 3 + b + up.1) >> 4) as u8, ((b * 3 + a + up.0) >> 4) as u8];

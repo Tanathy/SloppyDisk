@@ -1,5 +1,5 @@
 md_name = Metapodaci datoteka
-md_desc = Ono što piše unutar datoteka, za stupce popisa: fotografije (EXIF), zvuk, video, dokumenti, potpis i zaglavlje programa, prava (desni klik na zaglavlje stupca).
+md_desc = Ono što piše unutar datoteka, za stupce popisa: fotografije (EXIF), zvuk, video, dokumenti, potpis i zaglavlje programa, prava
 md_dimensions = Dimenzije
 md_camera = Fotoaparat
 md_taken = Snimljeno
@@ -48,4 +48,4 @@ md_g_message = Poruka
 md_g_calendar = Kalendar
 md_g_program = Program
 md_g_file = Datoteka
-md_desc_linux = Ono što piše unutar datoteka, za stupce popisa: fotografije (EXIF), zvuk, zaglavlje programa, prava (desni klik na zaglavlje stupca).
+md_desc_linux = Ono što piše unutar datoteka, za stupce popisa: fotografije (EXIF), zvuk, zaglavlje programa, prava

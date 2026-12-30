@@ -1,5 +1,5 @@
 net_name = Hálózat
-net_desc = Hálózati meghajtók, hálózati helyek, gépek és megosztásaik böngészése.
+net_desc = Hálózati meghajtók, hálózati helyek, gépek és megosztásaik böngészése
 net_open = Hálózati környezet
 net_root_label = Hálózat
 net_login_title = Bejelentkezés: {0}

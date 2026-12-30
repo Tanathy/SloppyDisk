@@ -13,8 +13,4 @@ crate-type = ["cdylib"]
 sc_base = { path = "../../source/crates/sc_base" }
 sc_api = { path = "../../source/crates/sc_api" }
 guirust = { path = "../../../../GUI Systems/RUST GUI" }
-aes = "0.8"
-hmac = "0.12"
-sha1 = "0.10"
-sha2 = "0.10"
-getrandom = "0.2"
+sc_crypt = { path = "../../source/crates/sc_crypt" }

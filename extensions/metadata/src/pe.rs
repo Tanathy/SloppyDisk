@@ -150,7 +150,7 @@ mod tests {
             let _ = super::read(&mut std::fs::File::open(&file).unwrap(), &mut crate::Fields::default());
         }
         std::fs::remove_file(&file).unwrap();
-        let v: Vec<_> = f.0.iter().map(|x| x.1.as_str()).collect();
+        let v: Vec<_> = f.0.iter().map(|x| x.text.as_str()).collect();
         assert_eq!(v, ["x64", "Console", "ASLR DEP", "highestAvailable"]);
     }
 }

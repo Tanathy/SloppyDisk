@@ -1,5 +1,5 @@
 media = Player media
-media_desc = Video și audio în vizualizarea rapidă (Ctrl+Q)
+media_desc = Video și audio în vizualizarea rapidă
 media_start = Fișier deschis
 media_first = Primul cadru, în pauză
 media_play = Redare

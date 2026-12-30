@@ -1,5 +1,5 @@
 media = Reproduktor medija
-media_desc = Video i zvuk u brzom pregledu (Ctrl+Q)
+media_desc = Video i zvuk u brzom pregledu
 media_start = Otvorena datoteka
 media_first = Prva sličica, pauzirano
 media_play = Reproducira se

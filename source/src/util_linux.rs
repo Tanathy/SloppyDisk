@@ -43,7 +43,7 @@ pub fn user_data() -> PathBuf {
 /// is made for the user alone, and one that another user put there is not used.
 pub fn temp_root() -> PathBuf {
     // SAFETY: takes nothing, cannot fail.
-    let uid = unsafe { libc::geteuid() };
+    let uid = unsafe { sc_base::sys::geteuid() };
     let dir = std::env::temp_dir().join(format!("sloppydisk-{uid}"));
     if private_dir(&dir, uid) { dir } else { super::cache_file("temp") }
 }
@@ -203,7 +203,7 @@ mod tests {
     fn temp_files_are_the_users_alone() {
         let base = std::env::temp_dir().join(format!("sc_private_{}", std::process::id()));
         std::fs::create_dir(&base).unwrap();
-        let uid = unsafe { libc::geteuid() };
+        let uid = unsafe { sc_base::sys::geteuid() };
         let own = base.join("own");
         assert!(private_dir(&own, uid) && private_dir(&own, uid), "made, then taken again");
         assert_eq!(std::fs::metadata(&own).unwrap().permissions().mode() & 0o777, 0o700);

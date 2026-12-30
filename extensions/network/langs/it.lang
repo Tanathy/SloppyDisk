@@ -1,5 +1,5 @@
 net_name = Rete
-net_desc = Sfoglia unità mappate, percorsi di rete, computer e le loro condivisioni.
+net_desc = Sfoglia unità mappate, percorsi di rete, computer e le loro condivisioni
 net_open = Risorse di rete
 net_root_label = Rete
 net_login_title = Accesso: {0}

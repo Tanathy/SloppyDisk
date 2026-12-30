@@ -1,5 +1,5 @@
 model_viewer = 3D-mallien katselin
-model_viewer_desc = 3D-mallit pikakatselussa (F3, Ctrl+Q)
+model_viewer_desc = 3D-mallit pikakatselussa
 model_bad = Vioittunut tai ei 3D-malli
 model_empty = Mallissa ei ole mitään näytettävää
 model_too_large = Malli on liian suuri pikakatseluun

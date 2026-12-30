@@ -1,5 +1,5 @@
 ns_name = Skenovanie siete
-ns_desc = Mapa lokálnej siete s názvom, výrobcom a službami každého zariadenia; ping a DNS vyhľadávanie.
+ns_desc = Mapa lokálnej siete s názvom, výrobcom a službami každého zariadenia; ping a DNS vyhľadávanie
 ns_open = Skenovanie siete
 ns_title = Sieť
 ns_tab_scan = Sieť

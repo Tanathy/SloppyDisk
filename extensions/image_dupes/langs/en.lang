@@ -1,5 +1,5 @@
 dup_name = Duplicate image finder
-dup_desc = Finds copies of pictures at any size, quality or turn, look-alikes whose content differs, and cut-outs.
+dup_desc = Finds copies of pictures at any size, quality or turn, look-alikes whose content differs, and cut-outs
 dup_open = Find duplicate images
 dup_title = Duplicate image finder
 dup_folders = Folders

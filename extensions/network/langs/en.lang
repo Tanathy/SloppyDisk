@@ -1,5 +1,5 @@
 net_name = Network
-net_desc = Browses mapped drives, network locations, computers and their shares.
+net_desc = Browses mapped drives, network locations, computers and their shares
 net_open = Network neighbourhood
 net_root_label = Network
 net_login_title = Log in: {0}

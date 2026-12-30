@@ -1,5 +1,5 @@
 md_name = Metapodatki datotek
-md_desc = Kar je zapisano v datotekah, za stolpce seznama: fotografije (EXIF), zvok, video, dokumenti, podpis in glava programov, pravice (desni klik na glavo stolpca).
+md_desc = Kar je zapisano v datotekah, za stolpce seznama: fotografije (EXIF), zvok, video, dokumenti, podpis in glava programov, pravice
 md_dimensions = Mere
 md_camera = Fotoaparat
 md_taken = Posneto
@@ -48,4 +48,4 @@ md_g_message = Sporočilo
 md_g_calendar = Koledar
 md_g_program = Program
 md_g_file = Datoteka
-md_desc_linux = Kar je zapisano v datotekah, za stolpce seznama: fotografije (EXIF), zvok, glava programov, pravice (desni klik na glavo stolpca).
+md_desc_linux = Kar je zapisano v datotekah, za stolpce seznama: fotografije (EXIF), zvok, glava programov, pravice

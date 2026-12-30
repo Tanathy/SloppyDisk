@@ -1,5 +1,5 @@
 ns_name = Escaneo de red
-ns_desc = Mapa de la red local con el nombre, el fabricante y los servicios de cada dispositivo; ping y consulta DNS.
+ns_desc = Mapa de la red local con el nombre, el fabricante y los servicios de cada dispositivo; ping y consulta DNS
 ns_open = Escaneo de red
 ns_title = Red
 ns_tab_scan = Red

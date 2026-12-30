@@ -10,11 +10,8 @@ name = "netscan"
 crate-type = ["cdylib"]
 
 [dependencies]
+sc_base = { path = "../../source/crates/sc_base" }
 sc_api = { path = "../../source/crates/sc_api" }
 guirust = { path = "../../../../GUI Systems/RUST GUI" }
 # HTTPS front pages of devices (self-signed certificates accepted: only their title is read).
 sc_net = { path = "../../source/crates/sc_net" }
-rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12", "logging"] }
-
-[target.'cfg(not(windows))'.dependencies]
-libc = "0.2"

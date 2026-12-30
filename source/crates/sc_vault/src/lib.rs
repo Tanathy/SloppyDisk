@@ -69,9 +69,7 @@ pub fn unhex(s: &str) -> Option<Vec<u8>> {
 }
 
 pub fn random<const N: usize>() -> io::Result<[u8; N]> {
-    let mut b = [0u8; N];
-    getrandom::fill(&mut b).map_err(|e| io::Error::other(e.to_string()))?;
-    Ok(b)
+    sc_crypt::random_array()
 }
 
 fn split(text: &str) -> (&str, &str) {
@@ -129,29 +127,30 @@ pub fn write(path: &Path, plain: &str, master: Option<&str>) -> io::Result<()> {
 }
 
 mod master {
-    use aes_gcm::aead::{Aead, KeyInit, Payload};
-    use aes_gcm::{Aes256Gcm, Nonce};
     use std::io;
 
-    fn key(pw: &str, salt: &[u8]) -> io::Result<Aes256Gcm> {
+    fn key(pw: &str, salt: &[u8]) -> io::Result<[u8; 32]> {
         let mut k = [0u8; 32];
         // Argon2id with the crate's defaults (19 MiB, 2 passes): slow to guess, quick to open.
         argon2::Argon2::default().hash_password_into(pw.as_bytes(), salt, &mut k).map_err(|e| io::Error::other(e.to_string()))?;
-        Aes256Gcm::new_from_slice(&k).map_err(|e| io::Error::other(e.to_string()))
+        Ok(k)
     }
 
-    /// nonce (12) ‖ ciphertext; `aad` (the header line) is authenticated too.
+    /// nonce (12) ‖ ciphertext ‖ tag (16); `aad` (the header line) is authenticated too.
     pub fn seal(pw: &str, salt: &[u8], aad: &[u8], plain: &[u8]) -> io::Result<Vec<u8>> {
         let nonce = super::random::<12>()?;
-        let ct = key(pw, salt)?.encrypt(Nonce::from_slice(&nonce), Payload { msg: plain, aad }).map_err(|e| io::Error::other(e.to_string()))?;
-        Ok([nonce.as_slice(), &ct].concat())
+        let mut b = plain.to_vec();
+        let tag = sc_crypt::gcm_seal(&key(pw, salt)?, &nonce, aad, &mut b)?;
+        Ok([&nonce[..], &b, &tag].concat())
     }
 
     pub fn open(pw: &str, salt: &[u8], aad: &[u8], data: &[u8]) -> io::Result<Vec<u8>> {
-        if data.len() < 12 {
-            return Err(super::Fail::Damaged.io());
-        }
-        key(pw, salt)?.decrypt(Nonce::from_slice(&data[..12]), Payload { msg: &data[12..], aad }).map_err(|_| super::Fail::WrongPassword.io())
+        let damaged = || super::Fail::Damaged.io();
+        let (nonce, rest) = data.split_first_chunk().ok_or_else(damaged)?;
+        let (sealed, tag) = rest.split_last_chunk().ok_or_else(damaged)?;
+        let mut b = sealed.to_vec();
+        sc_crypt::gcm_open(&key(pw, salt)?, nonce, aad, &mut b, tag).map_err(|e| if e.kind() == io::ErrorKind::Unsupported { e } else { super::Fail::WrongPassword.io() })?;
+        Ok(b)
     }
 }
 
@@ -223,6 +222,18 @@ mod dpapi {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const OLD: &str = "SCVAULT 1 master1022bb0576e2da6c2b5853b875dfcfd0\n93f5bf80a7e3d020438f0f33f30cc36b0b237dac958d61e81813f6878a7b69972b4374e192d8\n";
+
+    /// Written with the cipher crates of 0.95a.
+    #[test]
+    fn an_old_vault_opens() {
+        let p = std::env::temp_dir().join(format!("sc-vault-old-{}.vault", std::process::id()));
+        std::fs::write(&p, OLD).unwrap();
+        let text = unlock(&p, "jelszó");
+        let _ = std::fs::remove_file(&p);
+        assert_eq!(text.unwrap(), "titok = 1\n");
+    }
 
     #[test]
     fn master_and_dpapi_round_trip() {

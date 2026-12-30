@@ -2,10 +2,11 @@
 //! proxy of the environment. Bodies come as they are sent (no content decoding).
 
 use crate::{bytes::base64, tls};
+use std::collections::HashMap;
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::net::{Shutdown, TcpStream, ToSocketAddrs};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 const AGENT: &str = "SloppyDisk";
@@ -194,7 +195,7 @@ fn wake(_: &TcpStream) {}
 
 enum Io {
     Plain(TcpStream),
-    Tls(Box<rustls::StreamOwned<rustls::ClientConnection, TcpStream>>),
+    Tls(Box<tls::Stream<TcpStream>>),
 }
 
 /// Plain TCP or TLS, with time limits.
@@ -221,19 +222,16 @@ impl Stream {
     }
 
     /// Goes on in TLS: the handshake is done when it returns.
-    pub fn start_tls(mut self, cfg: Arc<rustls::ClientConfig>, host: &str) -> io::Result<Stream> {
-        let mut conn = rustls::ClientConnection::new(cfg, tls::server_name(host)?).map_err(io::Error::other)?;
-        while conn.is_handshaking() {
-            conn.complete_io(&mut self)?;
-        }
+    pub fn start_tls(mut self, cfg: &Arc<tls::Config>, host: &str) -> io::Result<Stream> {
+        let session = tls::Session::connect(cfg, host, &mut self)?;
         let Io::Plain(tcp) = self.io else { return Err(invalid("TLS inside TLS")) };
-        Ok(Stream { io: Io::Tls(Box::new(rustls::StreamOwned::new(conn, tcp))), ..self })
+        Ok(Stream { io: Io::Tls(Box::new(tls::Stream::new(session, tcp))), ..self })
     }
 
     /// Tells the peer that everything was sent, and closes once it has hung up.
     pub fn finish(mut self) -> io::Result<()> {
         if let Io::Tls(s) = &mut self.io {
-            s.conn.send_close_notify();
+            s.close()?;
         }
         self.flush()?;
         self.tcp().shutdown(Shutdown::Write)?;
@@ -248,15 +246,15 @@ impl Stream {
     pub fn tcp(&self) -> &TcpStream {
         match &self.io {
             Io::Plain(s) => s,
-            Io::Tls(s) => s.get_ref(),
+            Io::Tls(s) => s.sock(),
         }
     }
 
     /// What TLS negotiated.
-    pub fn tls(&self) -> Option<&rustls::ClientConnection> {
+    pub fn tls(&self) -> Option<&tls::Session> {
         match &self.io {
             Io::Plain(_) => None,
-            Io::Tls(s) => Some(&s.conn),
+            Io::Tls(s) => Some(s.session()),
         }
     }
 
@@ -338,7 +336,7 @@ pub fn dial_tcp(host: &str, port: u16, until: Instant) -> io::Result<TcpStream> 
 }
 
 /// Connects (through `proxy`, when there is one) and finishes the TLS handshake.
-pub fn dial(url: &Url, proxy: Option<&Proxy>, tls: Option<Arc<rustls::ClientConfig>>, limit: Duration, stop: Option<Arc<Stop>>) -> io::Result<Stream> {
+pub fn dial(url: &Url, proxy: Option<&Proxy>, tls: Option<Arc<tls::Config>>, limit: Duration, stop: Option<Arc<Stop>>) -> io::Result<Stream> {
     let until = Instant::now() + limit;
     let (host, port) = proxy.map_or((&url.host, url.port), |p| (&p.host, p.port));
     let tcp = dial_tcp(host, port, until)?;
@@ -361,7 +359,7 @@ pub fn dial(url: &Url, proxy: Option<&Proxy>, tls: Option<Arc<rustls::ClientConf
         }
     }
     match tls {
-        Some(cfg) => s.start_tls(cfg, &url.host),
+        Some(cfg) => s.start_tls(&cfg, &url.host),
         None => Ok(s),
     }
 }
@@ -590,22 +588,30 @@ struct Idle {
 /// Connections kept for the next request, shared by the threads that use it.
 pub struct Client {
     verify: bool,
-    tls: OnceLock<Arc<rustls::ClientConfig>>,
+    /// By host and port.
+    tls: Mutex<HashMap<(String, u16), Arc<tls::Config>>>,
     idle: Pool,
 }
 
 impl Client {
     /// `verify`: false accepts any certificate.
     pub fn new(verify: bool) -> Client {
-        Client { verify, tls: OnceLock::new(), idle: Arc::new(Mutex::new(Vec::new())) }
+        Client { verify, tls: Mutex::default(), idle: Pool::default() }
     }
 
-    fn tls(&self) -> io::Result<Arc<rustls::ClientConfig>> {
-        if let Some(c) = self.tls.get() {
+    fn tls(&self, url: &Url) -> io::Result<Arc<tls::Config>> {
+        const MOST: usize = 64;
+        let mut all = self.tls.lock().unwrap_or_else(|e| e.into_inner());
+        let to = (url.host.clone(), url.port);
+        if let Some(c) = all.get(&to) {
             return Ok(c.clone());
         }
+        if all.len() >= MOST {
+            all.clear();
+        }
         let c = tls::client_config(self.verify, &[b"http/1.1"])?;
-        Ok(self.tls.get_or_init(|| c).clone())
+        all.insert(to, c.clone());
+        Ok(c)
     }
 
     fn kept(&self, url: &Url) -> Option<BufReader<Stream>> {
@@ -671,7 +677,7 @@ impl Client {
     }
 
     fn dial(&self, url: &Url, r: &Request) -> io::Result<BufReader<Stream>> {
-        let tls = if url.tls() { Some(self.tls()?) } else { None };
+        let tls = if url.tls() { Some(self.tls(url)?) } else { None };
         Ok(BufReader::with_capacity(64 * 1024, dial(url, env_proxy(&url.host)?.as_ref(), tls, r.limits.connect, r.stop.clone())?))
     }
 

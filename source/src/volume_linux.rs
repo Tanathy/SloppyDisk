@@ -68,7 +68,7 @@ pub fn of(real: &Path) -> Option<Volume> {
         return Some(Volume { root, id: source.clone(), disks: Vec::new(), kind: Kind::Network, fs, name: source });
     }
     // btrfs and the like have a made-up number: the device they were mounted from has the real one.
-    let dev = std::fs::metadata(&source).ok().filter(|_| source.starts_with("/dev/")).map(|d| d.rdev()).filter(|d| *d != 0).map_or(dev, |d| format!("{}:{}", libc::major(d), libc::minor(d)));
+    let dev = std::fs::metadata(&source).ok().filter(|_| source.starts_with("/dev/")).map(|d| d.rdev()).filter(|d| *d != 0).map_or(dev, |d| { let (major, minor) = sc_base::sys::device(d); format!("{major}:{minor}") });
     let under = disks(&dev);
     let (kind, product) = match under.first() {
         Some(d) => describe(d, &fs),

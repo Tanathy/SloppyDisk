@@ -259,7 +259,7 @@ fn create(path: &Path) -> io::Result<std::fs::File> {
     use std::os::unix::fs::OpenOptionsExt;
     let open = |flags| std::fs::OpenOptions::new().read(true).write(true).create(true).truncate(true).custom_flags(flags).open(path);
     // Memory file systems and some network ones have no unbuffered IO.
-    let f = open(libc::O_DIRECT).or_else(|e| if e.raw_os_error() == Some(libc::EINVAL) { open(0) } else { Err(e) });
+    let f = open(sc_base::sys::O_DIRECT).or_else(|e| if e.raw_os_error() == Some(sc_base::sys::EINVAL) { open(0) } else { Err(e) });
     // The name goes now, the data with the last handle.
     std::fs::remove_file(path)?;
     f

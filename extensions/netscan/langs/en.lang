@@ -1,5 +1,5 @@
 ns_name = Network scan
-ns_desc = Map of the local network with each device's name, maker and services; ping and DNS lookup.
+ns_desc = Map of the local network with each device's name, maker and services; ping and DNS lookup
 ns_open = Network scan
 ns_title = Network
 ns_tab_scan = Network

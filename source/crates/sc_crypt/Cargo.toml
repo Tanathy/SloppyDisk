@@ -1,0 +1,8 @@
+[package]
+name = "sc_crypt"
+version = "0.1.0"
+edition = "2021"
+description = "The system's cryptography: hashes, HMAC, PBKDF2, AES and random bytes"
+
+[target.'cfg(not(windows))'.dependencies]
+sc_base = { path = "../sc_base" }

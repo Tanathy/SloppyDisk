@@ -1,5 +1,5 @@
 ns_name = Průzkum sítě
-ns_desc = Mapa místní sítě s názvem, výrobcem a službami každého zařízení; ping a vyhledávání v DNS.
+ns_desc = Mapa místní sítě s názvem, výrobcem a službami každého zařízení; ping a vyhledávání v DNS
 ns_open = Průzkum sítě
 ns_title = Síť
 ns_tab_scan = Síť

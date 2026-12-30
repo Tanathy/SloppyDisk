@@ -1,5 +1,5 @@
 hex_name = Editor binário / HEX
-hex_desc = Mostra e edita qualquer arquivo byte a byte (Ctrl+F3).
+hex_desc = Mostra e edita qualquer arquivo byte a byte
 hex_open = Editor HEX
 hex_no_file = Primeiro coloque o cursor em um arquivo.
 hex_too_large = O arquivo é grande demais para o editor HEX ({0}).

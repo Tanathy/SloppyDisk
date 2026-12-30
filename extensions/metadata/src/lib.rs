@@ -16,7 +16,8 @@ mod sign;
 #[cfg_attr(not(windows), path = "linux.rs")]
 mod system;
 
-use sc_api::{tr, Field, Plugin};
+use sc_api::{tr, Field, Plugin, Value};
+use sc_base::time::Local;
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::Path;
@@ -39,7 +40,7 @@ impl Plugin for Metadata {
         let own = OWN.iter().filter(|o| system::has(o.0)).map(|&(key, group, _)| Field { key: key.into(), label: tr(key).into(), group: tr(group).into() });
         own.chain(system::fields()).collect()
     }
-    fn metadata(&self, file: &Path, want: &[String]) -> Vec<(String, String)> {
+    fn metadata(&self, file: &Path, want: &[String]) -> Vec<Value> {
         let wants = |k: &str| want.is_empty() || want.iter().any(|w| w == k);
         let ext = file.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
         let mut f = Fields::default();
@@ -63,7 +64,7 @@ impl Plugin for Metadata {
         }
         system::access(file, &|k| if want.is_empty() { k == "md_source" } else { wants(k) }, &mut f);
         system::values(file, &ext, want, &mut f);
-        f.0.retain(|(k, _)| wants(k));
+        f.0.retain(|v| wants(&v.key));
         f.0
     }
 }
@@ -105,17 +106,57 @@ const OWN: &[(&str, &str, &[&str])] = &[
     ("md_source", "md_g_file", &[]),
 ];
 
-/// (key, value); the first value of a field wins.
+/// The first value of a field wins.
 #[derive(Default)]
-struct Fields(Vec<(String, String)>);
+struct Fields(Vec<Value>);
 
 impl Fields {
     fn put(&mut self, key: &'static str, v: impl AsRef<str>) {
+        let order = match key {
+            // "3/12", "2003-05-01"
+            "md_track" | "md_year" => leading(v.as_ref()),
+            "md_taken" | "md_created" => moment(v.as_ref()),
+            _ => None,
+        };
+        self.sorted(key, v, order);
+    }
+
+    fn size(&mut self, w: u32, h: u32) {
+        self.sorted("md_dimensions", format!("{w} × {h}"), Some(w as f64 * h as f64));
+    }
+
+    /// `order`: what the list sorts by, in the unit Windows has for the same.
+    fn sorted(&mut self, key: &'static str, v: impl AsRef<str>, order: Option<f64>) {
         let v = v.as_ref().trim_matches(|c: char| c.is_whitespace() || c == '\0');
-        if !v.is_empty() && !self.0.iter().any(|(k, _)| k == key) {
-            self.0.push((key.to_string(), v.to_string()));
+        if !v.is_empty() && !self.0.iter().any(|v| v.key == key) {
+            self.0.push(Value { key: key.into(), text: v.into(), order });
         }
     }
+}
+
+/// The number a text starts with.
+fn leading(s: &str) -> Option<f64> {
+    let s = s.trim_start();
+    s[..s.find(|c: char| !c.is_ascii_digit()).unwrap_or(s.len())].parse().ok()
+}
+
+/// "4000 × 3000"
+#[cfg(windows)]
+fn pixels(s: &str) -> Option<f64> {
+    let (w, h) = s.split_once(" × ")?;
+    Some(leading(w)? * leading(h)?)
+}
+
+/// "2026:12:30 10:00:00" (local time), with any separators, as seconds since 1970.
+fn moment(s: &str) -> Option<f64> {
+    let n: Vec<u32> = s.split(|c: char| !c.is_ascii_digit()).filter(|p| !p.is_empty()).take(6).map_while(|p| p.parse().ok()).collect();
+    let (&[y, m, d], time) = n.split_first_chunk()?;
+    let at = |i: usize| time.get(i).copied().unwrap_or(0);
+    let t = (y > 31).then(|| Local::when(y as i32, m, d, at(0), at(1), at(2))).flatten()?;
+    Some(match t.duration_since(std::time::UNIX_EPOCH) {
+        Ok(d) => d.as_secs_f64(),
+        Err(e) => -e.duration().as_secs_f64(),
+    })
 }
 
 type R<T> = std::io::Result<T>;
@@ -150,7 +191,7 @@ fn jpeg(h: &mut File, f: &mut Fields) -> R<()> {
             // Start of frame (not DHT, JPG, DAC): height, width.
             0xC0..=0xCF if ![0xC4, 0xC8, 0xCC].contains(&m) => {
                 if let (Some(hh), Some(w)) = (be16(seg, 1), be16(seg, 3)) {
-                    f.put("md_dimensions", format!("{w} × {hh}"));
+                    f.size(w as u32, hh as u32);
                 }
             }
             0xDA => break,
@@ -241,7 +282,7 @@ fn tiff(b: &[u8], f: &mut Fields) {
     let camera = if model.starts_with(make.split_whitespace().next().unwrap_or("\u{1}")) { model } else { format!("{make} {model}") };
     f.put("md_camera", camera);
     if let (Some(w), Some(h)) = size {
-        f.put("md_dimensions", format!("{w} × {h}"));
+        f.size(w, h);
     }
 }
 
@@ -252,17 +293,18 @@ fn exif(t: &Tiff, at: usize, f: &mut Fields, size: &mut (Option<u32>, Option<u32
             0x9003 => f.put("md_taken", t.text(count, at)),
             0x829A => {
                 if let (Some(n), Some(d)) = (t.u32(at), t.u32(at + 4)) {
-                    f.put("md_exposure", if n == 1 || n == 0 { format!("{n}/{d} s") } else { format!("{:.1} s", n as f64 / d.max(1) as f64) });
+                    let secs = n as f64 / d.max(1) as f64;
+                    f.sorted("md_exposure", if n == 1 || n == 0 { format!("{n}/{d} s") } else { format!("{secs:.1} s") }, Some(secs));
                 }
             }
             0x920A => {
                 if let Some(v) = t.rational(at) {
-                    f.put("md_focal", format!("{v:.0} mm"));
+                    f.sorted("md_focal", format!("{v:.0} mm"), Some(v));
                 }
             }
             0x8827 => {
                 if let Some(v) = t.number(ty, at) {
-                    f.put("md_iso", v.to_string());
+                    f.sorted("md_iso", v.to_string(), Some(v as f64));
                 }
             }
             0xA002 => size.0 = size.0.or(t.number(ty, at)),
@@ -317,7 +359,7 @@ fn png(h: &mut File, f: &mut Fields) -> R<()> {
             match ty {
                 b"IHDR" => {
                     if let (Some(w), Some(hh)) = (be32(&d, 0), be32(&d, 4)) {
-                        f.put("md_dimensions", format!("{w} × {hh}"));
+                        f.size(w as u32, hh as u32);
                     }
                 }
                 b"eXIf" => tiff(&d, f),
@@ -511,6 +553,20 @@ pub mod tests {
         sc_api::set_host(&HOST);
     }
 
+    #[test]
+    fn values_have_an_order() {
+        assert_eq!((leading("3/12"), leading(" 2003-05-01"), leading("x")), (Some(3.0), Some(2003.0), None));
+        let day = |s| moment(s).unwrap();
+        assert_eq!(day("2026:12:30 10:00:05") - day("2026-12-30T10:00:00"), 5.0);
+        assert!(day("1969:06:01 00:00:00") < 0.0);
+        assert!(moment("30.12.2026").is_none() && moment("2026").is_none() && moment("0000:00:00 00:00:00").is_none());
+        let mut f = Fields::default();
+        f.size(4000, 3000);
+        f.put("md_track", "7/9");
+        f.put("md_author", "Me");
+        assert_eq!(f.0.iter().map(|v| v.order).collect::<Vec<_>>(), [Some(12e6), Some(7.0), None]);
+    }
+
     /// A little-endian EXIF block: Make, Model, Artist, and a GPS IFD.
     fn exif_block() -> Vec<u8> {
         let mut b = b"II*\0\x08\0\0\0".to_vec();
@@ -550,7 +606,7 @@ pub mod tests {
     }
 
     pub(crate) fn get<'a>(f: &'a Fields, k: &str) -> &'a str {
-        f.0.iter().find(|(n, _)| n == k).map_or("", |(_, v)| v.as_str())
+        f.0.iter().find(|v| v.key == k).map_or("", |v| v.text.as_str())
     }
 
     /// Every field has a name and a group; what Windows calls the same is there once.
@@ -602,7 +658,7 @@ pub mod tests {
         std::fs::write(dir.join("d.flac"), flac).unwrap();
 
         let m = |n: &str| Metadata.metadata(&dir.join(n), &[]);
-        let has = |v: Vec<(String, String)>, k: &str, val: &str| assert!(v.iter().any(|(a, b)| a == k && b == val), "{k}={val} in {v:?}");
+        let has = |v: Vec<Value>, k: &str, val: &str| assert!(v.iter().any(|x| x.key == k && x.text == val), "{k}={val} in {v:?}");
         has(m("a.jpg"), "md_dimensions", "100 × 50");
         has(m("a.jpg"), "md_gps", "-33.500000, 151.210000");
         has(m("b.png"), "md_author", "Me");

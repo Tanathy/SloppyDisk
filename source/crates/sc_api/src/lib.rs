@@ -164,6 +164,16 @@ pub struct Field {
     pub group: String,
 }
 
+/// What a file has for one field.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Value {
+    pub key: String,
+    pub text: String,
+    /// What the list sorts by (pixels, seconds, a date as seconds since 1970);
+    /// None: by the text.
+    pub order: Option<f64>,
+}
+
 pub trait Plugin: Send + Sync {
     fn id(&self) -> &'static str;
     fn name(&self) -> String;
@@ -191,10 +201,9 @@ pub trait Plugin: Send + Sync {
     fn fields(&self) -> Vec<Field> {
         Vec::new()
     }
-    /// What this extension knows of one file (GPS, author, signature...): (key of a
-    /// field, value) pairs. `want`: the keys asked for; empty: what is worth a column
-    /// in the file. Run on a thread, for every file of a folder.
-    fn metadata(&self, _file: &Path, _want: &[String]) -> Vec<(String, String)> {
+    /// What this extension knows of one file (GPS, author, signature...).
+    /// `want`: the keys asked for; empty: what is worth a column in the file. Run on a thread, for every file of a folder.
+    fn metadata(&self, _file: &Path, _want: &[String]) -> Vec<Value> {
         Vec::new()
     }
     /// Something the extension asks the app to do on its own (a login window when a
@@ -431,7 +440,6 @@ pub struct Layout {
     pub col_date: f32,
     pub col_attr: f32,
     pub button_height: f32,
-    pub toolbar_height: f32,
     /// Folder names shown as [name].
     pub dir_brackets: bool,
     /// Sizes as grouped bytes (1,234,567) instead of 1.2 MB.

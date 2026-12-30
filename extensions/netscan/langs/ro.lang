@@ -1,5 +1,5 @@
 ns_name = Scanare rețea
-ns_desc = Harta rețelei locale cu numele, producătorul și serviciile fiecărui dispozitiv; ping și interogare DNS.
+ns_desc = Harta rețelei locale cu numele, producătorul și serviciile fiecărui dispozitiv; ping și interogare DNS
 ns_open = Scanare rețea
 ns_title = Rețea
 ns_tab_scan = Rețea

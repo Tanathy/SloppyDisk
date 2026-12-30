@@ -736,7 +736,7 @@ mod tests {
         assert!(load(&a, 1).is_some_and(|l| { USED.fetch_add(1, Ordering::Relaxed); l.bytes == b"x" }));
         let c = |p: &Path| std::ffi::CString::new(p.to_str().unwrap()).unwrap();
         // SAFETY: NUL-terminated names and a value of the length passed.
-        let set = unsafe { libc::setxattr(c(&a).as_ptr(), c"user.more".as_ptr(), b"y".as_ptr().cast(), 1, 0) };
+        let set = unsafe { sc_base::sys::setxattr(c(&a).as_ptr(), c"user.more".as_ptr(), b"y".as_ptr().cast(), 1, 0) };
         // tmpfs had no such attributes before Linux 6.6.
         if set == 0 {
             assert!(load(&a, 1).is_none());

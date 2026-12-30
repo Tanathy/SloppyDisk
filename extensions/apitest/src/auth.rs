@@ -37,9 +37,9 @@ pub fn apply(a: &Auth, v: &Vars, p: &mut Prepared) -> Result<(), String> {
             let pre = f(a, v, "prefix");
             p.set_header("Authorization", if pre.is_empty() { t } else { format!("{pre} {t}") }.as_str());
         }
-        AuthKind::AwsV4 => sigv4(a, v, p),
+        AuthKind::AwsV4 => sigv4(a, v, p)?,
         AuthKind::Hawk => {
-            let h = hawk(a, v, p, sc_api_time().0, &sc_vault::hex(&random_bytes::<6>()));
+            let h = hawk(a, v, p, sc_api_time().0, &sc_vault::hex(&random_bytes::<6>()))?;
             p.set_header("Authorization", &h);
         }
         AuthKind::Jwt => {
@@ -88,8 +88,8 @@ pub fn oauth1_at(a: &Auth, v: &Vars, p: &Prepared, ts: &str, nonce: &str) -> Res
         let norm = enc.iter().map(|(k, v)| format!("{k}={v}")).collect::<Vec<_>>().join("&");
         let base = format!("{}&{}&{}", p.method.to_ascii_uppercase(), pct(&base_url), pct(&norm));
         match method.as_str() {
-            "HMAC-SHA1" => base64(&hmac_sha1(key.as_bytes(), base.as_bytes())),
-            "HMAC-SHA256" => base64(&hmac_sha256(key.as_bytes(), base.as_bytes())),
+            "HMAC-SHA1" => base64(&hmac(Kind::Sha1, key.as_bytes(), base.as_bytes())?),
+            "HMAC-SHA256" => base64(&hmac(Kind::Sha256, key.as_bytes(), base.as_bytes())?),
             m => return Err(format!("OAuth 1.0: unsupported signature method {m}")),
         }
     };
@@ -105,18 +105,18 @@ pub fn oauth1_at(a: &Auth, v: &Vars, p: &Prepared, ts: &str, nonce: &str) -> Res
 
 // ---- AWS Signature v4 (any service) ----
 
-fn sigv4(a: &Auth, v: &Vars, p: &mut Prepared) {
+fn sigv4(a: &Auth, v: &Vars, p: &mut Prepared) -> Result<(), String> {
     let (_, iso) = sc_api_time();
     // 2024-01-02T03:04:05.678Z → 20240102T030405Z
     let amz: String = iso.chars().filter(|c| c.is_ascii_digit() || *c == 'T').take(15).collect::<String>() + "Z";
-    sigv4_at(a, v, p, &amz);
+    sigv4_at(a, v, p, &amz)
 }
 
-pub fn sigv4_at(a: &Auth, v: &Vars, p: &mut Prepared, amz: &str) {
+pub fn sigv4_at(a: &Auth, v: &Vars, p: &mut Prepared, amz: &str) -> Result<(), String> {
     let (region, service, secret, key) = (f(a, v, "region"), f(a, v, "service"), f(a, v, "secretKey"), f(a, v, "accessKey"));
     let date = &amz[..8];
     let (_, host, path, q) = split_url(&p.url);
-    let payload = hex(&sha256(&p.body));
+    let payload = hex(&hash(Kind::Sha256, &p.body)?);
     p.set_header("x-amz-date", amz);
     p.set_header("x-amz-content-sha256", &payload);
     let token = f(a, v, "sessionToken");
@@ -136,30 +136,32 @@ pub fn sigv4_at(a: &Auth, v: &Vars, p: &mut Prepared, amz: &str) {
     let canon_path = if service == "s3" { path.clone() } else { path.split('/').map(|s| pct(&unpct(s))).collect::<Vec<_>>().join("/") };
     let creq = format!("{}\n{canon_path}\n{canon_q}\n{canon_h}\n{signed}\n{payload}", p.method.to_ascii_uppercase());
     let scope = format!("{date}/{region}/{service}/aws4_request");
-    let sts = format!("AWS4-HMAC-SHA256\n{amz}\n{scope}\n{}", hex(&sha256(creq.as_bytes())));
-    let mut k = hmac_sha256(format!("AWS4{secret}").as_bytes(), date.as_bytes());
+    let sts = format!("AWS4-HMAC-SHA256\n{amz}\n{scope}\n{}", hex(&hash(Kind::Sha256, creq.as_bytes())?));
+    let mut k = hmac(Kind::Sha256, format!("AWS4{secret}").as_bytes(), date.as_bytes())?;
     for part in [region.as_str(), service.as_str(), "aws4_request"] {
-        k = hmac_sha256(&k, part.as_bytes());
+        k = hmac(Kind::Sha256, &k, part.as_bytes())?;
     }
-    let sig = hex(&hmac_sha256(&k, sts.as_bytes()));
+    let sig = hex(&hmac(Kind::Sha256, &k, sts.as_bytes())?);
     p.set_header("Authorization", &format!("AWS4-HMAC-SHA256 Credential={key}/{scope}, SignedHeaders={signed}, Signature={sig}"));
+    Ok(())
 }
 
 // ---- Hawk ----
 
-pub fn hawk(a: &Auth, v: &Vars, p: &Prepared, ts: u64, nonce: &str) -> String {
+pub fn hawk(a: &Auth, v: &Vars, p: &Prepared, ts: u64, nonce: &str) -> Result<String, String> {
     let (scheme, host, path, q) = split_url(&p.url);
     let (h, port) = host_port(&scheme, &host);
     let res = if q.is_empty() { path } else { format!("{path}?{q}") };
     let ext = f(a, v, "ext");
     let norm = format!("hawk.1.header\n{ts}\n{nonce}\n{}\n{res}\n{}\n{port}\n\n{ext}\n", p.method.to_ascii_uppercase(), h.to_ascii_lowercase());
     let key = f(a, v, "key");
-    let mac = if f(a, v, "algorithm").eq_ignore_ascii_case("sha1") { hmac_sha1(key.as_bytes(), norm.as_bytes()) } else { hmac_sha256(key.as_bytes(), norm.as_bytes()) };
+    let kind = if f(a, v, "algorithm").eq_ignore_ascii_case("sha1") { Kind::Sha1 } else { Kind::Sha256 };
+    let mac = hmac(kind, key.as_bytes(), norm.as_bytes())?;
     let mut s = format!("Hawk id=\"{}\", ts=\"{ts}\", nonce=\"{nonce}\", mac=\"{}\"", f(a, v, "id"), base64(&mac));
     if !ext.is_empty() {
         s.push_str(&format!(", ext=\"{ext}\""));
     }
-    s
+    Ok(s)
 }
 
 // ---- JWT (HMAC) ----
@@ -174,13 +176,13 @@ pub fn jwt(alg: &str, secret: &[u8], extra_header: &str, payload: &str) -> Resul
     }
     let body = json::parse(payload).map_err(|e| format!("JWT payload: {e}"))?;
     let input = format!("{}.{}", b64url(h.to_string().as_bytes()), b64url(body.to_string().as_bytes()));
-    let sig = match alg.as_str() {
-        "HS256" => hmac_sha256(secret, input.as_bytes()),
-        "HS384" => hmac_sha384(secret, input.as_bytes()),
-        "HS512" => hmac_sha512(secret, input.as_bytes()),
+    let kind = match alg.as_str() {
+        "HS256" => Kind::Sha256,
+        "HS384" => Kind::Sha384,
+        "HS512" => Kind::Sha512,
         a => return Err(format!("JWT: unsupported algorithm {a} (HS256, HS384, HS512)")),
     };
-    Ok(format!("{input}.{}", b64url(&sig)))
+    Ok(format!("{input}.{}", b64url(&hmac(kind, secret, input.as_bytes())?)))
 }
 
 // ---- Digest (RFC 7616) ----
@@ -216,23 +218,18 @@ pub fn digest(challenge: &str, user: &str, pass: &str, method: &str, uri: &str, 
     let get = |k: &str| ps.iter().find(|p| p.0 == k).map(|p| p.1.as_str()).unwrap_or("");
     let (realm, nonce, opaque) = (get("realm"), get("nonce"), get("opaque"));
     let alg = if get("algorithm").is_empty() { "MD5".to_string() } else { get("algorithm").to_ascii_uppercase() };
-    let h = |s: &str| -> String {
-        if alg.starts_with("SHA-256") {
-            hex(&sha256(s.as_bytes()))
-        } else {
-            hex(&md5(s.as_bytes()))
-        }
-    };
+    let kind = if alg.starts_with("SHA-256") { Kind::Sha256 } else { Kind::Md5 };
+    let h = |s: &str| hash(kind, s.as_bytes()).ok().map(|b| hex(&b));
     let qop = get("qop").split(',').map(str::trim).find(|q| *q == "auth").map(str::to_string);
-    let mut ha1 = h(&format!("{user}:{realm}:{pass}"));
+    let mut ha1 = h(&format!("{user}:{realm}:{pass}"))?;
     if alg.ends_with("-SESS") {
-        ha1 = h(&format!("{ha1}:{nonce}:{cnonce}"));
+        ha1 = h(&format!("{ha1}:{nonce}:{cnonce}"))?;
     }
-    let ha2 = h(&format!("{method}:{uri}"));
+    let ha2 = h(&format!("{method}:{uri}"))?;
     let nc = "00000001";
     let resp = match &qop {
-        Some(q) => h(&format!("{ha1}:{nonce}:{nc}:{cnonce}:{q}:{ha2}")),
-        None => h(&format!("{ha1}:{nonce}:{ha2}")),
+        Some(q) => h(&format!("{ha1}:{nonce}:{nc}:{cnonce}:{q}:{ha2}"))?,
+        None => h(&format!("{ha1}:{nonce}:{ha2}"))?,
     };
     let mut s = format!("Digest username=\"{user}\", realm=\"{realm}\", nonce=\"{nonce}\", uri=\"{uri}\", algorithm={alg}, response=\"{resp}\"");
     if let Some(q) = qop {
@@ -293,7 +290,7 @@ mod tests {
         // AWS SigV4 test suite "get-vanilla".
         let a = auth(AuthKind::AwsV4, &[("accessKey", "AKIDEXAMPLE"), ("secretKey", "wJalrXUtnFEMI/K7MDENG+bPxRfiCYEXAMPLEKEY"), ("region", "us-east-1"), ("service", "service")]);
         let mut p = Prepared { method: "GET".into(), url: "https://example.amazonaws.com/".into(), ..Default::default() };
-        sigv4_at(&a, &Vars::default(), &mut p, "20150830T123600Z");
+        sigv4_at(&a, &Vars::default(), &mut p, "20150830T123600Z").unwrap();
         let h = p.header("Authorization").unwrap();
         // The suite signs without x-amz-content-sha256; with it the signature differs,
         // so check the parts that do not depend on the signed header set.
@@ -310,7 +307,7 @@ mod tests {
         apply(&auth(AuthKind::ApiKey, &[("key", "k"), ("value", "a b"), ("in", "query")]), &v, &mut p).unwrap();
         assert_eq!(p.url, "http://x/a?k=a%20b");
         assert!(apply(&auth(AuthKind::OAuth2, &[]), &v, &mut p).is_err());
-        let hk = hawk(&auth(AuthKind::Hawk, &[("id", "dh37fgj492je"), ("key", "werxhqb98rpaxn39848xrunpaw3489ruxnpa98w4rxn"), ("algorithm", "sha256"), ("ext", "some-app-ext-data")]), &v, &Prepared { method: "GET".into(), url: "http://example.com:8000/resource/1?b=1&a=2".into(), ..Default::default() }, 1353832234, "j4h3g2");
+        let hk = hawk(&auth(AuthKind::Hawk, &[("id", "dh37fgj492je"), ("key", "werxhqb98rpaxn39848xrunpaw3489ruxnpa98w4rxn"), ("algorithm", "sha256"), ("ext", "some-app-ext-data")]), &v, &Prepared { method: "GET".into(), url: "http://example.com:8000/resource/1?b=1&a=2".into(), ..Default::default() }, 1353832234, "j4h3g2").unwrap();
         // The Hawk README example: mac for this request.
         assert!(hk.contains("mac=\"6R4rV5iE+NPoym+WwjeHzjAGXUtLNIxmo1vpMofpLAE=\""), "{hk}");
     }

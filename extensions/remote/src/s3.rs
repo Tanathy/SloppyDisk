@@ -5,10 +5,9 @@
 use crate::pool::{Item, Session};
 use crate::store::Conn;
 use crate::util::{amz_dates, elements, err, escape, hex, other, parse_http_date, parse_iso, pct, status_err, text, Pipe};
-use hmac::{Hmac, Mac};
 use sc_api::{RStat, RemoteWriter};
 use sc_net::http::{Request, Response, Payload};
-use sha2::{Digest, Sha256};
+use sc_crypt::Kind;
 use std::io::{self, Read, Write};
 use std::time::SystemTime;
 
@@ -28,14 +27,12 @@ const UNSIGNED: &str = "UNSIGNED-PAYLOAD";
 /// Above this an upload goes in parts.
 const SINGLE_MAX: u64 = 64 * 1024 * 1024;
 
-fn sha256_hex(b: &[u8]) -> String {
-    hex(&Sha256::digest(b))
+fn sha256_hex(b: &[u8]) -> io::Result<String> {
+    Ok(hex(&sc_crypt::hash(Kind::Sha256, b)?))
 }
 
-fn hmac(key: &[u8], data: &str) -> Vec<u8> {
-    let mut m = <Hmac<Sha256> as Mac>::new_from_slice(key).expect("HMAC takes any key length");
-    m.update(data.as_bytes());
-    m.finalize().into_bytes().to_vec()
+fn hmac(key: &[u8], data: &str) -> io::Result<Vec<u8>> {
+    sc_crypt::hmac(Kind::Sha256, key, data.as_bytes())
 }
 
 /// S3 bucket naming rules: 3-63 of a-z 0-9 . - (also keeps the URL host intact).
@@ -92,12 +89,12 @@ impl S3 {
         let signed = hs.iter().map(|(k, _)| k.as_str()).collect::<Vec<_>>().join(";");
         let creq = format!("{method}\n{uri}\n{qs}\n{canon_h}\n{signed}\n{payload}");
         let scope = format!("{date}/{}/s3/aws4_request", self.region);
-        let sts = format!("AWS4-HMAC-SHA256\n{amz}\n{scope}\n{}", sha256_hex(creq.as_bytes()));
-        let k = hmac(format!("AWS4{}", self.secret).as_bytes(), &date);
-        let k = hmac(&k, &self.region);
-        let k = hmac(&k, "s3");
-        let k = hmac(&k, "aws4_request");
-        let sig = hex(&hmac(&k, &sts));
+        let sts = format!("AWS4-HMAC-SHA256\n{amz}\n{scope}\n{}", sha256_hex(creq.as_bytes())?);
+        let k = hmac(format!("AWS4{}", self.secret).as_bytes(), &date)?;
+        let k = hmac(&k, &self.region)?;
+        let k = hmac(&k, "s3")?;
+        let k = hmac(&k, "aws4_request")?;
+        let sig = hex(&hmac(&k, &sts)?);
         let auth = format!("AWS4-HMAC-SHA256 Credential={}/{scope}, SignedHeaders={signed}, Signature={sig}", self.key);
         let url = if qs.is_empty() { format!("{}://{host}{uri}", self.scheme) } else { format!("{}://{host}{uri}?{qs}", self.scheme) };
         let mut b = Request::new(method, url).header("Host", host).header("Authorization", auth).header("x-amz-date", amz).header("x-amz-content-sha256", payload);
@@ -109,7 +106,7 @@ impl S3 {
 
     /// A request whose answer is small: the answer and its body as text.
     fn small(&self, method: &str, bucket: &str, key: &str, query: &[(&str, String)], extra: &[(&str, String)], body: &[u8]) -> io::Result<(Response, String)> {
-        let mut r = self.send(method, (bucket, key), query, extra, &sha256_hex(body), if body.is_empty() { Payload::None } else { Payload::Bytes(body) })?;
+        let mut r = self.send(method, (bucket, key), query, extra, &sha256_hex(body)?, if body.is_empty() { Payload::None } else { Payload::Bytes(body) })?;
         let text = r.text().unwrap_or_default();
         Ok((r, text))
     }
@@ -274,7 +271,7 @@ impl Session for S3 {
     fn open(&mut self, path: &str, offset: u64) -> io::Result<Box<dyn Read + Send>> {
         let (bucket, key) = split_bk(path);
         let range = (offset > 0).then(|| ("Range", format!("bytes={offset}-")));
-        let mut r = self.send("GET", (bucket, key), &[], range.as_slice(), &sha256_hex(b""), Payload::None)?;
+        let mut r = self.send("GET", (bucket, key), &[], range.as_slice(), &sha256_hex(b"")?, Payload::None)?;
         if !r.is_ok() {
             return Err(status_err(r.status(), &r.text().unwrap_or_default()));
         }

@@ -1,5 +1,5 @@
 net_name = Netværk
-net_desc = Gennemser tilknyttede drev, netværksplaceringer, computere og deres delinger.
+net_desc = Gennemser tilknyttede drev, netværksplaceringer, computere og deres delinger
 net_open = Netværksomgivelser
 net_root_label = Netværk
 net_login_title = Log ind: {0}

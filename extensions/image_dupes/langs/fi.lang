@@ -1,5 +1,5 @@
 dup_name = Kuvien kaksoiskappaleiden haku
-dup_desc = Etsii kuvien kopiot koosta, laadusta ja kierrosta riippumatta, samannäköiset kuvat, joiden sisältö eroaa, sekä rajaukset.
+dup_desc = Etsii kuvien kopiot koosta, laadusta ja kierrosta riippumatta, samannäköiset kuvat, joiden sisältö eroaa, sekä rajaukset
 dup_open = Etsi kuvien kaksoiskappaleet
 dup_title = Kuvien kaksoiskappaleiden haku
 dup_folders = Kansiot

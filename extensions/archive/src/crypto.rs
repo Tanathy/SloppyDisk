@@ -1,16 +1,9 @@
 //! The ciphers of archives: zip's old one, WinZip's AES, and 7z's AES.
 
-use aes::cipher::generic_array::GenericArray;
-use aes::cipher::{BlockDecrypt, BlockEncrypt, KeyInit};
-use aes::{Aes128, Aes192, Aes256, Block};
-use hmac::{Hmac, Mac};
 use sc_base::{sevenz, zip};
-use sha1::Sha1;
-use sha2::{Digest, Sha256};
+use sc_crypt::{pbkdf2, random_array as random, Aes, Hash, Kind};
 use std::cell::RefCell;
 use std::io::{self, Read};
-
-type HmacSha1 = Hmac<Sha1>;
 
 fn refused() -> io::Error {
     io::ErrorKind::PermissionDenied.into()
@@ -18,12 +11,6 @@ fn refused() -> io::Error {
 
 fn bad() -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, "damaged encrypted data")
-}
-
-fn random<const N: usize>() -> io::Result<[u8; N]> {
-    let mut b = [0; N];
-    getrandom::getrandom(&mut b).map_err(|e| io::Error::other(e.to_string()))?;
-    Ok(b)
 }
 
 // ---- zip ----
@@ -136,71 +123,47 @@ impl<R: Read> Read for LegacyReader<R> {
     }
 }
 
-enum Aes {
-    A128(Aes128),
-    A192(Aes192),
-    A256(Aes256),
-}
-
 /// The key stream: a counter from 1 on, with its low byte first.
 struct Stream {
     aes: Aes,
     count: u128,
-    blocks: Vec<Block>,
+    blocks: Vec<u8>,
     /// Bytes of `blocks` that are used.
     at: usize,
 }
 
-const AT_ONCE: usize = 256;
+/// Blocks.
+const AT_ONCE: usize = 1024;
 
 impl Stream {
-    fn cover(&mut self, b: &mut [u8]) {
-        for b in b {
-            if self.at == self.blocks.len() * 16 {
+    fn cover(&mut self, mut b: &mut [u8]) -> io::Result<()> {
+        while !b.is_empty() {
+            if self.at == self.blocks.len() {
                 self.blocks.clear();
                 for _ in 0..AT_ONCE {
                     self.count += 1;
-                    self.blocks.push(self.count.to_le_bytes().into());
+                    self.blocks.extend(self.count.to_le_bytes());
                 }
-                match &self.aes {
-                    Aes::A128(a) => a.encrypt_blocks(&mut self.blocks),
-                    Aes::A192(a) => a.encrypt_blocks(&mut self.blocks),
-                    Aes::A256(a) => a.encrypt_blocks(&mut self.blocks),
-                }
+                self.aes.run(&mut self.blocks)?;
                 self.at = 0;
             }
-            *b ^= self.blocks[self.at / 16][self.at % 16];
-            self.at += 1;
+            let n = b.len().min(self.blocks.len() - self.at);
+            let (now, rest) = b.split_at_mut(n);
+            now.iter_mut().zip(&self.blocks[self.at..]).for_each(|(b, k)| *b ^= k);
+            self.at += n;
+            b = rest;
         }
+        Ok(())
     }
 }
 
 /// The key stream, the checksum of the encrypted data, and two bytes to tell a wrong password.
-fn winzip_keys(password: &[u8], salt: &[u8], bits: u16) -> io::Result<(Stream, HmacSha1, [u8; 2])> {
+fn winzip_keys(password: &[u8], salt: &[u8], bits: u16) -> io::Result<(Stream, Hash, [u8; 2])> {
     let n = bits as usize / 8;
-    // PBKDF2 with 1000 rounds.
-    let mac = <HmacSha1 as Mac>::new_from_slice(password).map_err(io::Error::other)?;
-    let mut keys = Vec::new();
-    for i in 1u32.. {
-        if keys.len() >= n * 2 + 2 {
-            break;
-        }
-        let mut u = mac.clone().chain_update(salt).chain_update(i.to_be_bytes()).finalize().into_bytes();
-        let mut sum = u;
-        for _ in 1..1000 {
-            u = mac.clone().chain_update(u).finalize().into_bytes();
-            sum.iter_mut().zip(u).for_each(|(s, u)| *s ^= u);
-        }
-        keys.extend(sum);
-    }
-    let key = &keys[..n];
-    let aes = match bits {
-        128 => Aes::A128(Aes128::new(GenericArray::from_slice(key))),
-        192 => Aes::A192(Aes192::new(GenericArray::from_slice(key))),
-        256 => Aes::A256(Aes256::new(GenericArray::from_slice(key))),
-        _ => return Err(bad()),
-    };
-    let mac = <HmacSha1 as Mac>::new_from_slice(&keys[n..n * 2]).map_err(io::Error::other)?;
+    let mut keys = vec![0; n * 2 + 2];
+    pbkdf2(Kind::Sha1, password, salt, 1000, &mut keys)?;
+    let aes = Aes::blocks(&keys[..n], true)?;
+    let mac = Hash::hmac(Kind::Sha1, &keys[n..n * 2])?;
     Ok((Stream { aes, count: 0, blocks: Vec::new(), at: 0 }, mac, [keys[n * 2], keys[n * 2 + 1]]))
 }
 
@@ -208,7 +171,7 @@ struct WinZipReader<R> {
     from: R,
     stream: Stream,
     /// None once it is checked.
-    mac: Option<HmacSha1>,
+    mac: Option<Hash>,
     left: u64,
 }
 
@@ -218,7 +181,9 @@ impl<R: Read> Read for WinZipReader<R> {
             if let Some(m) = self.mac.take() {
                 let mut told = [0; 10];
                 self.from.read_exact(&mut told)?;
-                m.verify_truncated_left(&told).map_err(|_| bad())?;
+                if m.finish()?[..10] != told {
+                    return Err(bad());
+                }
             }
             return Ok(0);
         }
@@ -230,7 +195,7 @@ impl<R: Read> Read for WinZipReader<R> {
         if let Some(m) = &mut self.mac {
             m.update(&buf[..n]);
         }
-        self.stream.cover(&mut buf[..n]);
+        self.stream.cover(&mut buf[..n])?;
         self.left -= n as u64;
         Ok(n)
     }
@@ -241,14 +206,15 @@ pub struct WinZip {
     salt: [u8; 16],
     check: [u8; 2],
     stream: Stream,
-    mac: HmacSha1,
+    /// None once `tail` is told.
+    mac: Option<Hash>,
 }
 
 impl WinZip {
     pub fn new(password: &str) -> io::Result<WinZip> {
         let salt = random()?;
         let (stream, mac, check) = winzip_keys(password.as_bytes(), &salt, 256)?;
-        Ok(WinZip { salt, check, stream, mac })
+        Ok(WinZip { salt, check, stream, mac: Some(mac) })
     }
 }
 
@@ -256,12 +222,13 @@ impl zip::Seal for WinZip {
     fn head(&mut self) -> Vec<u8> {
         [&self.salt[..], &self.check].concat()
     }
-    fn cover(&mut self, b: &mut [u8]) {
-        self.stream.cover(b);
-        self.mac.update(b);
+    fn cover(&mut self, b: &mut [u8]) -> io::Result<()> {
+        self.stream.cover(b)?;
+        self.mac.as_mut().ok_or_else(bad)?.update(b);
+        Ok(())
     }
-    fn tail(&mut self) -> Vec<u8> {
-        self.mac.clone().finalize().into_bytes()[..10].to_vec()
+    fn tail(&mut self) -> io::Result<Vec<u8>> {
+        Ok(self.mac.take().ok_or_else(bad)?.finish()?[..10].to_vec())
     }
 }
 
@@ -303,14 +270,17 @@ impl SevenZ {
             }
             // More would only keep the machine busy.
             0..=24 => {
-                let mut h = Sha256::new();
-                let mut b = [salt, password, &[0; 8]].concat();
-                let at = b.len() - 8;
+                let mut h = Hash::new(Kind::Sha256)?;
+                let mut b = Vec::new();
                 for i in 0..1u64 << rounds {
-                    b[at..].copy_from_slice(&i.to_le_bytes());
-                    h.update(&b);
+                    b.extend([salt, password, &i.to_le_bytes()].iter().copied().flatten());
+                    if b.len() >= 1 << 14 {
+                        h.update(&b);
+                        b.clear();
+                    }
                 }
-                h.finalize().into()
+                h.update(&b);
+                h.finish()?.try_into().map_err(|_| bad())?
             }
             _ => return Err(bad()),
         };
@@ -321,11 +291,11 @@ impl SevenZ {
     /// For one new stream.
     pub fn seal(&self) -> io::Result<SevenZSeal> {
         let key = self.key(ROUNDS, &self.salt)?;
-        let iv = random()?;
+        let iv: [u8; 16] = random()?;
         let mut props = vec![0xc0 | ROUNDS, 0xff];
         props.extend(self.salt);
         props.extend(iv);
-        Ok(SevenZSeal { aes: Aes256::new(&key.into()), last: iv.into(), props })
+        Ok(SevenZSeal { aes: Aes::chained(&key, &iv, true)?, props })
     }
 }
 
@@ -336,55 +306,41 @@ impl sevenz::Opener for SevenZ {
         let salt = (first >> 7) as usize + (second >> 4) as usize;
         let iv = (first >> 6 & 1) as usize + (second & 15) as usize;
         let rest = props.get(2..2 + salt + iv).or(if salt + iv == 0 { Some(&[]) } else { None }).ok_or_else(bad)?;
-        let mut last = Block::default();
-        last[..iv].copy_from_slice(&rest[salt..]);
-        let aes = Aes256::new(&self.key(first & 0x3f, &rest[..salt])?.into());
-        Ok(Box::new(SevenZReader { from: packed, aes, last, blocks: Vec::new(), at: 0 }))
+        let mut start = [0; 16];
+        start[..iv].copy_from_slice(&rest[salt..]);
+        let aes = Aes::chained(&self.key(first & 0x3f, &rest[..salt])?, &start, false)?;
+        Ok(Box::new(SevenZReader { from: packed, aes, held: Vec::new(), at: 0 }))
     }
 }
 
-/// AES-256 where every block is mixed with the encrypted one before.
 struct SevenZReader<R> {
     from: R,
-    aes: Aes256,
-    last: Block,
-    blocks: Vec<Block>,
-    /// Bytes of `blocks` that are handed over.
+    aes: Aes,
+    held: Vec<u8>,
+    /// Bytes of `held` that are handed over.
     at: usize,
 }
 
 impl<R: Read> Read for SevenZReader<R> {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-        if self.at == self.blocks.len() * 16 {
-            let mut b = Vec::with_capacity(1 << 16);
-            (&mut self.from).take(1 << 16).read_to_end(&mut b)?;
-            if b.len() % 16 != 0 {
+        if self.at == self.held.len() {
+            self.held.clear();
+            self.at = 0;
+            (&mut self.from).take(1 << 16).read_to_end(&mut self.held)?;
+            if !self.held.len().is_multiple_of(16) {
                 return Err(bad());
             }
-            let sealed: Vec<Block> = b.as_chunks::<16>().0.iter().map(|b| (*b).into()).collect();
-            self.blocks.clone_from(&sealed);
-            self.aes.decrypt_blocks(&mut self.blocks);
-            for (b, c) in self.blocks.iter_mut().zip(sealed) {
-                b.iter_mut().zip(self.last).for_each(|(b, l)| *b ^= l);
-                self.last = c;
-            }
-            self.at = 0;
+            self.aes.run(&mut self.held)?;
         }
-        let mut n = 0;
-        while n < buf.len() && self.at < self.blocks.len() * 16 {
-            let from = &self.blocks[self.at / 16][self.at % 16..];
-            let k = from.len().min(buf.len() - n);
-            buf[n..n + k].copy_from_slice(&from[..k]);
-            n += k;
-            self.at += k;
-        }
+        let n = buf.len().min(self.held.len() - self.at);
+        buf[..n].copy_from_slice(&self.held[self.at..self.at + n]);
+        self.at += n;
         Ok(n)
     }
 }
 
 pub struct SevenZSeal {
-    aes: Aes256,
-    last: Block,
+    aes: Aes,
     props: Vec<u8>,
 }
 
@@ -392,12 +348,8 @@ impl sevenz::Seal for SevenZSeal {
     fn props(&self) -> Vec<u8> {
         self.props.clone()
     }
-    fn cover(&mut self, b: &mut [u8]) {
-        for b in b.as_chunks_mut::<16>().0 {
-            self.last.iter_mut().zip(&*b).for_each(|(l, b)| *l ^= b);
-            self.aes.encrypt_block(&mut self.last);
-            b.copy_from_slice(&self.last);
-        }
+    fn cover(&mut self, b: &mut [u8]) -> io::Result<()> {
+        self.aes.run(b)
     }
 }
 
@@ -422,9 +374,9 @@ mod tests {
             let mut s = WinZip::new("pässword").unwrap();
             let mut z = zip::Seal::head(&mut s);
             let mut b = d.clone();
-            b.chunks_mut(700).for_each(|b| zip::Seal::cover(&mut s, b));
+            b.chunks_mut(700).for_each(|b| zip::Seal::cover(&mut s, b).unwrap());
             z.extend(b);
-            z.extend(zip::Seal::tail(&mut s));
+            z.extend(zip::Seal::tail(&mut s).unwrap());
             let read = |z: &[u8], p| open_zip(p, zip::Cipher::Aes { bits: 256 }, z.len() as u64, Box::new(z)).and_then(all);
             assert!(read(&z, Some("pässword")).unwrap() == d);
             assert_eq!(read(&z, Some("password")).unwrap_err().kind(), io::ErrorKind::PermissionDenied);
@@ -440,7 +392,7 @@ mod tests {
     fn winzip_key() {
         let (mut s, _, check) = winzip_keys(b"password", b"saltsalt", 128).unwrap();
         let mut b = [0; 16];
-        s.cover(&mut b);
+        s.cover(&mut b).unwrap();
         assert_eq!((check.to_vec(), b.to_vec()), (bytes("ef61"), bytes("aa1e7bf52bbe03546126b3d7d69e52e4")));
     }
 
@@ -451,8 +403,8 @@ mod tests {
         let d: Vec<u8> = (0..70_000u32).map(|i| (i / 3) as u8).collect();
         let mut z = d.clone();
         let (a, b) = z.split_at_mut(4096);
-        s.cover(a);
-        s.cover(b);
+        s.cover(a).unwrap();
+        s.cover(b).unwrap();
         assert!(z != d);
         let read = |k: &SevenZ| all(k.open(&s.props(), Box::new(&z[..])).unwrap()).unwrap();
         assert!(read(&key) == d);
@@ -490,12 +442,12 @@ mod tests {
             let salt = [7; 16];
             let (mut stream, mut mac, check) = winzip_keys(p, &salt, 256).unwrap();
             let mut data = b"text".to_vec();
-            stream.cover(&mut data);
+            stream.cover(&mut data).unwrap();
             mac.update(&data);
             let mut z = salt.to_vec();
             z.extend(check);
             z.extend(data);
-            z.extend(&mac.finalize().into_bytes()[..10]);
+            z.extend(&mac.finish().unwrap()[..10]);
             let r = open_zip(Some("titök"), zip::Cipher::Aes { bits: 256 }, z.len() as u64, Box::new(&z[..])).and_then(all);
             assert_eq!(r.unwrap(), b"text");
         }

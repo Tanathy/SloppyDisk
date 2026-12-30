@@ -46,7 +46,6 @@ const LAYOUT: Layout = Layout {
     col_date: 118.0,
     col_attr: 44.0,
     button_height: 24.0,
-    toolbar_height: 44.0,
     dir_brackets: true,
     size_bytes: true,
     crumb_arrow: 0.0,

@@ -2219,13 +2219,15 @@ impl App {
         let dests = &self.settings.dest_history;
         look::dialog(ui, Window::new(title).id("modal").detached(crate::detached()).width(width), |ui| {
             let field_h = |ui: &mut Ui, s: &mut String, salt: &str, password: bool, hist: &[String]| {
-                let id = ui.make_id(("modal_field", salt));
+                // One for every frame: a focus asked for in the first one stays.
+                let id = guirust::ui::Id::new(("modal_field", salt));
                 let w = ui.available_width();
-                TextEdit::new(s).id(id).width(w).password(password).history(hist).show(ui);
+                // Before the field: what is typed in the dialog's first frame goes into it.
                 if focus {
                     ui.memory().request_focus(id);
                     ui.request_repaint();
                 }
+                TextEdit::new(s).id(id).width(w).password(password).history(hist).show(ui);
             };
             let field = |ui: &mut Ui, s: &mut String, salt: &str, password: bool| field_h(ui, s, salt, password, &[]);
             // Two halves with the usual gap of a form between them.
@@ -4198,14 +4200,25 @@ fn side_tabs(ui: &mut Ui, side: &[plugin::Tab], cur: &mut usize) -> Option<usize
     const X: f32 = 22.0;
     const PAD: f32 = 10.0;
     let avail = ui.available_width();
+    // A title wider than the column takes more lines, and its row the height of them.
+    let size = ui.style().font_size;
+    let lines: Vec<Vec<String>> = side.iter().map(|t| ui.wrap(&t.title(), size, avail - PAD - X)).collect();
     let widths: Vec<f32> = side.iter().map(|t| (gfx::width(ui.painter(), &t.title()) + PAD * 2.0 + X).min(avail)).collect();
     let slots = panel::flow(&widths, avail, 0.0);
-    let strip = ui.allocate(vec2(avail, H * panel::rows_of(&slots) as f32));
+    let line = gfx::line_height(ui.painter());
+    let mut tops = vec![0.0; panel::rows_of(&slots) + 1];
+    for (l, s) in lines.iter().zip(&slots) {
+        tops[s.1 + 1] = f32::max(tops[s.1 + 1], H + (l.len() as f32 - 1.0) * line);
+    }
+    for i in 1..tops.len() {
+        tops[i] += tops[i - 1];
+    }
+    let strip = ui.allocate(vec2(avail, tops[tops.len() - 1]));
     #[cfg(test)]
     SIDE_TABS.with(|v| v.borrow_mut().clear());
     let p = ui.painter().with_clip(strip);
-    for (i, (t, &(sx, row, w))) in side.iter().zip(&slots).enumerate() {
-        let r = Rect::from_min_size(pos(strip.left() + sx, strip.top() + row as f32 * H), vec2(w, H));
+    for (i, (l, &(sx, row, w))) in lines.iter().zip(&slots).enumerate() {
+        let r = Rect::from_min_size(pos(strip.left() + sx, strip.top() + tops[row]), vec2(w, tops[row + 1] - tops[row]));
         let xr = Rect::from_min_max(pos(r.right() - X, r.top()), r.max);
         let xb = ui.interact(xr, ui.make_id(("side_tab_x", i)), guirust::ui::Sense::CLICK);
         let tb = ui.interact(r, ui.make_id(("side_tab", i)), guirust::ui::Sense::CLICK);
@@ -4215,8 +4228,10 @@ fn side_tabs(ui: &mut Ui, side: &[plugin::Tab], cur: &mut usize) -> Option<usize
         } else if tb.hovered {
             p.rect(r, 0.0, theme::over(c.bg, c.hover));
         }
-        let title = t.title();
-        gfx::text_left(&p.with_clip(Rect::from_min_max(r.min, pos(xr.left(), r.bottom()))), r.left() + PAD, r.center().y, &title, if on { c.text } else { c.text_dim });
+        let first = r.center().y - (l.len() as f32 - 1.0) * line * 0.5;
+        for (k, s) in l.iter().enumerate() {
+            gfx::text_left(&p, r.left() + PAD, first + k as f32 * line, s, if on { c.text } else { c.text_dim });
+        }
         if xb.hovered {
             p.rect(xr.shrink(4.0), 0.0, c.cursor_inactive);
         }
@@ -4408,6 +4423,74 @@ mod interaction_tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// A click on a metadata column's header sorts by the value, the next one the other way
+    /// round; files without a value stay last, the cursor on its file.
+    #[test]
+    fn a_metadata_column_sorts_the_list() {
+        INLINE.store(true, std::sync::atomic::Ordering::Relaxed);
+        if !plugin::all().iter().any(|p| p.id() == "metadata") {
+            return;
+        }
+        let dir = std::env::temp_dir().join("sc_meta_sort");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("folder")).unwrap();
+        let chunk = |ty: &[u8], d: &[u8]| [&(d.len() as u32).to_be_bytes()[..], ty, d, &[0; 4]].concat();
+        for (name, w, h) in [("a.png", 200u8, 100u8), ("b.png", 90, 2), ("c.png", 100, 100)] {
+            let png = [&b"\x89PNG\r\n\x1a\n"[..], &chunk(b"IHDR", &[0, 0, 0, w, 0, 0, 0, h, 8, 6, 0, 0, 0]), &chunk(b"IEND", &[])].concat();
+            std::fs::write(dir.join(name), png).unwrap();
+        }
+        std::fs::write(dir.join("0.txt"), "x").unwrap();
+        let mut h = guirust::testing::Harness::new(App::new(), (1280.0, 820.0));
+        h.step();
+        h.app.panels[0].load(&dir, Some("a.png")).unwrap();
+        h.app.panels[0].set_fields(vec!["md_dimensions".into()]);
+        let settle = |h: &mut guirust::testing::Harness<App>| {
+            for _ in 0..200 {
+                h.step();
+                if h.app.panels[0].meta_settled() && h.text_rects(tr("md_dimensions")).len() == 1 {
+                    return;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(25));
+            }
+            panic!("the values did not arrive");
+        };
+        settle(&mut h);
+        let names = |h: &guirust::testing::Harness<App>| h.app.panels[0].entries.iter().skip(1).map(|e| e.name.clone()).collect::<Vec<_>>().join(" ");
+        let click = |h: &mut guirust::testing::Harness<App>| {
+            let at = h.text_rects(tr("md_dimensions"))[0].center();
+            h.click(at);
+            h.step();
+        };
+        assert_eq!(names(&h), "folder 0.txt a.png b.png c.png");
+        click(&mut h);
+        assert_eq!(names(&h), "folder b.png c.png a.png 0.txt");
+        assert_eq!(h.app.panels[0].current().unwrap().name, "a.png");
+        click(&mut h);
+        assert_eq!(names(&h), "folder a.png c.png b.png 0.txt");
+        // Another reading of the folder keeps the order.
+        h.app.panels[0].refresh();
+        settle(&mut h);
+        assert_eq!(names(&h), "folder a.png c.png b.png 0.txt");
+        h.app.panels[0].set_fields(Vec::new());
+        h.step();
+        assert_eq!(names(&h), "folder 0.txt a.png b.png c.png", "without the column, by name");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// What is typed right after F7 is in the new folder's name.
+    #[test]
+    fn a_dialog_takes_typing_from_its_first_frame() {
+        INLINE.store(true, std::sync::atomic::Ordering::Relaxed);
+        let mut h = guirust::testing::Harness::new(App::new(), (1280.0, 820.0));
+        h.step();
+        h.named(NamedKey::F7);
+        h.type_text("new");
+        h.type_text("_dir");
+        h.step();
+        let Modal::Mkdir { name, .. } = &h.app.modal else { panic!("no dialog") };
+        assert_eq!(name, "new_dir");
+    }
+
     /// Old per-extension vaults move into the one file; a master password locks it,
     /// the prompt opens when an extension reads, and each handle sees its own share.
     #[test]
@@ -4467,6 +4550,22 @@ mod interaction_tests {
         let by_id = |id: &str| plugin::all().iter().position(|p| p.id() == id);
         let (Some(a), Some(b)) = (by_id("websocket"), by_id("sockets")) else { return };
         h.app.side.clear();
+        // Wider than the column: whole, on more lines.
+        let file = std::env::temp_dir().join(format!("sc_{}.txt", "long name ".repeat(12).trim_end()));
+        std::fs::write(&file, "x").unwrap();
+        if let Some(hex) = by_id("hex") {
+            h.app.panels[0].load(&std::env::temp_dir(), file.file_name().and_then(|n| n.to_str())).unwrap();
+            h.app.active = 0;
+            h.app.run_cmd(Cmd::Plugin(hex, 0));
+            h.step();
+            h.step();
+            let tab = SIDE_TABS.with(|v| v.borrow()[0].0);
+            assert!(tab.height() > 40.0, "{tab:?}");
+            let line = |s: &str| h.text_rects(s).iter().any(|r| tab.contains(r.center()));
+            assert!(h.texts().iter().any(|t| t.ends_with("name.txt") && line(t)), "the end of the title shows");
+            h.app.side.clear();
+        }
+        let _ = std::fs::remove_file(&file);
         h.app.run_cmd(Cmd::Plugin(a, 0));
         h.step();
         h.app.run_cmd(Cmd::Plugin(b, 0));

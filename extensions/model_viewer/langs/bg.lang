@@ -1,5 +1,5 @@
 model_viewer = Преглед на 3D модели
-model_viewer_desc = 3D модели в бързия преглед (F3, Ctrl+Q)
+model_viewer_desc = 3D модели в бързия преглед
 model_bad = Повредено или не е 3D модел
 model_empty = В модела няма нищо за показване
 model_too_large = Моделът е твърде голям за бърз преглед

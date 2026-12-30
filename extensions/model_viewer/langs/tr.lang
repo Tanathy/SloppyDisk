@@ -1,5 +1,5 @@
 model_viewer = 3B model görüntüleyici
-model_viewer_desc = Hızlı görünümde 3B modeller (F3, Ctrl+Q)
+model_viewer_desc = Hızlı görünümde 3B modeller
 model_bad = Bozuk veya 3B model değil
 model_empty = Modelde gösterilecek bir şey yok
 model_too_large = Model hızlı görünüm için çok büyük

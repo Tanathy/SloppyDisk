@@ -1,6 +1,6 @@
 //! Encodings and hashes used by the request builder and the auth schemes.
 
-use hmac::{Hmac, Mac};
+pub use sc_crypt::Kind;
 pub use sc_net::bytes::base64;
 
 /// URL-safe, no padding (JWT).
@@ -69,38 +69,12 @@ pub fn hex(b: &[u8]) -> String {
     sc_vault::hex(b)
 }
 
-pub fn sha256(b: &[u8]) -> Vec<u8> {
-    use sha2::Digest;
-    sha2::Sha256::digest(b).to_vec()
+pub fn hash(kind: Kind, b: &[u8]) -> Result<Vec<u8>, String> {
+    sc_crypt::hash(kind, b).map_err(|e| e.to_string())
 }
 
-pub fn md5(b: &[u8]) -> Vec<u8> {
-    use md5::Digest;
-    md5::Md5::digest(b).to_vec()
-}
-
-pub fn hmac_sha1(k: &[u8], d: &[u8]) -> Vec<u8> {
-    let mut m = <Hmac<sha1::Sha1> as Mac>::new_from_slice(k).expect("HMAC takes any key length");
-    m.update(d);
-    m.finalize().into_bytes().to_vec()
-}
-
-pub fn hmac_sha256(k: &[u8], d: &[u8]) -> Vec<u8> {
-    let mut m = <Hmac<sha2::Sha256> as Mac>::new_from_slice(k).expect("HMAC takes any key length");
-    m.update(d);
-    m.finalize().into_bytes().to_vec()
-}
-
-pub fn hmac_sha384(k: &[u8], d: &[u8]) -> Vec<u8> {
-    let mut m = <Hmac<sha2::Sha384> as Mac>::new_from_slice(k).expect("HMAC takes any key length");
-    m.update(d);
-    m.finalize().into_bytes().to_vec()
-}
-
-pub fn hmac_sha512(k: &[u8], d: &[u8]) -> Vec<u8> {
-    let mut m = <Hmac<sha2::Sha512> as Mac>::new_from_slice(k).expect("HMAC takes any key length");
-    m.update(d);
-    m.finalize().into_bytes().to_vec()
+pub fn hmac(kind: Kind, key: &[u8], b: &[u8]) -> Result<Vec<u8>, String> {
+    sc_crypt::hmac(kind, key, b).map_err(|e| e.to_string())
 }
 
 /// Splits "scheme://host:port/path?query" → (scheme, host[:port], path, query).

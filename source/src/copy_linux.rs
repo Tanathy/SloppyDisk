@@ -2,6 +2,7 @@
 //! the kernel elsewhere, and through memory as the last resort.
 
 use super::Progress;
+use sc_base::sys;
 use std::ffi::CString;
 use std::fs::{File, Metadata, OpenOptions, Permissions};
 use std::io::{self, Read, Write};
@@ -26,13 +27,13 @@ pub fn rename_new(src: &Path, dst: &Path) -> io::Result<()> {
         return Err(io::Error::other("injected"));
     }
     let (a, b) = (c_path(src)?, c_path(dst)?);
-    // SAFETY: NUL-terminated paths. By number: the call is newer than the oldest C library supported.
-    if unsafe { libc::syscall(libc::SYS_renameat2, libc::AT_FDCWD, a.as_ptr(), libc::AT_FDCWD, b.as_ptr(), libc::RENAME_NOREPLACE) } == 0 {
+    // SAFETY: NUL-terminated paths.
+    if unsafe { sys::renameat2(sys::AT_FDCWD, a.as_ptr(), sys::AT_FDCWD, b.as_ptr(), sys::RENAME_NOREPLACE) } == 0 {
         return Ok(());
     }
     let e = io::Error::last_os_error();
     // File systems without the flag (NFS, some FUSE ones).
-    if !matches!(e.raw_os_error(), Some(libc::EINVAL | libc::ENOSYS)) {
+    if !matches!(e.raw_os_error(), Some(sys::EINVAL | sys::ENOSYS)) {
         return Err(e);
     }
     if dst.symlink_metadata().is_ok() {
@@ -52,7 +53,7 @@ pub fn copy(src: &Path, dst: &Path, unbuffered: bool, p: &Progress, turn: &mut O
     let mut to = create(dst)?;
     let md = from.metadata()?;
     // SAFETY: two open files.
-    if unsafe { libc::ioctl(to.as_raw_fd(), libc::FICLONE as _, from.as_raw_fd()) } == 0 {
+    if unsafe { sys::ioctl(to.as_raw_fd(), sys::FICLONE, from.as_raw_fd()) } == 0 {
         super::advance(md.len(), p);
     } else {
         stream(&mut from, &mut to, unbuffered, p, turn)?;
@@ -66,7 +67,7 @@ fn stream(from: &mut File, to: &mut File, unbuffered: bool, p: &Progress, turn: 
     loop {
         let n = if in_kernel {
             // SAFETY: two open files, their own positions.
-            let n = unsafe { libc::syscall(libc::SYS_copy_file_range, from.as_raw_fd(), std::ptr::null_mut::<i64>(), to.as_raw_fd(), std::ptr::null_mut::<i64>(), STEP, 0u32) };
+            let n = unsafe { sys::copy_file_range(from.as_raw_fd(), std::ptr::null_mut(), to.as_raw_fd(), std::ptr::null_mut(), STEP, 0) };
             // Refused between these file systems, or a file of /proc that has no length.
             if n < 0 || n == 0 && at == 0 {
                 in_kernel = false;
@@ -84,12 +85,12 @@ fn stream(from: &mut File, to: &mut File, unbuffered: bool, p: &Progress, turn: 
         }
         if unbuffered {
             // Written out and dropped from the page cache, which all drives share.
-            const OUT: libc::c_uint = libc::SYNC_FILE_RANGE_WAIT_BEFORE | libc::SYNC_FILE_RANGE_WRITE | libc::SYNC_FILE_RANGE_WAIT_AFTER;
+            const OUT: u32 = sys::SYNC_FILE_RANGE_WAIT_BEFORE | sys::SYNC_FILE_RANGE_WRITE | sys::SYNC_FILE_RANGE_WAIT_AFTER;
             // SAFETY: advice about ranges of open files.
             unsafe {
-                libc::sync_file_range(to.as_raw_fd(), at, n as i64, OUT);
-                libc::posix_fadvise(to.as_raw_fd(), at, n as i64, libc::POSIX_FADV_DONTNEED);
-                libc::posix_fadvise(from.as_raw_fd(), at, n as i64, libc::POSIX_FADV_DONTNEED);
+                sys::sync_file_range(to.as_raw_fd(), at, n as i64, OUT);
+                sys::posix_fadvise(to.as_raw_fd(), at, n as i64, sys::POSIX_FADV_DONTNEED);
+                sys::posix_fadvise(from.as_raw_fd(), at, n as i64, sys::POSIX_FADV_DONTNEED);
             }
         }
         at += n as i64;
@@ -109,10 +110,10 @@ fn stream(from: &mut File, to: &mut File, unbuffered: bool, p: &Progress, turn: 
 pub fn attributes(path: &Path) -> Vec<CString> {
     let Ok(c) = c_path(path) else { return Vec::new() };
     // SAFETY: a NUL-terminated path; the first call asks for the length only.
-    let n = unsafe { libc::listxattr(c.as_ptr(), std::ptr::null_mut(), 0) };
+    let n = unsafe { sys::listxattr(c.as_ptr(), std::ptr::null_mut(), 0) };
     let mut buf = vec![0u8; n.max(0) as usize];
     // SAFETY: a buffer of the length passed.
-    let n = unsafe { libc::listxattr(c.as_ptr(), buf.as_mut_ptr().cast(), buf.len()) };
+    let n = unsafe { sys::listxattr(c.as_ptr(), buf.as_mut_ptr().cast(), buf.len()) };
     buf.truncate(n.max(0) as usize);
     buf.split(|b| *b == 0).filter(|s| !s.is_empty()).filter_map(|s| CString::new(s).ok()).collect()
 }
@@ -121,10 +122,10 @@ fn copy_attribute(src: &Path, dst: &Path, name: &CString) -> io::Result<()> {
     let (a, b) = (c_path(src)?, c_path(dst)?);
     // SAFETY: NUL-terminated names, buffers of the lengths passed.
     unsafe {
-        let n = libc::getxattr(a.as_ptr(), name.as_ptr(), std::ptr::null_mut(), 0);
+        let n = sys::getxattr(a.as_ptr(), name.as_ptr(), std::ptr::null_mut(), 0);
         let mut v = vec![0u8; n.max(0) as usize];
-        let n = libc::getxattr(a.as_ptr(), name.as_ptr(), v.as_mut_ptr().cast(), v.len());
-        if n < 0 || libc::setxattr(b.as_ptr(), name.as_ptr(), v.as_ptr().cast(), n as usize, 0) != 0 {
+        let n = sys::getxattr(a.as_ptr(), name.as_ptr(), v.as_mut_ptr().cast(), v.len());
+        if n < 0 || sys::setxattr(b.as_ptr(), name.as_ptr(), v.as_ptr().cast(), n as usize, 0) != 0 {
             return Err(io::Error::last_os_error());
         }
     }
@@ -152,7 +153,7 @@ pub fn copy_rights(src: &Path, dst: &Path) -> io::Result<()> {
     Ok(())
 }
 
-pub const ALREADY_EXISTS: i32 = libc::EEXIST;
+pub const ALREADY_EXISTS: i32 = sys::EEXIST;
 
 /// A new file to write and read back; nobody else's until it gets its own rights.
 pub fn create(path: &Path) -> io::Result<File> {
@@ -165,7 +166,7 @@ pub fn open_from_disk(path: &Path) -> io::Result<File> {
     // Only pages that are written out can be dropped.
     f.sync_data()?;
     // SAFETY: advice about an open file.
-    unsafe { libc::posix_fadvise(f.as_raw_fd(), 0, 0, libc::POSIX_FADV_DONTNEED) };
+    unsafe { sys::posix_fadvise(f.as_raw_fd(), 0, 0, sys::POSIX_FADV_DONTNEED) };
     Ok(f)
 }
 
@@ -191,7 +192,7 @@ pub fn replace(src: &Path, dst: &Path) -> io::Result<()> {
 /// The mode of a copy. File systems without one (FAT) refuse it.
 pub fn set_mode(dst: &Path, md: &Metadata) -> io::Result<()> {
     match std::fs::set_permissions(dst, Permissions::from_mode(md.mode() & 0o777)) {
-        Err(e) if matches!(e.raw_os_error(), Some(libc::EPERM | libc::EOPNOTSUPP)) => Ok(()),
+        Err(e) if matches!(e.raw_os_error(), Some(sys::EPERM | sys::EOPNOTSUPP)) => Ok(()),
         r => r,
     }
 }

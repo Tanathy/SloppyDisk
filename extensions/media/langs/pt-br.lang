@@ -1,5 +1,5 @@
 media = Reprodutor de mídia
-media_desc = Vídeo e áudio na visualização rápida (Ctrl+Q)
+media_desc = Vídeo e áudio na visualização rápida
 media_start = Arquivo aberto
 media_first = Primeiro quadro, em pausa
 media_play = Reproduz

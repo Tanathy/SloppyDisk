@@ -1,5 +1,5 @@
 media = Médialejátszó
-media_desc = Videó és hang a gyorsnézetben (Ctrl+Q)
+media_desc = Videó és hang a gyorsnézetben
 media_start = Megnyitott fájl
 media_first = Első képkocka, megáll
 media_play = Elindul

@@ -568,10 +568,10 @@ fn oauth2_token_with(a: &crate::model::Auth, v: &Vars, s: &Settings, cancel: &At
 }
 
 /// PKCE pair (verifier, S256 challenge), RFC 7636.
-pub fn pkce() -> (String, String) {
+pub fn pkce() -> Result<(String, String), String> {
     let verifier = b64url(&crate::vars::random_bytes::<32>());
-    let challenge = b64url(&sha256(verifier.as_bytes()));
-    (verifier, challenge)
+    let challenge = b64url(&hash(Kind::Sha256, verifier.as_bytes())?);
+    Ok((verifier, challenge))
 }
 
 /// Browser login → (code, PKCE verifier, redirect URI). Waits up to 5 minutes.
@@ -589,7 +589,7 @@ fn oauth2_browser(g: &dyn Fn(&str) -> String, cancel: &AtomicBool, browser: &dyn
     }
     let listener = std::net::TcpListener::bind((if h == "::1" { "::1" } else { "127.0.0.1" }, port)).map_err(|e| format!("127.0.0.1:{port}: {e}"))?;
     listener.set_nonblocking(true).map_err(|e| e.to_string())?;
-    let (verifier, challenge) = pkce();
+    let (verifier, challenge) = pkce()?;
     let state = sc_vault::hex(&crate::vars::random_bytes::<16>());
     let mut q = vec![
         ("response_type".to_string(), "code".to_string()),
@@ -753,9 +753,9 @@ mod tests {
 
     #[test]
     fn pkce_pair() {
-        let (v, c) = pkce();
+        let (v, c) = pkce().unwrap();
         assert_eq!(v.len(), 43);
-        assert_eq!(c, b64url(&sha256(v.as_bytes())));
+        assert_eq!(c, b64url(&hash(Kind::Sha256, v.as_bytes()).unwrap()));
         assert!(v.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_'));
     }
 

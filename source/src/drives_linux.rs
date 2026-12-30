@@ -108,9 +108,9 @@ pub fn watch(changed: fn()) {
     use std::os::fd::AsRawFd;
     std::thread::spawn(move || {
         let Ok(f) = std::fs::File::open("/proc/self/mountinfo") else { return };
-        let mut p = libc::pollfd { fd: f.as_raw_fd(), events: libc::POLLPRI, revents: 0 };
+        let mut p = sc_base::sys::pollfd { fd: f.as_raw_fd(), events: sc_base::sys::POLLPRI, revents: 0 };
         // SAFETY: one valid pollfd; the kernel reports a change of the table as POLLPRI | POLLERR.
-        while unsafe { libc::poll(&mut p, 1, -1) } > 0 {
+        while unsafe { sc_base::sys::poll(&mut p, 1, -1) } > 0 {
             read();
             changed();
         }

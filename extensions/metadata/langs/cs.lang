@@ -1,5 +1,5 @@
 md_name = Metadata souborů
-md_desc = Co je zapsáno uvnitř souborů, do sloupců seznamu: fotky (EXIF), zvuk, video, dokumenty, podpis a hlavička programů, práva (pravým tlačítkem na záhlaví sloupce).
+md_desc = Co je zapsáno uvnitř souborů, do sloupců seznamu: fotky (EXIF), zvuk, video, dokumenty, podpis a hlavička programů, práva
 md_dimensions = Rozměry
 md_camera = Fotoaparát
 md_taken = Pořízeno
@@ -48,4 +48,4 @@ md_g_message = Zpráva
 md_g_calendar = Kalendář
 md_g_program = Program
 md_g_file = Soubor
-md_desc_linux = Co je zapsáno uvnitř souborů, do sloupců seznamu: fotky (EXIF), zvuk, hlavička programů, práva (pravým tlačítkem na záhlaví sloupce).
+md_desc_linux = Co je zapsáno uvnitř souborů, do sloupců seznamu: fotky (EXIF), zvuk, hlavička programů, práva

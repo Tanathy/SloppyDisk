@@ -1,5 +1,5 @@
 net_name = Red
-net_desc = Explora unidades asignadas, ubicaciones de red, equipos y sus recursos compartidos.
+net_desc = Explora unidades asignadas, ubicaciones de red, equipos y sus recursos compartidos
 net_open = Entorno de red
 net_root_label = Red
 net_login_title = Iniciar sesión: {0}

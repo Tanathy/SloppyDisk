@@ -1,5 +1,5 @@
 hex_name = Binarni / HEX uređivač
-hex_desc = Prikazuje i uređuje bilo koju datoteku bajt po bajt (Ctrl+F3).
+hex_desc = Prikazuje i uređuje bilo koju datoteku bajt po bajt
 hex_open = HEX uređivač
 hex_no_file = Prvo stavi pokazivač na datoteku.
 hex_too_large = Datoteka je prevelika za HEX uređivač ({0}).

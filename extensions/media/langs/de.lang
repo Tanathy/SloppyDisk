@@ -1,5 +1,5 @@
 media = Medienwiedergabe
-media_desc = Video und Audio in der Schnellansicht (Strg+Q)
+media_desc = Video und Audio in der Schnellansicht
 media_start = Geöffnete Datei
 media_first = Erstes Bild, angehalten
 media_play = Wird abgespielt

@@ -1,5 +1,5 @@
 md_name = Dosya üst verileri
-md_desc = Listenin sütunları için dosyaların içinde yazanlar: fotoğraflar (EXIF), ses, video, belgeler, programların imzası ve üstbilgisi, haklar (sütun başlığına sağ tıkla).
+md_desc = Listenin sütunları için dosyaların içinde yazanlar: fotoğraflar (EXIF), ses, video, belgeler, programların imzası ve üstbilgisi, haklar
 md_dimensions = Boyutlar
 md_camera = Kamera
 md_taken = Çekim tarihi
@@ -48,4 +48,4 @@ md_g_message = İleti
 md_g_calendar = Takvim
 md_g_program = Program
 md_g_file = Dosya
-md_desc_linux = Listenin sütunları için dosyaların içinde yazanlar: fotoğraflar (EXIF), ses, programların üstbilgisi, haklar (sütun başlığına sağ tıkla).
+md_desc_linux = Listenin sütunları için dosyaların içinde yazanlar: fotoğraflar (EXIF), ses, programların üstbilgisi, haklar

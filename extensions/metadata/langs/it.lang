@@ -1,5 +1,5 @@
 md_name = Metadati dei file
-md_desc = Ciò che è scritto dentro i file, per le colonne dell'elenco: foto (EXIF), audio, video, documenti, firma e intestazione dei programmi, diritti (clic destro sull'intestazione della colonna).
+md_desc = Ciò che è scritto dentro i file, per le colonne dell'elenco: foto (EXIF), audio, video, documenti, firma e intestazione dei programmi, diritti
 md_dimensions = Dimensioni
 md_camera = Fotocamera
 md_taken = Scattata
@@ -48,4 +48,4 @@ md_g_message = Messaggio
 md_g_calendar = Calendario
 md_g_program = Programma
 md_g_file = File
-md_desc_linux = Ciò che è scritto dentro i file, per le colonne dell'elenco: foto (EXIF), audio, intestazione dei programmi, diritti (clic destro sull'intestazione della colonna).
+md_desc_linux = Ciò che è scritto dentro i file, per le colonne dell'elenco: foto (EXIF), audio, intestazione dei programmi, diritti

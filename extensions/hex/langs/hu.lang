@@ -1,5 +1,5 @@
 hex_name = Bináris / HEX szerkesztő
-hex_desc = Bármely fájl megtekintése és szerkesztése bájtonként (Ctrl+F3).
+hex_desc = Bármely fájl megtekintése és szerkesztése bájtonként
 hex_open = HEX szerkesztő
 hex_no_file = Előbb állj a kurzorral egy fájlra.
 hex_too_large = A fájl túl nagy a HEX szerkesztőhöz ({0}).

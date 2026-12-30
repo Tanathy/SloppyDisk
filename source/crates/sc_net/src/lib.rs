@@ -6,7 +6,7 @@ pub mod http;
 pub mod log;
 pub mod page;
 pub mod testing;
-pub mod tls;
+pub use sc_crypt::tls;
 
 pub use log::{Dir, Log};
 

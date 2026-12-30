@@ -1,5 +1,5 @@
 media = Medya oynatıcı
-media_desc = Hızlı görünümde video ve ses (Ctrl+Q)
+media_desc = Hızlı görünümde video ve ses
 media_start = Açılan dosya
 media_first = İlk kare, duraklatılmış
 media_play = Oynatılır

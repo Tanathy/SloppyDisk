@@ -1,5 +1,5 @@
 md_name = Metadane plików
-md_desc = Dane zapisane w plikach, dla kolumn listy: zdjęcia (EXIF), dźwięk, wideo, dokumenty, podpis i nagłówek programów, uprawnienia (prawy przycisk na nagłówku kolumny).
+md_desc = Dane zapisane w plikach, dla kolumn listy: zdjęcia (EXIF), dźwięk, wideo, dokumenty, podpis i nagłówek programów, uprawnienia
 md_dimensions = Wymiary
 md_camera = Aparat
 md_taken = Zrobione
@@ -48,4 +48,4 @@ md_g_message = Wiadomość
 md_g_calendar = Kalendarz
 md_g_program = Program
 md_g_file = Plik
-md_desc_linux = Dane zapisane w plikach, dla kolumn listy: zdjęcia (EXIF), dźwięk, nagłówek programów, uprawnienia (prawy przycisk na nagłówku kolumny).
+md_desc_linux = Dane zapisane w plikach, dla kolumn listy: zdjęcia (EXIF), dźwięk, nagłówek programów, uprawnienia

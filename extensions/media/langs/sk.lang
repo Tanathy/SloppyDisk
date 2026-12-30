@@ -1,5 +1,5 @@
 media = Prehrávač médií
-media_desc = Video a zvuk v rýchlom náhľade (Ctrl+Q)
+media_desc = Video a zvuk v rýchlom náhľade
 media_start = Otvorený súbor
 media_first = Prvá snímka, pozastavené
 media_play = Prehrá sa

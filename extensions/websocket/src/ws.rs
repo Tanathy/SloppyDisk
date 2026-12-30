@@ -2,7 +2,6 @@
 //! frames, fragments, and the closing one. No extensions.
 
 use sc_net::http::{find, has_word, read_head, read_lines, write_head, Head, Url};
-use sha1::{Digest, Sha1};
 use std::io::{self, BufReader, Read, Write};
 
 /// A message, all its fragments together.
@@ -49,8 +48,9 @@ fn random() -> u64 {
     std::collections::hash_map::RandomState::new().build_hasher().finish()
 }
 
-fn accept_key(key: &str) -> String {
-    sc_net::bytes::base64(&Sha1::digest(format!("{key}258EAFA5-E914-47DA-95CA-C5AB0DC85B11")))
+fn accept_key(key: &str) -> Result<String, String> {
+    let hash = sc_crypt::hash(sc_crypt::Kind::Sha1, format!("{key}258EAFA5-E914-47DA-95CA-C5AB0DC85B11").as_bytes());
+    Ok(sc_net::bytes::base64(&hash.map_err(|e| e.to_string())?))
 }
 
 pub struct WebSocket<S> {
@@ -87,7 +87,7 @@ pub fn connect<S: Read + Write>(s: S, url: &Url, headers: &[(String, String)]) -
     if !has_word(h, "upgrade", "websocket") || !has_word(h, "connection", "upgrade") {
         return refused("the answer does not switch to WebSocket");
     }
-    if find(h, "sec-websocket-accept") != Some(&accept_key(&key)) {
+    if find(h, "sec-websocket-accept") != Some(&accept_key(&key)?) {
         return refused("wrong Sec-WebSocket-Accept");
     }
     if find(h, "sec-websocket-protocol").is_some_and(|p| !has_word(&all, "sec-websocket-protocol", p)) {
@@ -110,7 +110,7 @@ pub fn accept<S: Read + Write>(s: S, seen: impl FnOnce(&str, &[(String, String)]
         let _ = r.get_mut().write_all(format!("HTTP/1.1 {status}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").as_bytes());
         return Err("not a WebSocket request".into());
     };
-    let answer = format!("HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Accept: {}\r\n\r\n", accept_key(key));
+    let answer = format!("HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Accept: {}\r\n\r\n", accept_key(key)?);
     r.get_mut().write_all(answer.as_bytes()).map_err(|e| e.to_string())?;
     let input = r.buffer().to_vec();
     Ok(WebSocket::new(r.into_inner(), false, input))
@@ -349,7 +349,7 @@ mod tests {
 
     #[test]
     fn the_key_of_the_rfc() {
-        assert_eq!(accept_key("dGhlIHNhbXBsZSBub25jZQ=="), "s3pPLMBiTxaQ9kYGzzhZRbK+xOo=");
+        assert_eq!(accept_key("dGhlIHNhbXBsZSBub25jZQ==").unwrap(), "s3pPLMBiTxaQ9kYGzzhZRbK+xOo=");
     }
 
     #[test]

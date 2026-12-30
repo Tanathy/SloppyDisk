@@ -2,6 +2,8 @@
 //! ("sda"), given when the name is first seen.
 
 use super::DiskDesc;
+use sc_base::sys;
+use sc_base::time::Local;
 use std::collections::HashSet;
 use std::fs::{self, File};
 use std::io::{self, Read, Seek, SeekFrom};
@@ -11,31 +13,30 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-fn blank() -> libc::tm {
-    // SAFETY: a plain C record of numbers and a pointer that may be null.
-    unsafe { std::mem::zeroed() }
-}
-
 /// "2024-03-15 14:02" in the computer's time zone.
 pub fn local_time(t: SystemTime) -> String {
-    let Ok(d) = t.duration_since(UNIX_EPOCH) else { return String::new() };
-    let (secs, mut v) = (d.as_secs() as libc::time_t, blank());
-    // SAFETY: both live on the stack.
-    if unsafe { libc::localtime_r(&secs, &mut v) }.is_null() {
+    if t < UNIX_EPOCH {
         return String::new();
     }
-    format!("{}-{:02}-{:02} {:02}:{:02}", v.tm_year + 1900, v.tm_mon + 1, v.tm_mday, v.tm_hour, v.tm_min)
+    let v = Local::at(t);
+    format!("{}-{:02}-{:02} {:02}:{:02}", v.year, v.month, v.day, v.hour, v.min)
 }
 
 /// [year, month, day, hour, minute, second] in the computer's time zone (EXIF keeps camera time).
 pub fn from_local(v: [u16; 6]) -> Option<SystemTime> {
     let n = v.map(i32::from);
-    let mut t = libc::tm { tm_year: n[0] - 1900, tm_mon: n[1] - 1, tm_mday: n[2], tm_hour: n[3], tm_min: n[4], tm_sec: n[5], tm_isdst: -1, ..blank() };
+    let mut t = sys::tm { tm_year: n[0] - 1900, tm_mon: n[1] - 1, tm_mday: n[2], tm_hour: n[3], tm_min: n[4], tm_sec: n[5], tm_isdst: -1, ..sys::tm::zeroed() };
     // SAFETY: a live record; it comes back normalised.
-    let secs = unsafe { libc::mktime(&mut t) };
+    let secs = unsafe { sys::mktime(&mut t) };
     // A 31st of February becomes a day in March: not a date.
     let same = (t.tm_mon, t.tm_mday, t.tm_min, t.tm_sec) == (n[1] - 1, n[2], n[4], n[5]);
     same.then(|| UNIX_EPOCH + Duration::from_secs(secs.max(0) as u64))
+}
+
+/// The folder of a device in /sys.
+fn node(rdev: u64) -> String {
+    let (major, minor) = sys::device(rdev);
+    format!("/sys/dev/block/{major}:{minor}")
 }
 
 struct Mount {
@@ -92,7 +93,7 @@ pub fn drives() -> Vec<String> {
 fn device(m: &Mount) -> Option<PathBuf> {
     fs::canonicalize(format!("/sys/dev/block/{}", m.dev)).ok().or_else(|| {
         let rdev = m.source.starts_with("/dev").then(|| fs::metadata(&m.source).ok()).flatten()?.rdev();
-        fs::canonicalize(format!("/sys/dev/block/{}:{}", libc::major(rdev), libc::minor(rdev))).ok()
+        fs::canonicalize(node(rdev)).ok()
     })
 }
 
@@ -243,7 +244,7 @@ impl Device {
     pub fn open(path: &str) -> io::Result<Device> {
         let file = File::open(path)?;
         let rdev = file.metadata()?.rdev();
-        Ok(Device { file, sys: format!("/sys/dev/block/{}:{}", libc::major(rdev), libc::minor(rdev)).into() })
+        Ok(Device { file, sys: node(rdev).into() })
     }
 
     pub fn len(&self) -> io::Result<u64> {
@@ -254,7 +255,7 @@ impl Device {
 impl Read for Device {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
         // An unplugged disk fails like a bad sector does.
-        self.file.read(buf).map_err(|e| if self.sys.exists() { e } else { io::Error::from_raw_os_error(libc::ENODEV) })
+        self.file.read(buf).map_err(|e| if self.sys.exists() { e } else { io::Error::from_raw_os_error(sys::ENODEV) })
     }
 }
 
@@ -266,7 +267,7 @@ impl Seek for Device {
 
 /// Errors of a drive that is gone (unplugged, bus reset), not of a bad sector.
 pub fn gone(e: &io::Error) -> bool {
-    e.kind() == io::ErrorKind::TimedOut || matches!(e.raw_os_error(), Some(libc::ENOENT | libc::ENXIO | libc::ENODEV | libc::ESHUTDOWN | libc::ENOMEDIUM))
+    e.kind() == io::ErrorKind::TimedOut || matches!(e.raw_os_error(), Some(sys::ENOENT | sys::ENXIO | sys::ENODEV | sys::ESHUTDOWN | sys::ENOMEDIUM))
 }
 
 /// Files here take room only as they fill.

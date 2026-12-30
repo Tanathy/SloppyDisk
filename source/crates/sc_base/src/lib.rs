@@ -16,6 +16,8 @@ pub mod ppmd;
 pub mod regex;
 pub mod sevenz;
 pub mod space;
+#[cfg(not(windows))]
+pub mod sys;
 pub mod tar;
 pub mod time;
 pub mod xz;

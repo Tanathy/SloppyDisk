@@ -8,6 +8,4 @@ description = "Shared parts of Sloppy Disk's network test extensions: TLS setup,
 sc_base = { path = "../sc_base" }
 sc_api = { path = "../sc_api" }
 guirust = { path = "../../../../../GUI Systems/RUST GUI" }
-rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12", "logging"] }
-rustls-platform-verifier = "0.7"
-sha2 = "0.10"
+sc_crypt = { path = "../sc_crypt" }

@@ -17,7 +17,4 @@ sc_net = { path = "../../source/crates/sc_net" }
 sc_vault = { path = "../../source/crates/sc_vault" }
 guirust = { path = "../../../../GUI Systems/RUST GUI" }
 # Auth schemes: Digest (MD5, SHA-256), OAuth 1.0 (HMAC-SHA1), AWS SigV4, Hawk, JWT (HMAC-SHA2).
-sha2 = "0.10"
-sha1 = "0.10"
-md-5 = "0.10"
-hmac = "0.12"
+sc_crypt = { path = "../../source/crates/sc_crypt" }

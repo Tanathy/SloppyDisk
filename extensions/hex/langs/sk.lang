@@ -1,5 +1,5 @@
 hex_name = Binárny / HEX editor
-hex_desc = Zobrazí a upraví akýkoľvek súbor bajt po bajte (Ctrl+F3).
+hex_desc = Zobrazí a upraví akýkoľvek súbor bajt po bajte
 hex_open = HEX editor
 hex_no_file = Najprv daj kurzor na súbor.
 hex_too_large = Súbor je pre HEX editor príliš veľký ({0}).

@@ -1,5 +1,5 @@
 md_name = Metadatos de archivo
-md_desc = Lo que está escrito dentro de los archivos, para las columnas de la lista: fotos (EXIF), sonido, vídeo, documentos, firma y cabecera de programas, permisos (clic derecho en el encabezado de columna).
+md_desc = Lo que está escrito dentro de los archivos, para las columnas de la lista: fotos (EXIF), sonido, vídeo, documentos, firma y cabecera de programas, permisos
 md_dimensions = Dimensiones
 md_camera = Cámara
 md_taken = Tomada
@@ -48,4 +48,4 @@ md_g_message = Mensaje
 md_g_calendar = Calendario
 md_g_program = Programa
 md_g_file = Archivo
-md_desc_linux = Lo que está escrito dentro de los archivos, para las columnas de la lista: fotos (EXIF), sonido, cabecera de programas, permisos (clic derecho en el encabezado de columna).
+md_desc_linux = Lo que está escrito dentro de los archivos, para las columnas de la lista: fotos (EXIF), sonido, cabecera de programas, permisos

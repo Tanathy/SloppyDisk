@@ -112,8 +112,8 @@ pub fn telling(name: &str) -> bool {
     group(name) != "md_g_general" && group(name) != "md_g_file" && !EVERY.contains(&name) || ["System.Subject", "System.Keywords", "System.Language", "System.Rating", "System.Category"].contains(&name)
 }
 
-/// The values of `file` as Windows shows them, by the property's name.
-pub fn read(file: &Path, want: &[&'static Prop]) -> Vec<(&'static str, String)> {
+/// The values of `file` as Windows shows them, by the property's name, and what they sort by.
+pub fn read(file: &Path, want: &[&'static Prop]) -> Vec<(&'static str, String, Option<f64>)> {
     com();
     const BEST_EFFORT_AND_SLOW: u32 = 0x40 | 0x10;
     // SAFETY: the name lives through the call.
@@ -128,9 +128,9 @@ pub fn read(file: &Path, want: &[&'static Prop]) -> Vec<(&'static str, String)> 
         // SAFETY: reads the value.
         let s = clean(&out_text(|o| unsafe { PSFormatForDisplayAlloc(&p.key, &v, 0, o) }).ok()?);
         let s = if matches!(p.name.as_str(), "System.Video.Compression" | "System.Audio.Format") { codec(&s) } else { s };
-        Some(s).filter(|s| !s.is_empty())
+        (!s.is_empty()).then(|| (s, v.number()))
     };
-    want.iter().filter_map(|p| Some((p.name.as_str(), text(p)?))).collect()
+    want.iter().filter_map(|p| text(p).map(|(s, n)| (p.name.as_str(), s, n))).collect()
 }
 
 /// Windows gives a codec as "{34363248-0000-0010-8000-00AA00389B71}": the first part is

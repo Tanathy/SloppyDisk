@@ -45,7 +45,7 @@ fn mounts() -> Vec<(String, PathBuf)> {
 }
 
 fn numbers(dev: u64) -> String {
-    format!("{}:{}", libc::major(dev), libc::minor(dev))
+    { let (major, minor) = sc_base::sys::device(dev); format!("{major}:{minor}") }
 }
 
 pub fn list() -> Vec<Info> {
@@ -148,7 +148,7 @@ fn bytes(p: &mut [Page]) -> &mut [u8] {
 }
 
 pub fn open(i: &Info, write: bool) -> io::Result<Device> {
-    let file = OpenOptions::new().read(true).write(write).custom_flags(libc::O_DIRECT).open(&i.path)?;
+    let file = OpenOptions::new().read(true).write(write).custom_flags(sc_base::sys::O_DIRECT).open(&i.path)?;
     Ok(Device { file, size: i.size, sector: i.sector, physical: i.physical, sys: sys(&i.path), pages: Vec::new() })
 }
 
@@ -205,9 +205,9 @@ fn unmount(i: &Info, r: &Range<u64>) -> io::Result<()> {
     for a in at {
         let c = std::ffi::CString::new(a)?;
         // SAFETY: a null-terminated path.
-        if unsafe { libc::umount2(c.as_ptr(), libc::UMOUNT_NOFOLLOW) } != 0 {
+        if unsafe { sc_base::sys::umount2(c.as_ptr(), sc_base::sys::UMOUNT_NOFOLLOW) } != 0 {
             let e = io::Error::last_os_error();
-            return Err(if e.raw_os_error() == Some(libc::EBUSY) { busy(a) } else { e });
+            return Err(if e.raw_os_error() == Some(sc_base::sys::EBUSY) { busy(a) } else { e });
         }
     }
     Ok(())
@@ -222,28 +222,27 @@ pub fn hold(i: &Info, r: &Range<u64>) -> io::Result<Hold> {
         nodes = partitions(&sys(&i.path)).iter().filter(|p| p.1 < r.end && p.1 + p.2 > r.start).filter_map(|p| Some(node(&p.0.file_name()?.to_string_lossy()))).collect();
     }
     let take = |n: &String| {
-        OpenOptions::new().read(true).custom_flags(libc::O_EXCL).open(n).map_err(|e| if e.raw_os_error() == Some(libc::EBUSY) { busy(n) } else { e })
+        OpenOptions::new().read(true).custom_flags(sc_base::sys::O_EXCL).open(n).map_err(|e| if e.raw_os_error() == Some(sc_base::sys::EBUSY) { busy(n) } else { e })
     };
     Ok(Hold(nodes.iter().map(take).collect::<io::Result<_>>()?))
 }
 
 /// Has the system read the partition table again, and forget what it had cached.
 pub fn refresh(i: &Info) -> io::Result<()> {
-    const BLKRRPART: libc::c_ulong = 0x125F;
-    const BLKFLSBUF: libc::c_ulong = 0x1261;
+    use sc_base::sys::{ioctl, BLKFLSBUF, BLKRRPART};
     use std::os::fd::AsRawFd;
     let mut last = Ok(());
     for p in partitions(&sys(&i.path)) {
         if let Some(f) = p.0.file_name().and_then(|n| File::open(node(&n.to_string_lossy())).ok()) {
             // SAFETY: takes no argument.
-            unsafe { libc::ioctl(f.as_raw_fd(), BLKFLSBUF as _, 0) };
+            unsafe { ioctl(f.as_raw_fd(), BLKFLSBUF, 0) };
         }
     }
     let f = File::open(&i.path)?;
     // udev looks into a disk just closed, and is in the way for a moment.
     for _ in 0..25 {
         // SAFETY: takes no argument.
-        if unsafe { libc::ioctl(f.as_raw_fd(), BLKRRPART as _, 0) } == 0 {
+        if unsafe { ioctl(f.as_raw_fd(), BLKRRPART, 0) } == 0 {
             return Ok(());
         }
         last = Err(io::Error::last_os_error());

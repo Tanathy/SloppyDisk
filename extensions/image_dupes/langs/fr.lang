@@ -1,5 +1,5 @@
 dup_name = Recherche d’images en double
-dup_desc = Trouve les copies d’images de toute taille, qualité ou orientation, les images semblables au contenu différent et les recadrages.
+dup_desc = Trouve les copies d’images de toute taille, qualité ou orientation, les images semblables au contenu différent et les recadrages
 dup_open = Chercher les images en double
 dup_title = Recherche d’images en double
 dup_folders = Dossiers

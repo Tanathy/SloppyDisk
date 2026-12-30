@@ -1,5 +1,5 @@
 hex_name = Binääri- / HEX-muokkain
-hex_desc = Näyttää ja muokkaa mitä tahansa tiedostoa tavu kerrallaan (Ctrl+F3).
+hex_desc = Näyttää ja muokkaa mitä tahansa tiedostoa tavu kerrallaan
 hex_open = HEX-muokkain
 hex_no_file = Vie kohdistin ensin tiedoston kohdalle.
 hex_too_large = Tiedosto on liian suuri HEX-muokkaimelle ({0}).

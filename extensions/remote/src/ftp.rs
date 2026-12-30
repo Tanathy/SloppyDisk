@@ -110,7 +110,7 @@ pub struct Ftp {
     local: IpAddr,
     /// One config for all the connections: servers want the control connection's TLS
     /// session resumed on the data connections.
-    tls: Option<Arc<rustls::ClientConfig>>,
+    tls: Option<Arc<sc_net::tls::Config>>,
     timeout: Duration,
     passive: bool,
     epsv: bool,
@@ -134,7 +134,7 @@ impl Ftp {
         s.set_limit(Some(timeout));
         let tls = if c.proto == Proto::Ftp { None } else { Some(sc_net::tls::client_config(true, &[])?) };
         if let (Proto::FtpsImplicit, Some(t)) = (c.proto, &tls) {
-            s = s.start_tls(t.clone(), &host)?;
+            s = s.start_tls(t, &host)?;
         }
         let mut ctl = Ctl { s: Some(BufReader::new(s)), pending: false };
         // 120: ready in a while.
@@ -152,7 +152,7 @@ impl Ftp {
                 // Slipped in before the encryption: would be taken for the server's own.
                 return Err(other("unencrypted data after AUTH TLS"));
             }
-            ctl.s = Some(BufReader::new(s.into_inner().start_tls(t.clone(), &host)?));
+            ctl.s = Some(BufReader::new(s.into_inner().start_tls(t, &host)?));
         }
         if tls.is_some() {
             ctl.ok("PBSZ 0", 2)?;
@@ -241,7 +241,7 @@ impl Ftp {
         let mut s = Stream::new(tcp);
         s.set_limit(Some(self.timeout));
         match &self.tls {
-            Some(t) => s.start_tls(t.clone(), &self.host),
+            Some(t) => s.start_tls(t, &self.host),
             None => Ok(s),
         }
     }

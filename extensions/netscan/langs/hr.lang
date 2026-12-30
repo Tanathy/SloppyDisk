@@ -1,5 +1,5 @@
 ns_name = Pretraga mreže
-ns_desc = Karta lokalne mreže s imenom, proizvođačem i uslugama svakog uređaja; ping i DNS upiti.
+ns_desc = Karta lokalne mreže s imenom, proizvođačem i uslugama svakog uređaja; ping i DNS upiti
 ns_open = Pretraga mreže
 ns_title = Mreža
 ns_tab_scan = Mreža

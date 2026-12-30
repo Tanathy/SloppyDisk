@@ -1,5 +1,5 @@
 net_name = Réseau
-net_desc = Parcourt les lecteurs réseau, les emplacements réseau, les ordinateurs et leurs partages.
+net_desc = Parcourt les lecteurs réseau, les emplacements réseau, les ordinateurs et leurs partages
 net_open = Voisinage réseau
 net_root_label = Réseau
 net_login_title = Connexion : {0}

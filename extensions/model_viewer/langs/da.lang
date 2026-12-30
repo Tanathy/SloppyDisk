@@ -1,5 +1,5 @@
 model_viewer = 3D-modelfremviser
-model_viewer_desc = 3D-modeller i hurtig visning (F3, Ctrl+Q)
+model_viewer_desc = 3D-modeller i hurtig visning
 model_bad = Beskadiget eller ikke en 3D-model
 model_empty = Der er intet at vise i modellen
 model_too_large = Modellen er for stor til hurtig visning

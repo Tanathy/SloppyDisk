@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 
 fn uid() -> u32 {
     // SAFETY: no arguments, never fails.
-    unsafe { libc::getuid() }
+    unsafe { sc_base::sys::getuid() }
 }
 
 fn device(p: &Path) -> Option<u64> {
@@ -18,7 +18,7 @@ fn device(p: &Path) -> Option<u64> {
 /// `$top/.Trash/$uid` where the administrator made a `.Trash` with the sticky bit, else `$top/.Trash-$uid`.
 fn disk_trash(top: &Path) -> PathBuf {
     let shared = top.join(".Trash");
-    let ok = fs::symlink_metadata(&shared).is_ok_and(|m| m.is_dir() && m.mode() & libc::S_ISVTX != 0);
+    let ok = fs::symlink_metadata(&shared).is_ok_and(|m| m.is_dir() && m.mode() & sc_base::sys::S_ISVTX != 0);
     if ok { shared.join(uid().to_string()) } else { top.join(format!(".Trash-{}", uid())) }
 }
 

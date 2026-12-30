@@ -1,5 +1,5 @@
 folder_overview = Kansion yleiskuva
-folder_overview_desc = Kansion tiedostot lajeittain pikakatselussa (Ctrl+Q)
+folder_overview_desc = Kansion tiedostot lajeittain pikakatselussa
 fo_document = Asiakirjat
 fo_text = Teksti
 fo_image = Kuvat

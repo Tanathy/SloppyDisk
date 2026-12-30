@@ -1,5 +1,5 @@
 hex_name = Binär- / HEX-redigerare
-hex_desc = Visar och redigerar vilken fil som helst byte för byte (Ctrl+F3).
+hex_desc = Visar och redigerar vilken fil som helst byte för byte
 hex_open = HEX-redigerare
 hex_no_file = Ställ markören på en fil först.
 hex_too_large = Filen är för stor för HEX-redigeraren ({0}).

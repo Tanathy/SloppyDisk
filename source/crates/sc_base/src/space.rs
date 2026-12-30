@@ -28,17 +28,14 @@ pub fn of(p: &Path) -> io::Result<Space> {
 
 /// Of the volume holding `p`, a file or a folder. May block on a lost network drive.
 #[cfg(not(windows))]
-#[allow(clippy::unnecessary_cast)] // The field types differ between targets.
 pub fn of(p: &Path) -> io::Result<Space> {
     let path = crate::c_path(p.as_os_str())?;
-    // SAFETY: a plain structure of numbers, filled by the call.
-    let mut v: libc::statvfs = unsafe { std::mem::zeroed() };
+    let mut v = crate::sys::statvfs::zeroed();
     // SAFETY: the path ends in zero, the out-pointer is valid.
-    if unsafe { libc::statvfs(path.as_ptr(), &mut v) } != 0 {
+    if unsafe { crate::sys::statvfs(path.as_ptr(), &mut v) } != 0 {
         return Err(io::Error::last_os_error());
     }
-    let block = v.f_frsize as u64;
-    Ok(Space { free: block * v.f_bavail as u64, total: block * v.f_blocks as u64 })
+    Ok(Space { free: v.f_frsize * v.f_bavail, total: v.f_frsize * v.f_blocks })
 }
 
 #[cfg(test)]
