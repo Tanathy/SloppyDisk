@@ -1,5 +1,11 @@
 # Release notes
 
+## 0.96c
+
+2026-12-30
+
+- New text beside the Ko-fi button, in every language.
+
 ## 0.96b
 
 2026-12-30
