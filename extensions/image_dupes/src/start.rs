@@ -190,7 +190,8 @@ impl View {
                     });
                     look::line(ui, |ui| {
                         ui.right_to_left(|ui| {
-                            ui.label_dim(if dir(&self.set.folders[i]).is_some() { trf("dup_pictures", &[&grouped(self.count.of(i) as u64)]) } else { tr("dup_no_folder").into() });
+                            let f = &self.set.folders[i];
+                            ui.label_dim(if dir(f).is_some() { trf("dup_pictures", &[&grouped(self.count.of(i) as u64)]) } else if f.trim().is_empty() { String::new() } else { tr("dup_no_folder").into() });
                             if several {
                                 beside(ui, |ui| {
                                     let mut on = self.set.primary == Some(i);

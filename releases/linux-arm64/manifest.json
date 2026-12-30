@@ -1,11 +1,11 @@
 {
  "name": "Sloppy Disk",
- "version": "0.95a",
+ "version": "0.95b",
  "platform": "linux-arm64",
  "exe": {
   "asset": "releases/linux-arm64/sloppydisk-linux-arm64.tar.gz",
-  "size": 2370160,
-  "sha256": "7e88f910578859b07c5d2bb11a520ba35b46f7bacb77bc10bacafbafa090b461"
+  "size": 2371147,
+  "sha256": "e49910fe34a42e7d1aad068ed4f6a06c4a4e2ce1c03422f69e80676bfe6217ce"
  },
  "data": {
   "asset": "data/releases/data.tar.gz",
@@ -58,8 +58,8 @@
    "name": "Duplicate image finder",
    "description": "Finds duplicate and near-duplicate pictures; tells real copies from look-alikes with different content",
    "asset": "extensions/image_dupes/releases/image_dupes-linux-arm64.tar.gz",
-   "size": 932219,
-   "sha256": "e3749821e246dfa2221b5c426d9ea979f926c9ae510635730909e4687ddd2968",
+   "size": 932241,
+   "sha256": "7ef4111ea7182eb88af33d6924a2d1a275f1f292e1348398d9bd91359446d042",
    "replaces": "dupes"
   },
   {

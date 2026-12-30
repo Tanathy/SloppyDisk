@@ -1,5 +1,12 @@
 # Release notes
 
+## 0.95b
+
+2026-12-30
+
+- What an extension's window asks for happens at once. The summary of the duplicate image finder, among others, only opened when the mouse was moved.
+- Duplicate image finder: a folder row that is still empty is no longer called a missing folder.
+
 ## 0.95a
 
 2026-12-30

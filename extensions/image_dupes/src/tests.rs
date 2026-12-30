@@ -312,6 +312,18 @@ fn the_buttons_for_the_marked_are_there_at_every_width() {
     }
 }
 
+#[test]
+fn a_row_not_filled_in_yet_is_no_missing_folder() {
+    let mut h = window(0.0);
+    h.app.0.tab = Tab::Folders;
+    let missing = sc_api::tr("dup_no_folder");
+    for (folder, n) in [("", 0), ("no/such/folder", 1)] {
+        h.app.0.set.folders = vec![std::env::temp_dir().to_string_lossy().into(), folder.into()];
+        h.step();
+        assert_eq!(h.text_rects(missing).len(), n, "{folder}");
+    }
+}
+
 /// Pictures of the pages: SC_PICS=<folder> cargo test -p ext_image_dupes pictures -- --ignored
 /// With SC_SET=<folder> of the results of a search there.
 #[test]

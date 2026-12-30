@@ -720,11 +720,12 @@ impl App {
         }
     }
 
-    /// Views in the third column may ask for something (a connection opened...).
-    fn poll_panes(&mut self) {
+    /// Views may ask for something (a connection opened...). True: one did, or closed itself.
+    fn poll_panes(&mut self) -> bool {
         let mut asks: Vec<plugin::Outcome> = self.side.iter_mut().filter_map(|t| if let plugin::Tab::Pane(p) = t { p.take_outcome() } else { None }).collect();
         asks.extend(self.ext_windows.iter_mut().filter_map(|w| w.1.take_outcome()));
         asks.extend(plugin::enabled().filter_map(|p| p.take_outcome()));
+        let changed = !asks.is_empty() || self.ext_windows.iter().any(|w| w.1.closed()) || self.side.iter().any(|t| matches!(t, plugin::Tab::Pane(p) if p.closed()));
         for o in asks {
             self.apply_outcome(o);
         }
@@ -734,6 +735,7 @@ impl App {
                 self.message = Some(e.to_string());
             }
         }
+        changed
     }
 
     /// Exits, or with background jobs running asks first (they would be lost).
@@ -3767,9 +3769,9 @@ impl guirust::App for App {
             chrome::outline(f);
             if close {
                 self.ext_windows.remove(i);
-                if let Some(h) = &self.repaint {
-                    h.request();
-                }
+            }
+            if self.poll_panes() || close {
+                f.request_repaint();
             }
             return;
         }
@@ -3969,6 +3971,10 @@ impl guirust::App for App {
                 *side_tab = (*side_tab).min(side.len().saturating_sub(1));
             }
         });
+        // What a click in a view asked for is not left until the next input.
+        if self.poll_panes() {
+            f.request_repaint();
+        }
 
         let mut actions = std::mem::take(&mut self.actions);
         for (i, a) in actions.drain(..) {
@@ -5227,6 +5233,54 @@ mod find_and_bar_tests {
         let listed: Vec<PathBuf> = h.app.panels[0].entries.iter().filter(|e| !e.is_parent).map(|e| e.path.clone()).collect();
         assert!(listed.len() == 2 && files.iter().all(|f| listed.contains(f)), "{listed:?}");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// What a view asks for, and its closing, bring the frame that shows it: no other input follows.
+    #[test]
+    fn a_view_that_asks_is_answered_at_once() {
+        use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
+        /// 1: asks or closes in the next frame; 2: did; 3: a frame came after that.
+        struct Asks(Arc<AtomicUsize>, bool, Option<plugin::Outcome>);
+        impl plugin::Pane for Asks {
+            fn title(&self) -> String {
+                "asks".into()
+            }
+            fn ui(&mut self, _: &mut Ui) {
+                let n = self.0.load(Relaxed);
+                self.0.store(if n == 0 { 0 } else { 3.min(n + 1) }, Relaxed);
+                if n == 1 && self.1 {
+                    self.2 = Some(plugin::Outcome::Message("asked".into()));
+                }
+            }
+            fn closed(&self) -> bool {
+                !self.1 && self.0.load(Relaxed) > 1
+            }
+            fn take_outcome(&mut self) -> Option<plugin::Outcome> {
+                self.2.take()
+            }
+        }
+        for asks in [true, false] {
+            let n = Arc::new(AtomicUsize::new(0));
+            let mut h = guirust::testing::Harness::new(App::new(), (1280.0, 820.0));
+            h.step();
+            h.app.ext_windows.push(("ext:t".into(), Box::new(Asks(n.clone(), asks, None))));
+            h.viewport_focus("ext:t", (400.0, 300.0), true);
+            n.store(1, Relaxed);
+            h.viewport_focus("ext:t", (400.0, 300.0), true);
+            assert_eq!(n.load(Relaxed), 3, "no frame was asked for: {asks}");
+            assert_eq!(h.app.message.as_deref(), asks.then_some("asked"));
+            assert_eq!(h.app.ext_windows.is_empty(), !asks);
+
+            let n = Arc::new(AtomicUsize::new(0));
+            let mut h = guirust::testing::Harness::new(App::new(), (1280.0, 820.0));
+            h.step();
+            h.app.side.push(plugin::Tab::Pane(Box::new(Asks(n.clone(), asks, None))));
+            h.step();
+            n.store(1, Relaxed);
+            h.step();
+            assert_eq!(h.app.message.as_deref(), asks.then_some("asked"));
+            assert_eq!(h.app.side.is_empty(), !asks);
+        }
     }
 
     #[test]
