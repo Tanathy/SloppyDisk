@@ -1,0 +1,10 @@
+text_viewer = Pregledovalnik besedila
+text_viewer_desc = Besedilo, izvorna koda, markdown in dokumenti (docx, odt, rtf, epub, pdf) v hitrem predogledu
+text_bad = Poškodovana datoteka
+text_locked = Zaklenjeno z geslom
+text_no_text = Vsebuje samo slike, brez besedila
+text_cut = Prvih {0}
+text_source = Izvorna koda
+text_plain = Besedilne datoteke
+text_markdown = Markdown
+text_documents = Dokumenti

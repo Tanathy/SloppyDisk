@@ -122,6 +122,8 @@ fn demo_files(base: &Path) {
     for (n, lines) in [("build.cmd", 9), ("changes.md", 210), ("config.json", 24), ("licence.txt", 88), ("main.rs", 1450), ("notes.txt", 31), ("parser.rs", 820), ("readme.md", 64), ("schema.sql", 143), ("server.log", 9100), ("style.css", 390), ("window.rs", 1130)] {
         text(n, lines);
     }
+    fs::write(project.join("docs").join("Field recorder.md"), GUIDE).unwrap();
+    fs::write(project.join("src").join("meter.rs"), CODE).unwrap();
     let backup = dir("Backup");
     dir("Music");
     dir("Documents");
@@ -135,6 +137,83 @@ fn demo_files(base: &Path) {
         write_png(&backup.join(format!("{n} small.png")), img.w, &px);
     }
 }
+
+const GUIDE: &str = "# Field recorder
+
+Records *long* takes from a **USB microphone** and cuts them at the quiet parts.
+
+![](../../Photos/Quiet%20lake.png)
+
+| Format | Rate | One hour |
+| --- | ---: | ---: |
+| WAV | 96 kHz | 1.9 GB |
+| FLAC | 48 kHz | 310 MB |
+| Opus | 48 kHz | 58 MB |
+
+## Before a trip
+
+- [x] Empty the card
+- [x] Charge both batteries
+- [ ] Set the clock
+
+```rust
+let take = Take::open(\"lake.wav\")?;
+for part in take.split(Level::db(-52.0)) {
+    part.save(Format::Flac)?;
+}
+```
+
+> Wind is louder than it seems.
+";
+
+const CODE: &str = r#"//! Level meter with a slow fall.
+
+use std::time::Duration;
+
+/// Decibels per second the needle drops.
+const FALL: f32 = 11.8;
+
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Meter {
+    level: f32,
+    peak: f32,
+    clipped: bool,
+}
+
+impl Meter {
+    /// Takes one block of samples in.
+    pub fn feed(&mut self, block: &[f32], took: Duration) {
+        let top = block.iter().fold(0.0_f32, |m, s| m.max(s.abs()));
+        self.clipped |= top >= 1.0;
+        let fall = 10f32.powf(-FALL * took.as_secs_f32() / 20.0);
+        self.level = top.max(self.level * fall);
+        self.peak = self.peak.max(top);
+    }
+
+    /// In decibels; silence is the bottom of the scale.
+    pub fn db(&self) -> f32 {
+        if self.level <= 1e-6 { -120.0 } else { 20.0 * self.level.log10() }
+    }
+
+    pub fn reset(&mut self) {
+        *self = Self::default();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn needle_falls() {
+        let mut m = Meter::default();
+        m.feed(&[0.5, -1.0], Duration::ZERO);
+        assert!(m.clipped && m.db() == 0.0);
+        m.feed(&[], Duration::from_secs(1));
+        assert!((m.db() + FALL).abs() < 0.01, "{m:?}");
+    }
+}
+"#;
 
 struct Shots {
     h: Harness,
@@ -198,12 +277,34 @@ impl Shots {
     }
     /// Runs an extension's command and shows its view.
     fn ext(&mut self, id: &str, cmd: &str, file: Option<&Path>) {
+        self.ext_on(id, cmd, file, &[]);
+    }
+    fn ext_on(&mut self, id: &str, cmd: &str, file: Option<&Path>, selected: &[PathBuf]) {
         let Some(p) = plugin::all().into_iter().find(|p| p.id() == id) else { panic!("{id}") };
-        let dir = self.h.app.panels[0].path.clone();
+        let [dir, other] = [0, 1].map(|k| self.h.app.panels[k].path.clone());
         let rp = self.h.repaint_handle();
-        let out = p.run(cmd, &plugin::Ctx { file, dir: &dir, other: &dir, selected: &[], repaint: &rp });
+        let out = p.run(cmd, &plugin::Ctx { file, dir: &dir, other: &other, selected, repaint: &rp });
         self.h.app.apply_outcome(out);
         self.settle(300);
+    }
+    /// An extension's own window, after the button `press` and once `ready` is in it.
+    fn ext_window(&mut self, (id, cmd): (&str, &str), selected: &[PathBuf], size: (f32, f32), press: &str, ready: &str, name: &str) {
+        self.ext_on(id, cmd, None, selected);
+        let win = self.h.app.ext_windows.last().unwrap().0.clone();
+        if !press.is_empty() {
+            let b = self.h.viewport_text_rects(&win, size, press).last().copied().unwrap();
+            self.h.viewport_click(&win, size, b.center());
+        }
+        for _ in 0..200 {
+            if self.h.viewport_texts(&win, size).iter().any(|t| t == ready) {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        assert!(self.h.viewport_texts(&win, size).iter().any(|t| t == ready), "{id}: no {ready}");
+        self.h.save_viewport_png(&win, size, &self.out.join(name));
+        self.h.app.ext_windows.clear();
+        self.h.step();
     }
     /// The duplicate search over the left panel's folder, with its results.
     fn dupes(&mut self, name: &str) {
@@ -244,6 +345,7 @@ fn start() -> Option<Shots> {
     app.settings.fields = Default::default();
     app.settings.drive_paths.clear();
     app.settings.dest_history.clear();
+    app.tbar = toolbar::defaults();
     i18n::load("en");
     theme::load(&style);
     Some(Shots { h: Harness::new(app, (1280.0, 820.0)), out: out.into() })
@@ -282,6 +384,15 @@ fn readme() {
     s.settle(1500);
     s.main("model.png");
     s.h.app.run_cmd(Cmd::QuickView);
+
+    for (dir, file, name) in [(r"Project\docs", "Field recorder.md", "markdown.png"), (r"Project\src", "meter.rs", "code.png")] {
+        s.go(dir, "Project");
+        s.focus(file);
+        s.h.app.run_cmd(Cmd::QuickView);
+        s.settle(500);
+        s.main(name);
+        s.h.app.run_cmd(Cmd::QuickView);
+    }
 
     s.go("Project", "Photos");
     s.focus("main.rs");
@@ -328,7 +439,59 @@ fn readme() {
     }
     s.go("", "Project");
     s.dupes("duplicates.png");
+    own_windows(&mut s);
+    layout(&mut s);
 
+}
+
+/// The side bar, a common tree, the panels above each other, names in colours.
+fn layout(s: &mut Shots) {
+    let keep = (s.h.app.settings.side_bar, s.h.app.settings.stacked, s.h.app.settings.trees);
+    s.go("Project", "Photos");
+    (s.h.app.settings.side_bar, s.h.app.settings.stacked, s.h.app.settings.trees) = (true, true, 1);
+    s.h.app.side_bar = toolbar::side_defaults();
+    // The tree shows the made-up folders only.
+    let roots = std::mem::replace(&mut s.h.app.roots, vec![("C".into(), demo().into())]);
+    s.h.app.settings.file_colors_on = true;
+    s.h.app.show_trees();
+    for p in &mut s.h.app.panels {
+        p.set_colors(&s.h.app.settings);
+    }
+    s.main("layout.png");
+    s.h.app.roots = roots;
+    s.h.app.settings.file_colors_on = false;
+    (s.h.app.settings.side_bar, s.h.app.settings.stacked, s.h.app.settings.trees) = keep;
+    s.h.app.show_trees();
+    for p in &mut s.h.app.panels {
+        p.set_colors(&s.h.app.settings);
+    }
+}
+
+/// Extensions with a window of their own.
+fn own_windows(s: &mut Shots) {
+    const WIDE: (f32, f32) = (1100.0, 720.0);
+    let demo = Path::new(demo());
+    s.go("Project", "Backup");
+    s.ext_window(("folder_sync", "open"), &[], WIDE, tr("fs_compare"), tr("fs_sync"), "folder-sync.png");
+    // Two versions of a source file.
+    let code = demo.join("Project").join("src").join("meter.rs");
+    let old = demo.join("Backup").join("meter.rs");
+    fs::write(&old, CODE.replace("11.8", "20.0").replace("    clipped: bool,\n", "").replace("        self.clipped |= top >= 1.0;\n", "").replace("    pub fn reset(&mut self) {\n        *self = Self::default();\n    }\n", "")).unwrap();
+    s.ext_window(("file_compare", "open"), &[code, old], WIDE, "", "const FALL: f32 = 11.8;", "file-compare.png");
+    let photos: Vec<PathBuf> = s.h.app.panels[0].path.parent().map(|d| d.join("Photos")).into_iter().collect();
+    s.ext_window(("checksum", "create"), &photos, (900.0, 560.0), tr("cs_start"), "Photos/Silver mist.png", "checksums.png");
+    let take = demo.join("Music").join("Lake at dawn.wav");
+    fs::File::create(&take).unwrap().set_len(640 << 20).unwrap();
+    s.ext_window(("split", "split"), &[take], (560.0, 226.0), "", tr("sp_do_split"), "split.png");
+}
+
+#[test]
+#[ignore]
+fn windows() {
+    if let Some(mut s) = start() {
+        own_windows(&mut s);
+        layout(&mut s);
+    }
 }
 
 #[test]
@@ -375,12 +538,12 @@ fn review() {
     s.dialog(Modal::Unpack { archives: vec![demo.join("backup.zip")], dest: dest.clone(), password: String::new(), subfolder: true }, "dlg-unpack.png");
     s.dialog(Modal::Password { side: 0, pw: String::new() }, "dlg-password.png");
     s.dialog(Modal::Vault { pw: String::new(), err: String::new() }, "dlg-vault.png");
-    s.dialog(Modal::SaveView { side: 0, name: "Photos".into() }, "dlg-saveview.png");
+    s.dialog(Modal::SaveView { name: "Photos".into() }, "dlg-saveview.png");
     s.dialog(Modal::Quit { n: 2 }, "dlg-quit.png");
     let items = ["Project", "Photos", "Backup"].map(|n| (demo.join(n).to_string_lossy().into_owned(), PickAct::Go(0, demo.join(n)))).to_vec();
     s.dialog(Modal::Pick { title: tr("dir_history").into(), items, sel: 0, letters: false }, "dlg-pick.png");
     let b = s.h.app.tbar[1].clone();
-    s.dialog(Modal::BarButton { at: 1, new: false, b }, "dlg-barbutton.png");
+    s.dialog(Modal::BarButton { side: false, at: 1, new: false, b }, "dlg-barbutton.png");
     s.h.app.panels[0].mark_all(true);
     s.h.key(Key::Named(NamedKey::F5), guirust::input::Mods { alt: true, ..Default::default() });
     s.settle(100);

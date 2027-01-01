@@ -1,0 +1,10 @@
+text_viewer = Tekstviser
+text_viewer_desc = Tekst, kildekode, markdown og dokumenter (docx, odt, rtf, epub, pdf) i hurtig visning
+text_bad = Beskadiget fil
+text_locked = Låst med adgangskode
+text_no_text = Indeholder kun billeder, ingen tekst
+text_cut = De første {0}
+text_source = Kilde
+text_plain = Tekstfiler
+text_markdown = Markdown
+text_documents = Dokumenter

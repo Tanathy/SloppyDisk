@@ -18,7 +18,8 @@ use guirust::ui::{Response, Sense, Ui};
 use guirust::RepaintHandle;
 use external::External;
 use player::{Player, Shown, Start};
-use sc_api::{tr, Plugin, Viewer};
+use sc_api::{tr, Plugin, ViewKind, Viewer};
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
@@ -33,6 +34,15 @@ const FORMATS: &[&str] = &[
     "mp3", "m4a", "m4b", "aac", "flac", "wav", "wma", "ogg", "oga", "opus", "aif", "aiff", "ac3", "ec3", "amr", "mka", "mp2", "ape", "wv", // audio
 ];
 
+/// Source files have the same extension. Packets of 188 bytes begin with a sync byte, those of
+/// 192 with a time in front of it.
+fn transport_stream(file: &Path) -> bool {
+    let mut b = Vec::new();
+    let read = std::fs::File::open(file).and_then(|f| f.take(200).read_to_end(&mut b));
+    let sync = |i: usize| b.get(i) == Some(&0x47);
+    read.is_ok() && (sync(0) && (sync(188) || b.len() <= 188) || sync(4) && sync(196))
+}
+
 impl Plugin for Media {
     fn id(&self) -> &'static str {
         "media"
@@ -46,8 +56,12 @@ impl Plugin for Media {
     fn view_formats(&self) -> &'static [&'static str] {
         FORMATS
     }
-    fn plays(&self) -> bool {
-        true
+    fn claims(&self, file: &Path) -> bool {
+        let stream = ["ts", "mts", "m2ts"].iter().any(|x| file.extension().is_some_and(|e| e.eq_ignore_ascii_case(x)));
+        !stream || transport_stream(file)
+    }
+    fn view_kind(&self) -> ViewKind {
+        ViewKind::Media
     }
     fn viewer(&self) -> Option<Box<dyn Viewer>> {
         Some(Box::new(View::default()))

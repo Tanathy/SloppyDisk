@@ -1,0 +1,18 @@
+[package]
+workspace = "../../source"
+name = "ext_split"
+version = "0.1.0"
+edition = "2021"
+description = "Sloppy Disk extension: splitting and joining files"
+
+[lib]
+name = "split"
+crate-type = ["cdylib"]
+
+[dependencies]
+sc_api = { path = "../../source/crates/sc_api" }
+sc_base = { path = "../../source/crates/sc_base" }
+guirust = { path = "../../../../GUI Systems/RUST GUI" }
+
+[dev-dependencies]
+sc_net = { path = "../../source/crates/sc_net" }

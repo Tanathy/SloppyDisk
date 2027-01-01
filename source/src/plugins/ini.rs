@@ -243,6 +243,7 @@ mod tests {
             id: "demo".into(),
             name: "Demo".into(),
             description: String::new(),
+            group: String::new(),
             kind: Kind::Source { root: "Demo".into(), list: list.into() },
             dir: std::env::temp_dir(),
         };
@@ -252,7 +253,7 @@ mod tests {
     #[test]
     fn preview_matches_formats() {
         let cmd = if cfg!(windows) { "cmd /c echo hello" } else { "echo hello" };
-        let x = Extension { id: "pv".into(), name: "Pv".into(), description: String::new(), kind: Kind::Preview { formats: vec!["txt".into()], command: cmd.into() }, dir: std::env::temp_dir() };
+        let x = Extension { id: "pv".into(), name: "Pv".into(), description: String::new(), group: String::new(), kind: Kind::Preview { formats: vec!["txt".into()], command: cmd.into() }, dir: std::env::temp_dir() };
         let p = IniExt::from(x).unwrap();
         let dir = std::env::temp_dir();
         assert!(p.preview(&dir.join("a.png"), &dir).is_none());
@@ -263,7 +264,7 @@ mod tests {
     #[test]
     fn column_values_by_name() {
         let cmd = if cfg!(windows) { "cmd /c \"echo Readme.MD\tnew& echo bad line\"" } else { "printf \"Readme.MD\tnew\nbad line\"" };
-        let x = Extension { id: "col".into(), name: "Col".into(), description: String::new(), kind: Kind::Column { label: "Git".into(), command: cmd.into() }, dir: std::env::temp_dir() };
+        let x = Extension { id: "col".into(), name: "Col".into(), description: String::new(), group: String::new(), kind: Kind::Column { label: "Git".into(), command: cmd.into() }, dir: std::env::temp_dir() };
         let p = IniExt::from(x).unwrap();
         assert_eq!(p.column(), Some("Git"));
         let map = p.column_job(&std::env::temp_dir()).unwrap()();

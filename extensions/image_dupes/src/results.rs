@@ -2,7 +2,6 @@
 //! beside the one that stays.
 
 use crate::groups::{Kind, Member};
-use crate::pick;
 use crate::settings::Order;
 use crate::turn::Turn;
 use crate::view::{PickFor, View};
@@ -12,6 +11,7 @@ use guirust::keyboard::{Key, NamedKey};
 use guirust::paint::Painter;
 use guirust::text::Family;
 use guirust::ui::{RichText, ScrollArea, Sense, TextEdit, Ui};
+use sc_base::pick;
 use sc_api::{grouped, look, tr, trf, Outcome};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;

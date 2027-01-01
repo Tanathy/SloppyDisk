@@ -1,7 +1,6 @@
 //! The first page: where to look and how; and the page of a running search.
 
 use crate::groups::Rule;
-use crate::pick;
 use crate::results::beside;
 use crate::scan::{is_picture, lock, Phase};
 use crate::settings::{dir, LEVELS};
@@ -11,6 +10,7 @@ use guirust::image::Image;
 use guirust::text::Family;
 use guirust::ui::{RichText, Sense, TextEdit, Ui};
 use guirust::window::CursorIcon;
+use sc_base::pick;
 use sc_api::{grouped, look, tr, trf};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::Relaxed};

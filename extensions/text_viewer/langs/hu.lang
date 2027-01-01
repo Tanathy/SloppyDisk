@@ -1,0 +1,10 @@
+text_viewer = Szövegnézegető
+text_viewer_desc = Szöveg, forráskód, markdown és dokumentumok (docx, odt, rtf, epub, pdf) a gyorsnézetben
+text_bad = Sérült fájl
+text_locked = Jelszóval zárolt
+text_no_text = Csak kép van benne, szöveg nincs
+text_cut = Az első {0}
+text_source = Forrás
+text_plain = Szövegfájlok
+text_markdown = Markdown
+text_documents = Dokumentumok

@@ -21,7 +21,7 @@ const PLATFORM: &str = if cfg!(windows) {
 /// Days between two automatic checks; 0: never.
 pub const PERIODS: [(u32, &str); 4] = [(7, "about_week"), (14, "about_weeks2"), (30, "about_month"), (0, "about_never")];
 /// Installed with an exe that came alone; the others are switched on by the user.
-const DEFAULT_EXTS: [&str; 5] = ["archive", "metadata", "mtp", "network", "remote"];
+const DEFAULT_EXTS: [&str; 10] = ["archive", "checksum", "file_compare", "folder_sync", "metadata", "mtp", "network", "remote", "split", "text_viewer"];
 
 #[derive(Clone)]
 pub struct Package {
@@ -272,7 +272,8 @@ fn save(src: &Source, m: &Manifest) {
 }
 
 /// What an update would fetch: the exe, data/ and the installed extensions whose hash in
-/// `m` differs from the local manifest's (everything, when there is no local one).
+/// `m` differs from the local manifest's (everything, when there is no local one), and
+/// extensions that are new and come by default.
 pub fn pending(m: &Manifest) -> Vec<Package> {
     let src = source();
     let at = local(&src);
@@ -285,7 +286,8 @@ pub fn pending(m: &Manifest) -> Vec<Package> {
         v.push(m.data.clone());
     }
     let was = |id: &str| at.as_ref().and_then(|l| l.exts.iter().find(|x| x.id == id));
-    v.extend(m.exts.iter().filter(|e| src.app.join("extensions").join(&e.id).is_dir() && changed(e, was(&e.id))).cloned());
+    let new = |id: &str| at.is_some() && was(id).is_none() && DEFAULT_EXTS.contains(&id);
+    v.extend(m.exts.iter().filter(|e| (src.app.join("extensions").join(&e.id).is_dir() || new(&e.id)) && changed(e, was(&e.id))).cloned());
     v
 }
 
@@ -634,6 +636,12 @@ mod tests {
         std::fs::write(app.join("manifest.json"), m.raw.replace(&hd, "0000")).unwrap();
         assert_eq!(pending(&m).into_iter().map(|p| p.id).collect::<Vec<_>>(), ["data"]);
         save(&source(), &m);
+        // An extension that is new and comes by default is fetched, others are not.
+        let mut more = (*m).clone();
+        for id in ["text_viewer", "hex"] {
+            more.exts.push(Package { id: id.into(), ..more.exts[0].clone() });
+        }
+        assert_eq!(pending(&more).into_iter().map(|p| p.id).collect::<Vec<_>>(), ["text_viewer"]);
 
         // A package that cannot be fetched: nothing of the update is installed.
         let mut broken = (*m).clone();

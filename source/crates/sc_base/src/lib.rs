@@ -8,10 +8,15 @@ pub mod com;
 pub mod crc;
 pub mod deflate;
 pub mod dylib;
+pub mod encoding;
 pub mod image;
 pub mod json;
 pub mod lzma;
+pub mod mask;
 pub mod memfind;
+#[cfg_attr(windows, path = "pick_windows.rs")]
+#[cfg_attr(not(windows), path = "pick_linux.rs")]
+pub mod pick;
 pub mod ppmd;
 pub mod regex;
 pub mod sevenz;
@@ -20,6 +25,7 @@ pub mod space;
 pub mod sys;
 pub mod tar;
 pub mod time;
+pub mod xml;
 pub mod xz;
 pub mod zip;
 pub mod zstd;

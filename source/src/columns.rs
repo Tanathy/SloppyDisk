@@ -1,6 +1,7 @@
 //! The columns the extensions can fill: what there is to choose from, their names, and
 //! the search among them.
 
+use crate::i18n::tr;
 use sc_api::Field;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -36,7 +37,8 @@ pub fn get() -> (u64, Option<Arc<Catalogue>>) {
     let want = WANTED.load(Ordering::Relaxed);
     if ASKED.swap(want, Ordering::Relaxed) != want {
         std::thread::spawn(move || {
-            let c = Arc::new(Catalogue::new(crate::plugin::enabled().flat_map(|p| p.fields()).collect()));
+            let comment = Field { key: crate::comments::FIELD.into(), label: tr("comment").into(), group: tr("kc_files").into() };
+            let c = Arc::new(Catalogue::new(std::iter::once(comment).chain(crate::plugin::enabled().flat_map(|p| p.fields())).collect()));
             let mut l = LIST.lock().unwrap_or_else(|e| e.into_inner());
             if l.0 < want {
                 *l = (want, Some(c));

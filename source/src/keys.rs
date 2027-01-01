@@ -107,7 +107,7 @@ impl Combo {
         if self.alt {
             s.push_str("Alt+");
         }
-        s.push_str(&self.key);
+        s.push_str(self.key.strip_prefix("Arrow").unwrap_or(&self.key));
         s
     }
 }
@@ -131,6 +131,8 @@ mod tests {
         assert_eq!(Combo::parse("Ctrl++").unwrap().key, "Plus");
         assert_eq!(Combo::parse("ctrl+a").unwrap().label(), "Ctrl+A");
         assert_eq!(parse_list("F8; Del").len(), 2);
+        let down = Combo::parse("Ctrl+Down").unwrap();
+        assert_eq!((down.label().as_str(), Combo::parse(&down.label())), ("Ctrl+Down", Some(down.clone())));
         assert!(Combo::parse("Ctrl+Nope").is_none());
     }
 }

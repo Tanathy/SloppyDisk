@@ -1,0 +1,10 @@
+text_viewer = Προβολή κειμένου
+text_viewer_desc = Κείμενο, πηγαίος κώδικας, markdown και έγγραφα (docx, odt, rtf, epub, pdf) στη γρήγορη προβολή
+text_bad = Κατεστραμμένο αρχείο
+text_locked = Κλειδωμένο με κωδικό
+text_no_text = Περιέχει μόνο εικόνες, χωρίς κείμενο
+text_cut = Τα πρώτα {0}
+text_source = Πηγή
+text_plain = Αρχεία κειμένου
+text_markdown = Markdown
+text_documents = Έγγραφα

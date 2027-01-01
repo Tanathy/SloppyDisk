@@ -419,7 +419,7 @@ impl View {
             },
         };
         let answer = Arc::new(Mutex::new(None));
-        crate::pick::folder(Path::new(from.unwrap_or_default().trim()), answer.clone(), sc_api::host().request_repaint);
+        sc_base::pick::folder(Path::new(from.unwrap_or_default().trim()), answer.clone(), sc_api::host().request_repaint);
         self.picking = Some((what, answer));
     }
 

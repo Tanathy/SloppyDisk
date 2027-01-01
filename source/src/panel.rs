@@ -3,6 +3,7 @@ use crate::i18n::{tr, trf};
 use crate::icons::Icons;
 use crate::pics::{Kind, Pics, THUMB};
 use std::time::{Duration, Instant};
+use crate::tabs::{Tab, Tabs};
 use crate::theme;
 use crate::util::{disk_space, fmt_attr, fmt_date, fmt_grouped, fmt_kb, fmt_size};
 use crate::gfx::{self, Chip};
@@ -31,7 +32,7 @@ pub enum SortKey {
 }
 
 /// How the list is shown: Ctrl+F1 brief, Ctrl+F2 full, Ctrl+Shift+F1 thumbnails.
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum View {
     Full,
     Brief,
@@ -49,10 +50,36 @@ pub enum Filter {
     All,
     Programs,
     Mask(String),
+    /// Not the files the other panel has too, as long as they stay as they were.
+    Same(PathBuf, std::collections::HashMap<String, (u64, Option<SystemTime>)>),
+    /// Only these, in the folder they were marked in.
+    Only(PathBuf, std::collections::HashSet<PathBuf>),
 }
 
 /// Extensions Ctrl+F11 counts as programs.
 const PROGRAMS: &[&str] = &["exe", "com", "bat", "cmd", "ps1", "msi", "sh", "appimage", "run"];
+
+/// Marks the files that are newer than in the other panel or not there at all; both where
+/// only the size differs. With `hide`, those that are the same disappear.
+pub fn compare(a: &mut Panel, b: &mut Panel, hide: bool) {
+    use std::collections::HashMap;
+    // A difference FAT can store.
+    const NEAR: std::time::Duration = std::time::Duration::from_secs(2);
+    type Files = HashMap<String, (u64, Option<SystemTime>)>;
+    let files = |p: &Panel| -> Files { p.entries.iter().filter(|e| !e.is_dir).map(|e| (e.lname.clone(), (e.size, e.modified))).collect() };
+    let (fa, fb) = (files(a), files(b));
+    for (p, own, other) in [(&mut *a, &fa, &fb), (&mut *b, &fb, &fa)] {
+        let near = |x: SystemTime, y: SystemTime| x.duration_since(y).unwrap_or_else(|e| e.duration()) <= NEAR;
+        let equal_time = |x: Option<SystemTime>, y: Option<SystemTime>| x == y || x.zip(y).is_some_and(|(x, y)| near(x, y));
+        for e in p.entries.iter_mut() {
+            e.marked = !e.is_dir && other.get(&e.lname).is_none_or(|o| if equal_time(e.modified, o.1) { e.size != o.0 } else { e.modified > o.1 });
+        }
+        if hide {
+            let same = own.iter().filter(|(n, f)| other.get(*n).is_some_and(|o| o.0 == f.0 && equal_time(f.1, o.1))).map(|(n, f)| (n.clone(), *f)).collect();
+            p.set_filter(Filter::Same(p.path.clone(), same));
+        }
+    }
+}
 
 /// The list shows something other than one folder: a branch (Ctrl+B) or search results.
 enum ListSrc {
@@ -91,21 +118,18 @@ pub enum PanelAction {
     ContextMenu(usize),
     /// Context menu for a drive chip (right click): its root.
     DriveMenu(PathBuf),
+    /// Right click on a tab.
+    TabMenu(usize),
     /// The metadata columns changed (header menu).
     Fields(Vec<String>),
     /// The window with every column to choose from.
     Columns,
-    /// "Save as view" in the header menu: the app asks for a name.
-    SaveView,
-    DeleteView(String),
 }
 
 enum ColPick {
     Settings,
     Set(Vec<String>),
     Discover,
-    Save,
-    Delete(String),
 }
 
 /// What a metadata cell shows, and what it sorts by where that is not the text.
@@ -153,6 +177,8 @@ pub struct Entry {
     pub marked: bool,
     /// Hidden attribute or a dot name: drawn dimmed.
     pub hidden: bool,
+    /// Which of the style's colours for files its name has.
+    color: Option<guirust::geom::Color>,
 }
 
 impl Entry {
@@ -274,9 +300,10 @@ pub struct Panel {
     bare: [bool; 4],
     pub dirs_first: bool,
     pub error: Option<String>,
-    /// Open tabs (folder paths); `tab` is the shown one and follows navigation.
-    tabs: Vec<PathBuf>,
-    tab: usize,
+    /// The current tab follows navigation.
+    pub tabs: Tabs,
+    /// The tab being dragged.
+    tab_drag: Option<usize>,
     /// Where the tabs and then the new-tab button were drawn, for pointer tests.
     #[cfg(test)]
     pub tab_rects: Vec<Rect>,
@@ -289,6 +316,10 @@ pub struct Panel {
     space: String,
     scroll_to_cursor: bool,
     scroll_y: f32,
+    /// Follows what other programs do in the shown folder.
+    watch: Option<crate::watch::Watch>,
+    /// The next listing of the same folder comes from a change told by `watch`.
+    quiet: bool,
     /// A listing still being read on a thread.
     loading: Option<Loading>,
     keep_marks: std::collections::HashSet<String>,
@@ -308,7 +339,7 @@ pub struct Panel {
     /// Path to open once the password is known.
     pending: Option<PathBuf>,
     /// Last drawn geometry, for drag & drop hit tests.
-    full_rect: Rect,
+    pub full_rect: Rect,
     list_rect: Rect,
     /// During Shift+movement: the state every passed row gets (the first row's new state).
     shift_mark: Option<bool>,
@@ -331,6 +362,7 @@ pub struct Panel {
     branch_queue: Option<Vec<PathBuf>>,
     branch_job: Option<BranchJob>,
     pub view: View,
+    colors: Vec<crate::filecolor::Rule>,
     /// Ctrl+F8: a folder tree in place of the list.
     pub tree: Option<crate::tree::Tree>,
     /// Thumbnails, and own icons of exe/ico/lnk files. RefCell: rows paint through `&self`.
@@ -339,10 +371,8 @@ pub struct Panel {
     tree_rect: Rect,
     /// Custom column values from an extension's thread: (folder, lowercase name → text).
     custom_out: CustomOut,
-    /// Keys of the metadata columns after the standard ones (full view), and the saved
-    /// views (kept by the app).
+    /// Keys of the metadata columns after the standard ones (full view).
     pub fields: Vec<String>,
-    pub views: Vec<(String, Vec<String>)>,
     meta: MetaMap,
     meta_out: Arc<Mutex<Vec<MetaPart>>>,
     /// The reading under way; one with another number stops.
@@ -568,6 +598,7 @@ fn parent_entry(parent: &Path, fm: &Fmt) -> Entry {
         attr: Default::default(),
         custom: Default::default(),
         marked: false,
+        color: None,
         hidden: false,
     }
 }
@@ -597,6 +628,7 @@ fn make_entry(name: String, path: PathBuf, is_dir: bool, size: u64, modified: Op
         attr,
         custom: Default::default(),
         marked: false,
+        color: None,
         hidden: false,
         name,
     }
@@ -610,12 +642,6 @@ fn os_hidden(md: &fs::Metadata) -> bool {
 #[cfg(not(windows))]
 fn os_hidden(_: &fs::Metadata) -> bool {
     false
-}
-
-fn tab_label(p: &Path) -> String {
-    p.file_name()
-        .map(|n| n.to_string_lossy().into_owned())
-        .unwrap_or_else(|| p.to_string_lossy().into_owned())
 }
 
 /// How long `load` waits for a listing before it goes on in the background. A test acts on
@@ -638,8 +664,8 @@ impl Panel {
             bare: [false; 4],
             dirs_first: s.dirs_first,
             error: None,
-            tabs: vec![PathBuf::new()],
-            tab: 0,
+            tabs: Default::default(),
+            tab_drag: None,
             #[cfg(test)]
             tab_rects: Vec::new(),
             crumbs: Vec::new(),
@@ -648,6 +674,8 @@ impl Panel {
             space: String::new(),
             scroll_to_cursor: false,
             scroll_y: 0.0,
+            watch: None,
+            quiet: false,
             loading: None,
             keep_marks: Default::default(),
             top_idx: 0,
@@ -676,12 +704,12 @@ impl Panel {
             branch_queue: None,
             branch_job: None,
             view: View::Full,
+            colors: Vec::new(),
             tree: None,
             pics: Default::default(),
             tree_rect: Rect::NOTHING,
             custom_out: Default::default(),
             fields: Vec::new(),
-            views: Vec::new(),
             meta: Default::default(),
             meta_out: Default::default(),
             meta_run: Default::default(),
@@ -805,6 +833,20 @@ impl Panel {
         }
     }
 
+    /// Rereads the folder after a change, not while a button is held on a row.
+    fn follow(&mut self, ui: &Ui) {
+        let real = self.arc.is_none() && self.list_src.is_none() && self.path.is_absolute();
+        if !real {
+            self.watch = None;
+        } else if self.watch.as_ref().is_none_or(|w| w.dir != self.path) {
+            self.watch = crate::watch::Watch::new(&self.path, crate::plugin::request_repaint);
+        }
+        if self.loading.is_none() && ui.input().down == [false; 3] && self.watch.as_ref().is_some_and(|w| w.take()) {
+            self.quiet = true;
+            self.refresh();
+        }
+    }
+
     /// "Reading: N" while a slow listing is on its way (Esc or another folder cancels).
     pub fn loading_text(&self) -> Option<String> {
         let l = self.loading.as_ref()?;
@@ -924,15 +966,16 @@ impl Panel {
     }
 
     /// Reads `want` of every file and folder on a thread, through every extension that
-    /// has fields; `discover`: what the files have is found out too.
-    fn read_meta(&mut self, discover: bool, want: Vec<String>) {
+    /// has fields; `discover`: what the files have is found out too; `only`: of these
+    /// (lowercase) names.
+    fn read_meta(&mut self, discover: bool, want: Vec<String>, only: Option<std::collections::HashSet<String>>) {
         let run = self.meta_run.fetch_add(1, Ordering::Relaxed) + 1;
         self.meta_busy = false;
         self.meta_read = want.clone();
         if (want.is_empty() && !discover) || self.arc.is_some() || !self.path.is_dir() {
             return;
         }
-        let files: Vec<(String, PathBuf, bool)> = self.entries.iter().filter(|e| !e.is_parent).take(META_MAX).map(|e| (e.lname.clone(), e.path.clone(), e.is_dir)).collect();
+        let files: Vec<(String, PathBuf, bool)> = self.entries.iter().filter(|e| !e.is_parent).take(META_MAX).filter(|e| only.as_ref().is_none_or(|o| o.contains(&e.lname))).map(|e| (e.lname.clone(), e.path.clone(), e.is_dir)).collect();
         let (out, now) = (self.meta_out.clone(), self.meta_run.clone());
         self.meta_busy = true;
         std::thread::spawn(move || {
@@ -941,6 +984,7 @@ impl Panel {
                 crate::plugin::request_repaint();
             };
             let mut part = MetaMap::new();
+            let mut comments: (PathBuf, std::collections::HashMap<String, String>) = Default::default();
             let mut found: std::collections::HashMap<String, usize> = Default::default();
             let mut sent = Instant::now();
             for (name, path, dir) in files {
@@ -948,6 +992,16 @@ impl Panel {
                     return;
                 }
                 let mut vals = std::collections::HashMap::new();
+                if discover || want.iter().any(|w| w == crate::comments::FIELD) {
+                    // In a branch every row has a folder of its own.
+                    if let Some(dir) = path.parent().filter(|d| comments.0 != **d) {
+                        comments = (dir.into(), crate::comments::of_folder(dir));
+                    }
+                    if let Some(text) = comments.1.get(&name) {
+                        *found.entry(crate::comments::FIELD.into()).or_default() += 1;
+                        vals.insert(crate::comments::FIELD.to_string(), (text.clone(), None));
+                    }
+                }
                 for p in crate::plugin::enabled() {
                     let all = if discover && !dir { p.metadata(&path, &[]) } else { Vec::new() };
                     all.iter().for_each(|v| *found.entry(v.key.clone()).or_default() += 1);
@@ -990,7 +1044,9 @@ impl Panel {
             }
             if let Some(found) = part.done {
                 self.meta_busy = false;
-                self.found = found;
+                if !found.is_empty() {
+                    self.found = found;
+                }
                 // Not before: the rows would jump about while the values arrive.
                 self.resort_due = self.sort == SortKey::Field;
             }
@@ -1004,6 +1060,11 @@ impl Panel {
         }
     }
 
+    /// The values of untouched files are read again too.
+    pub fn reread_fields(&mut self) {
+        self.read_meta(false, self.fields.clone(), None);
+    }
+
     pub fn set_fields(&mut self, f: Vec<String>) {
         self.fields = f;
         self.meas = None;
@@ -1013,7 +1074,7 @@ impl Panel {
         if !self.fields.is_empty() {
             self.set_view(View::Full);
             if self.fields.iter().any(|f| !self.meta_read.contains(f)) {
-                self.read_meta(false, self.fields.clone());
+                self.read_meta(false, self.fields.clone(), None);
             }
         }
     }
@@ -1033,7 +1094,8 @@ impl Panel {
 
     fn finish_load(&mut self, path: &Path, mut v: Vec<Entry>, focus: Option<&str>, space: String) {
         self.bare = [false; 4];
-        self.filter_entries(&mut v);
+        self.filter_entries(path, &mut v);
+        self.color_entries(&mut v);
         if let View::Custom(pi) = self.view {
             // The extension's command may be slow: values arrive on a thread.
             if let Some(job) = crate::plugin::all().get(pi).and_then(|p| p.column_job(path)) {
@@ -1059,7 +1121,7 @@ impl Panel {
             self.pics.get_mut().clear();
         }
         self.path = path.to_path_buf();
-        self.tabs[self.tab] = self.path.clone();
+        self.tabs.went(path);
         self.list_src = None;
         self.brief_w = None;
         self.meas = None;
@@ -1071,12 +1133,20 @@ impl Panel {
             }
             self.hist = self.history.len() - 1;
         }
-        self.entries = v.into();
+        let quiet = std::mem::take(&mut self.quiet) && !moved;
+        let old = std::mem::replace(&mut self.entries, v.into());
         if moved {
             self.meta.clear();
         }
-        self.found.clear();
-        self.read_meta(false, self.fields.clone());
+        if quiet && !self.meta_busy {
+            // The values of untouched files hold.
+            let had: std::collections::HashMap<&str, _> = old.iter().map(|e| (e.lname.as_str(), (e.size, e.modified))).collect();
+            let new = self.entries.iter().filter(|e| had.get(e.lname.as_str()) != Some(&(e.size, e.modified))).map(|e| e.lname.clone()).collect();
+            self.read_meta(false, self.fields.clone(), Some(new));
+        } else {
+            self.found.clear();
+            self.read_meta(false, self.fields.clone(), None);
+        }
         if !self.keep_marks.is_empty() {
             let keep = std::mem::take(&mut self.keep_marks);
             for e in self.entries.iter_mut() {
@@ -1087,7 +1157,9 @@ impl Panel {
         self.sort_entries();
         self.build_crumbs();
         self.space = space;
-        self.cursor = focus.and_then(|f| self.entries.iter().position(|e| e.name == f)).unwrap_or(0);
+        // The item under the cursor may be gone from a reread folder: the one in its place.
+        let stay = if moved { 0 } else { self.cursor.min(self.entries.len().saturating_sub(1)) };
+        self.cursor = focus.and_then(|f| self.entries.iter().position(|e| e.name == f)).unwrap_or(stay);
         // Decide the scroll position now, so the first painted frame is already final:
         // a new folder starts at the top, a revisited one where it was left, otherwise
         // the focused entry is centred. A reread of the same folder keeps its place.
@@ -1158,32 +1230,35 @@ impl Panel {
     }
 
     pub fn new_tab(&mut self) {
-        self.tabs.insert(self.tab + 1, self.path.clone());
-        self.tab += 1;
-    }
-
-    pub fn tab_index(&self) -> usize {
-        self.tab
+        self.tabs.open(&self.path, true);
     }
 
     pub fn close_tab(&mut self, i: usize) {
-        if self.tabs.len() < 2 {
-            return;
+        if self.tabs.close(i) {
+            self.select_tab(self.tabs.at());
         }
-        self.tabs.remove(i);
-        if self.tab >= i && self.tab > 0 {
-            self.tab -= 1;
-        }
-        let p = self.tabs[self.tab].clone();
-        let _ = self.load(&p, None);
     }
 
     pub fn select_tab(&mut self, i: usize) {
-        if i != self.tab {
-            self.tab = i;
-            let p = self.tabs[i].clone();
+        let p = self.tabs.select(i);
+        if p != self.path {
             let _ = self.load(&p, None);
         }
+    }
+
+    /// One of the tabs closed lately.
+    pub fn reopen_tab(&mut self, k: usize) {
+        if let Some(p) = self.tabs.reopen(k) {
+            let _ = self.load(&p, None);
+        }
+    }
+
+    /// The tabs and the visited folders of the last run.
+    pub fn restore(&mut self, tabs: &[String], history: &[String]) {
+        self.tabs = Tabs::restore(tabs, &self.path);
+        let mut h: Vec<PathBuf> = history.iter().map(PathBuf::from).filter(|p| *p != self.path).collect();
+        h.push(self.path.clone());
+        (self.hist, self.history) = (h.len() - 1, h);
     }
 
     fn build_crumbs(&mut self) {
@@ -1225,6 +1300,20 @@ impl Panel {
         if let Some(f) = focus {
             self.cursor = self.entries.iter().position(|e| e.path == f).unwrap_or(0);
         }
+    }
+
+    /// What the list is sorted by, the metadata column if it is one, and upwards or not.
+    pub fn order(&self) -> (SortKey, &str, bool) {
+        (self.sort, if self.sort == SortKey::Field { &self.sort_field } else { "" }, self.asc)
+    }
+
+    pub fn set_order(&mut self, key: SortKey, field: &str, asc: bool) {
+        if key == SortKey::Field {
+            self.sort_field = field.to_string();
+        }
+        (self.sort, self.asc) = (key, !asc);
+        // By the same one again: the other way round.
+        self.set_sort(key);
     }
 
     /// By a metadata column; by the same one again: the other way round.
@@ -1415,6 +1504,22 @@ impl Panel {
         self.current().filter(|e| !e.is_parent).map(|e| vec![e.path.clone()]).unwrap_or_default()
     }
 
+    /// The targets as text, a line each.
+    pub fn text_of(&self, what: crate::CopyText) -> String {
+        use crate::CopyText as T;
+        if what == T::Folder {
+            return self.path.to_string_lossy().into_owned();
+        }
+        let any = self.entries.iter().any(|e| e.marked);
+        let all = self.entries.iter().enumerate().filter(|(i, e)| if any { e.marked } else { *i == self.cursor && !e.is_parent });
+        let line = |e: &Entry| match what {
+            T::Names => e.name.clone(),
+            T::Details => [&*e.name, &*e.size_str, &*e.date_str, &*e.attr].join("\t"),
+            _ => e.path.to_string_lossy().into_owned(),
+        };
+        all.map(|(_, e)| line(e)).collect::<Vec<_>>().join(if cfg!(windows) { "\r\n" } else { "\n" })
+    }
+
     /// What a drag of row `i` carries: the marked items if the row is marked, else the row.
     pub fn drag_paths(&mut self, i: usize) -> Vec<PathBuf> {
         let Some(e) = self.entries.get(i) else { return Vec::new() };
@@ -1459,7 +1564,10 @@ impl Panel {
     }
 
     pub fn go_root(&mut self) {
-        if let Some(root) = self.path.ancestors().last().map(Path::to_path_buf) {
+        // In a locked tab its own folder is the root.
+        if self.tabs.list()[self.tabs.at()].lock == crate::tabs::Lock::Home {
+            self.select_tab(self.tabs.at());
+        } else if let Some(root) = self.path.ancestors().last().map(Path::to_path_buf) {
             let _ = self.load(&root, None);
         }
     }
@@ -1477,8 +1585,22 @@ impl Panel {
         }
     }
 
+    /// The colours of the names, by the first mask that matches.
+    fn color_entries(&self, v: &mut [Entry]) {
+        for e in v.iter_mut().filter(|e| !e.is_parent) {
+            e.color = self.colors.iter().find(|c| c.matches(&e.lname, e.is_dir)).map(|c| c.color);
+        }
+    }
+
+    pub fn set_colors(&mut self, s: &crate::settings::Settings) {
+        self.colors = crate::filecolor::rules(s);
+        let mut v = std::mem::take(&mut *self.entries);
+        self.color_entries(&mut v);
+        *self.entries = v;
+    }
+
     /// Type filter (files) and quick filter (files and folders).
-    fn filter_entries(&self, v: &mut Vec<Entry>) {
+    fn filter_entries(&self, dir: &Path, v: &mut Vec<Entry>) {
         let fmask = match &self.filter {
             Filter::Mask(m) => Some(crate::util::Mask::new(m)),
             _ => None,
@@ -1489,14 +1611,24 @@ impl Panel {
             crate::util::Mask::new(&pat)
         });
         v.retain(|e| {
-            let typ = e.is_dir
+            let typ = e.is_dir && !matches!(self.filter, Filter::Only(..))
                 || match &self.filter {
                     Filter::All => true,
+                    Filter::Only(of, paths) => of != dir || paths.contains(&e.path),
                     Filter::Programs => PROGRAMS.contains(&e.lext()),
                     Filter::Mask(_) => fmask.as_ref().is_some_and(|m| m.matches(&e.lname)),
+                    Filter::Same(dir, files) => e.path.parent() != Some(dir) || files.get(&e.lname) != Some(&(e.size, e.modified)),
                 };
             e.is_parent || (typ && qmask.as_ref().is_none_or(|m| m.matches(&e.lname)))
         });
+    }
+
+    /// Hides everything that is not marked.
+    pub fn only_marked(&mut self) {
+        let marked: std::collections::HashSet<PathBuf> = self.marked_paths().into_iter().collect();
+        if !marked.is_empty() {
+            self.set_filter(Filter::Only(self.path.clone(), marked));
+        }
     }
 
     pub fn set_filter(&mut self, f: Filter) {
@@ -1550,9 +1682,10 @@ impl Panel {
         self.replay = false;
     }
 
-    /// Visited folders, newest first.
+    /// Visited folders, newest first, each once.
     pub fn history(&self) -> Vec<PathBuf> {
-        self.history.iter().rev().cloned().collect()
+        let mut seen = std::collections::HashSet::new();
+        self.history.iter().rev().filter(|p| seen.insert(*p)).cloned().collect()
     }
 
     /// Ctrl+B: every file and folder under `roots` in one list (read on a thread).
@@ -1637,7 +1770,8 @@ impl Panel {
             e.shown = Some(if is_dir { fm.bracket(&shown).into() } else { shown[..shown.len() - if ext > 0 { ext + 1 } else { 0 }].into() });
             v.push(e);
         }
-        self.filter_entries(&mut v);
+        self.filter_entries(&self.path, &mut v);
+        self.color_entries(&mut v);
         self.entries = v.into();
         self.list_src = Some(src);
         self.brief_w = None;
@@ -1654,31 +1788,20 @@ impl Panel {
         self.count_queue.extend(dirs);
     }
 
-    pub fn tabs(&self) -> &[PathBuf] {
-        &self.tabs
-    }
-
     /// Ctrl+T / Ctrl+Shift+T / Ctrl+Up: a new tab after the current one.
     pub fn open_tab(&mut self, path: PathBuf, activate: bool) {
-        self.tabs.insert(self.tab + 1, path.clone());
+        self.tabs.open(&path, activate);
         if activate {
-            self.tab += 1;
             let _ = self.load(&path, None);
         }
     }
 
     /// Ctrl+Tab / Ctrl+Shift+Tab.
     pub fn cycle_tab(&mut self, d: isize) {
-        let n = self.tabs.len() as isize;
+        let n = self.tabs.list().len() as isize;
         if n > 1 {
-            self.select_tab((self.tab as isize + d).rem_euclid(n) as usize);
+            self.select_tab((self.tabs.at() as isize + d).rem_euclid(n) as usize);
         }
-    }
-
-    /// Ctrl+Shift+W: only the current tab stays.
-    pub fn close_other_tabs(&mut self) {
-        self.tabs = vec![self.tabs[self.tab].clone()];
-        self.tab = 0;
     }
 
     pub fn marked_paths(&self) -> Vec<PathBuf> {
@@ -1722,21 +1845,11 @@ impl Panel {
 
     fn tree_column(&mut self, ui: &mut Ui, r: Rect, id: usize, active: bool, roots: &[(String, PathBuf)], out: &mut Vec<PanelAction>) {
         let (c, lay) = (theme::p(), theme::l());
-        let hidden = self.show_hidden;
-        let path = self.path.clone();
         let Some(t) = &mut self.tree else { return };
-        if t.selected() != Some(path.as_path()) {
-            *t = crate::tree::Tree::new(&path, roots, hidden);
-        }
-        let p = ui.painter();
-        p.rect(r, lay.radius, if active { c.panel_active } else { c.panel });
+        ui.painter().rect(r, lay.radius, if active { c.panel_active } else { c.panel });
         let inner = r.shrink(lay.padding);
         self.tree_rect = inner;
-        let Some(t) = &mut self.tree else { return };
-        let res = ui.scope_at(inner, ("tree-col", id), |ui| t.body(ui, hidden, inner.height(), active));
-        if let crate::tree::Out::Moved(p) | crate::tree::Out::Go(p) = res {
-            out.push(PanelAction::Navigate(p));
-        }
+        out.extend(t.column(ui, (inner, id), &self.path, roots, self.show_hidden, active).map(PanelAction::Navigate));
     }
 
     /// Ctrl+F8: shows or hides the folder tree before this panel.
@@ -1788,7 +1901,7 @@ impl Panel {
         let status = Rect::from_min_max(pos(inner.min.x, inner.max.y - row), inner.max);
         let list = Rect::from_min_max(pos(inner.min.x, head.max.y), pos(inner.max.x, status.min.y));
         (self.full_rect, self.list_rect) = (full, list);
-        self.tabs_ui(ui, tabs, &tab_slots, id, active, icons);
+        self.tabs_ui(ui, tabs, &tab_slots, id, active, icons, out);
         self.drives_ui(ui, drives, &drive_slots, id, roots, active, icons, out);
         self.crumbs_ui(ui, crumbs, &crumb_slots, id, active, out);
         self.measure(ui);
@@ -1804,32 +1917,35 @@ impl Panel {
     /// Widths of the tabs (the cross only from two tabs on), then of the new-tab button.
     fn tab_widths(&self, ui: &Ui) -> Vec<f32> {
         let lay = theme::l();
-        let cross = if self.tabs.len() > 1 { 18.0 } else { 0.0 };
-        let mut v: Vec<f32> = self.tabs.iter().map(|t| gfx::width(ui.painter(), &tab_label(t)) + lay.icon_size + lay.icon_gap + lay.chip_pad_x * 2.0 + cross).collect();
+        let cross = |t: &Tab| if self.tab_closes(t) { 18.0 } else { 0.0 };
+        let mut v: Vec<f32> = self.tabs.list().iter().map(|t| gfx::width(ui.painter(), &t.label()) + lay.icon_size + lay.icon_gap + lay.chip_pad_x * 2.0 + cross(t)).collect();
         v.push(lay.button_height);
         v
     }
 
+    fn tab_closes(&self, t: &Tab) -> bool {
+        self.tabs.list().len() > 1 && t.lock == crate::tabs::Lock::Free
+    }
+
     #[allow(clippy::too_many_arguments)]
-    fn tabs_ui(&mut self, ui: &mut Ui, r: Rect, slots: &[(f32, usize, f32)], id: usize, active: bool, icons: &mut Icons) {
+    fn tabs_ui(&mut self, ui: &mut Ui, r: Rect, slots: &[(f32, usize, f32)], id: usize, active: bool, icons: &mut Icons, out: &mut Vec<PanelAction>) {
         let (c, lay) = (theme::p(), theme::l());
         let folder = icons.named("folder");
         let bar = r.height() / rows_of(slots) as f32;
         let at = |&(sx, row, w): &(f32, usize, f32)| Rect::from_min_size(pos(r.left() + sx, r.top() + bar * (row as f32 + 0.5) - lay.button_height * 0.5), vec2(w, lay.button_height));
         let (mut select, mut close) = (None, None);
-        let has_x = self.tabs.len() > 1;
         #[cfg(test)]
         {
             self.tab_rects = slots.iter().map(at).collect();
         }
-        for (i, slot) in slots.iter().enumerate().take(self.tabs.len()) {
-            let label = tab_label(&self.tabs[i]);
+        for (i, slot) in slots.iter().enumerate().take(self.tabs.list().len()) {
+            let (label, has_x) = (self.tabs.list()[i].label(), self.tab_closes(&self.tabs.list()[i]));
             let tr_ = at(slot);
-            let on = i == self.tab;
+            let on = i == self.tabs.at();
             // The first interact takes a press, so the close cross comes before the tab.
             let cr = Rect::from_center_size(pos(tr_.right() - 12.0, tr_.center().y), vec2(14.0, 14.0));
             let cresp = has_x.then(|| ui.interact(cr, ui.make_id(("tabx", id, i)), Sense::CLICK));
-            let resp = ui.interact(tr_, ui.make_id(("tab", id, i)), Sense::CLICK);
+            let resp = ui.interact(tr_, ui.make_id(("tab", id, i)), Sense::CLICK_AND_DRAG);
             let fill = match (on, active) {
                 (true, true) => c.accent,
                 (true, false) => c.cursor_inactive,
@@ -1855,18 +1971,36 @@ impl Panel {
                     continue;
                 }
             }
+            if resp.drag_started {
+                self.tab_drag = Some(i);
+            }
             if resp.middle_clicked {
                 close = Some(i);
+            } else if resp.secondary_clicked {
+                out.push(PanelAction::TabMenu(i));
             } else if resp.clicked {
                 select = Some(i);
             }
         }
-        let pr = at(&slots[self.tabs.len()]);
+        let pr = at(&slots[self.tabs.list().len()]);
         let chip = Chip { text: "", icon: None, fill: Some(c.button), hover: Some(theme::over(c.button, c.hover)), color: c.text, center: true };
         let new = gfx::chip(ui, pr, ("tab+", id), chip).clicked;
         let (m, d) = (pr.center(), 5.0);
         ui.painter().line(pos(m.x - d, m.y), pos(m.x + d, m.y), 1.5, c.text);
         ui.painter().line(pos(m.x, m.y - d), pos(m.x, m.y + d), 1.5, c.text);
+        if !ui.input().down[0] {
+            self.tab_drag = None;
+        }
+        // Over the far half of another tab: with tabs of different widths nothing jumps back.
+        let over = ui.input().pointer.and_then(|p| slots.iter().take(self.tabs.list().len()).position(|s| at(s).contains(p)).map(|k| (k, p.x > at(&slots[k]).center().x)));
+        if let (Some(from), Some((to, right))) = (self.tab_drag, over) {
+            let same_row = slots[from].1 == slots[to].1;
+            if (to > from && (right || !same_row)) || (to < from && (!right || !same_row)) {
+                self.tabs.shift(from, to);
+                self.tab_drag = Some(to);
+                ui.request_repaint();
+            }
+        }
         if new {
             self.new_tab();
         } else if let Some(i) = close {
@@ -2188,7 +2322,7 @@ impl Panel {
     /// A metadata cell and the fields the last discovery found, for tests.
     #[cfg(test)]
     pub fn discover(&mut self) {
-        self.read_meta(true, self.fields.clone());
+        self.read_meta(true, self.fields.clone(), None);
     }
 
     #[cfg(test)]
@@ -2344,15 +2478,13 @@ impl Panel {
                     out.push(PanelAction::Fields(self.fields.clone()));
                 }
                 ColPick::Settings => out.push(PanelAction::Columns),
-                ColPick::Discover => self.read_meta(true, self.fields.clone()),
-                ColPick::Save => out.push(PanelAction::SaveView),
-                ColPick::Delete(n) => out.push(PanelAction::DeleteView(n)),
+                ColPick::Discover => self.read_meta(true, self.fields.clone(), None),
             }
         }
     }
 
     /// The header's right-click menu: every column to choose from, the metadata ones shown,
-    /// a discovery in this folder, saved views.
+    /// a discovery in this folder.
     fn columns_menu(&self, ui: &mut Ui) -> Option<ColPick> {
         let mut pick = None;
         let with = |f: &str| {
@@ -2363,14 +2495,14 @@ impl Panel {
         if ui.menu_item(tr("col_settings"), "").clicked {
             pick = Some(ColPick::Settings);
         }
-        ui.separator();
+        gfx::menu_line(ui);
         for f in &self.fields {
             if ui.menu_item(&crate::columns::label(f), "✓").clicked {
                 pick = Some(ColPick::Set(self.fields.iter().filter(|x| *x != f).cloned().collect()));
             }
         }
         if !self.fields.is_empty() {
-            ui.separator();
+            gfx::menu_line(ui);
         }
         let busy = if self.meta_busy { "…" } else { "" };
         if ui.menu_item(tr("col_discover"), busy).clicked {
@@ -2381,30 +2513,11 @@ impl Panel {
                 pick = Some(with(f));
             }
         }
-        ui.separator();
-        if !self.views.is_empty() {
-            ui.submenu(tr("col_views"), |ui| {
-                for (n, f) in &self.views {
-                    if ui.menu_item(n, "").clicked {
-                        pick = Some(ColPick::Set(f.clone()));
-                    }
-                }
-            });
-        }
-        if !self.fields.is_empty() && ui.menu_item(tr("col_save_view"), "").clicked {
-            pick = Some(ColPick::Save);
-        }
-        if !self.views.is_empty() {
-            ui.submenu(tr("col_delete_view"), |ui| {
-                for (n, _) in &self.views {
-                    if ui.menu_item(n, "").clicked {
-                        pick = Some(ColPick::Delete(n.clone()));
-                    }
-                }
-            });
-        }
-        if !self.fields.is_empty() && ui.menu_item(tr("col_clear"), "").clicked {
-            pick = Some(ColPick::Set(Vec::new()));
+        if !self.fields.is_empty() {
+            gfx::menu_line(ui);
+            if ui.menu_item(tr("col_clear"), "").clicked {
+                pick = Some(ColPick::Set(Vec::new()));
+            }
         }
         pick
     }
@@ -2427,6 +2540,18 @@ impl Panel {
         Some((self.pics.borrow_mut().get(&e.path, kind)?, kind))
     }
 
+    /// The colour of a name that is neither marked nor under the cursor.
+    fn name_color(e: &Entry) -> guirust::geom::Color {
+        let c = theme::p();
+        match e.color {
+            Some(own) if e.hidden => own.with_alpha(HIDDEN_ALPHA),
+            Some(own) => own,
+            None if e.hidden => c.text_dim,
+            None if e.is_dir => c.dir,
+            None => c.text,
+        }
+    }
+
     fn paint_entry(&self, ui: &Ui, r: Rect, i: usize, (active, hovered, brief): (bool, bool, bool), icons: &mut Icons) {
         let (c, lay) = (theme::p(), theme::l());
         let base = if active { c.panel_active } else { c.panel };
@@ -2444,12 +2569,8 @@ impl Panel {
             c.marked
         } else if on_cursor {
             c.cursor_text
-        } else if e.hidden {
-            c.text_dim
-        } else if e.is_dir {
-            c.dir
         } else {
-            c.text
+            Self::name_color(e)
         };
         let cy = r.center().y;
         let isz = lay.icon_size;
@@ -2508,6 +2629,7 @@ impl Panel {
         self.poll_counts(rp.clone());
         self.poll_branch(&rp);
         self.poll_load(&rp);
+        self.follow(ui);
         if let Some(t) = self.loading_text() {
             ui.label_dim(t);
         }
@@ -2708,7 +2830,7 @@ impl Panel {
                             }
                         }
                     }
-                    let col = if e.marked { c.marked } else if i == self.cursor && active { c.cursor_text } else if e.hidden { c.text_dim } else if e.is_dir { c.dir } else { c.text };
+                    let col = if e.marked { c.marked } else if i == self.cursor && active { c.cursor_text } else { Self::name_color(e) };
                     let full = e.label(true);
                     let tr_ = Rect::from_min_max(pos(cell.left() + 4.0, frame.bottom() + 2.0), pos(cell.right() - 4.0, cell.bottom()));
                     let tw = gfx::width(&p, &full).min(tr_.width());
@@ -3134,5 +3256,41 @@ mod big_tests {
         let t = std::time::Instant::now();
         (0..100).for_each(|_| h.named(guirust::keyboard::NamedKey::ArrowDown));
         eprintln!("a step of the cursor {:?}", t.elapsed() / 100);
+    }
+
+    #[test]
+    fn changes_from_outside_show_up() {
+        use super::*;
+        let dir = std::env::temp_dir().join(format!("sc_follow_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        for n in ["a", "b", "c", "d"] {
+            std::fs::write(dir.join(n), "x").unwrap();
+        }
+        let mut h = guirust::testing::Harness::new(crate::App::new(), (1000.0, 600.0));
+        h.app.panels[0].load(&dir, None).unwrap();
+        h.step();
+        let c = h.app.panels[0].entries.iter().position(|e| e.name == "c").unwrap();
+        h.app.panels[0].cursor = c;
+        h.app.panels[0].entries[c + 1].marked = true;
+        std::thread::sleep(Duration::from_millis(400));
+        let wait = |h: &mut guirust::testing::Harness<crate::App>, ok: &dyn Fn(&Panel) -> bool| {
+            let t = Instant::now();
+            while !ok(&h.app.panels[0]) {
+                assert!(t.elapsed().as_secs() < 10, "{:?}", h.app.panels[0].entries.iter().map(|e| &e.name).collect::<Vec<_>>());
+                std::thread::sleep(Duration::from_millis(20));
+                h.step();
+            }
+        };
+        let has = |p: &Panel, n: &str| p.entries.iter().any(|e| e.name == n);
+        std::fs::write(dir.join("aa"), "new").unwrap();
+        wait(&mut h, &|p| has(p, "aa"));
+        let p = &h.app.panels[0];
+        assert!(p.current().unwrap().name == "c" && p.marked_paths() == [dir.join("d")], "the cursor and the marks stay");
+        // The item under the cursor goes: the next one takes its place.
+        std::fs::remove_file(dir.join("c")).unwrap();
+        wait(&mut h, &|p| !has(p, "c"));
+        assert_eq!(h.app.panels[0].current().unwrap().name, "d");
+        std::fs::remove_dir_all(&dir).unwrap();
+        wait(&mut h, &|p| p.path != dir);
     }
 }

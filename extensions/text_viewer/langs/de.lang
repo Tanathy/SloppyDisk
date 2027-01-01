@@ -1,0 +1,10 @@
+text_viewer = Textanzeige
+text_viewer_desc = Text, Quellcode, Markdown und Dokumente (docx, odt, rtf, epub, pdf) in der Schnellansicht
+text_bad = Beschädigte Datei
+text_locked = Mit einem Passwort gesperrt
+text_no_text = Enthält nur Bilder, keinen Text
+text_cut = Die ersten {0}
+text_source = Quelltext
+text_plain = Textdateien
+text_markdown = Markdown
+text_documents = Dokumente

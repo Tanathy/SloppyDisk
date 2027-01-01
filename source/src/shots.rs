@@ -94,6 +94,10 @@ fn walk() {
     h.step();
     h.click(pos(22.0, 41.0)); // "Files" menu
     save_shot(&mut h, &dir.join("s5_menu.png"));
+    let at = h.text_rects(i18n::tr("pack"))[0].center();
+    h.right_click(at);
+    h.step();
+    save_shot(&mut h, &dir.join("s5a_pin.png"));
     h.named(NamedKey::Escape);
     // The shell's context menu, read out and drawn by the app; Esc closes it.
     h.move_to(pos(300.0, 300.0));

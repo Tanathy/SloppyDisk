@@ -2,12 +2,11 @@
 //! Microsoft's "PE Format".
 
 use crate::{Fields, R};
-use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
 
 pub const FIELDS: [&str; 4] = ["md_arch", "md_subsystem", "md_guards", "md_level"];
 
-pub fn read(h: &mut File, f: &mut Fields) -> R<()> {
+pub fn read(h: &mut (impl Read + Seek), f: &mut Fields) -> R<()> {
     let mut dos = [0u8; 64];
     h.read_exact(&mut dos)?;
     if &dos[..2] != b"MZ" {
@@ -64,7 +63,7 @@ fn level(manifest: &str) -> &str {
     v.get(1..).and_then(|s| s.split(['"', '\'']).next()).unwrap_or("")
 }
 
-fn part(h: &mut File, at: u64, len: usize) -> R<Vec<u8>> {
+fn part(h: &mut (impl Read + Seek), at: u64, len: usize) -> R<Vec<u8>> {
     let mut b = Vec::new();
     h.seek(SeekFrom::Start(at))?;
     h.take(len as u64).read_to_end(&mut b)?;
@@ -72,7 +71,7 @@ fn part(h: &mut File, at: u64, len: usize) -> R<Vec<u8>> {
 }
 
 /// The manifest among the resources at the address `rsrc`.
-fn manifest(h: &mut File, sections: &[u8], rsrc: u32) -> Option<String> {
+fn manifest(h: &mut (impl Read + Seek), sections: &[u8], rsrc: u32) -> Option<String> {
     const MANIFEST: u32 = 24;
     const MAX: usize = 1 << 20;
     let num = |b: &[u8], i: usize| Some(u32::from_le_bytes(b.get(i..i + 4)?.try_into().ok()?));
@@ -140,16 +139,12 @@ mod tests {
         put(0x260, &0x1080u32.to_le_bytes());
         put(0x264, &(text.len() as u32).to_le_bytes());
         put(0x280, text);
-        let file = std::env::temp_dir().join(format!("sc_pe_{}.exe", std::process::id()));
-        std::fs::write(&file, &b).unwrap();
         let mut f = crate::Fields::default();
-        super::read(&mut std::fs::File::open(&file).unwrap(), &mut f).unwrap();
+        super::read(&mut std::io::Cursor::new(&b), &mut f).unwrap();
         // Cut short anywhere, it is refused or read in part, never a panic.
         for n in 0..b.len() {
-            std::fs::write(&file, &b[..n]).unwrap();
-            let _ = super::read(&mut std::fs::File::open(&file).unwrap(), &mut crate::Fields::default());
+            let _ = super::read(&mut std::io::Cursor::new(&b[..n]), &mut crate::Fields::default());
         }
-        std::fs::remove_file(&file).unwrap();
         let v: Vec<_> = f.0.iter().map(|x| x.text.as_str()).collect();
         assert_eq!(v, ["x64", "Console", "ASLR DEP", "highestAvailable"]);
     }

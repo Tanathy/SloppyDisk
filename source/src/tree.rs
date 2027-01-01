@@ -24,6 +24,8 @@ struct Node {
 }
 
 pub struct Tree {
+    /// The folder asked for last, which it may not hold (a server's).
+    of: PathBuf,
     nodes: Vec<Node>,
     sel: usize,
     scroll: bool,
@@ -52,7 +54,7 @@ fn subdirs(p: &Path, hidden: bool) -> Vec<(String, PathBuf)> {
 impl Tree {
     /// `roots`: drive roots (virtual ones are skipped); `current` gets opened and selected.
     pub fn new(current: &Path, roots: &[(String, PathBuf)], hidden: bool) -> Self {
-        let mut t = Tree { nodes: Vec::new(), sel: 0, scroll: true, first: true, top: 0.0, show: None };
+        let mut t = Tree { of: current.to_path_buf(), nodes: Vec::new(), sel: 0, scroll: true, first: true, top: 0.0, show: None };
         for (label, p) in roots {
             if p.is_dir() && !t.nodes.iter().any(|n| n.path == *p) {
                 t.nodes.push(Node { path: p.clone(), name: label.clone(), depth: 0, open: false });
@@ -145,6 +147,21 @@ impl Tree {
     }
 
     /// The node list (virtualized); clicks select, double-click goes.
+    /// A tree in a column of the main window, kept at `path`. Returns the folder to go to.
+    pub fn column(&mut self, ui: &mut Ui, (r, salt): (Rect, usize), path: &Path, roots: &[(String, PathBuf)], hidden: bool, active: bool) -> Option<PathBuf> {
+        if self.of != path {
+            if self.selected() == Some(path) {
+                self.of = path.to_path_buf();
+            } else {
+                *self = Tree::new(path, roots, hidden);
+            }
+        }
+        match ui.scope_at(r, ("tree-col", salt), |ui| self.body(ui, hidden, r.height(), active)) {
+            Out::Moved(p) | Out::Go(p) => Some(p),
+            _ => None,
+        }
+    }
+
     pub fn body(&mut self, ui: &mut Ui, hidden: bool, max_h: f32, active: bool) -> Out {
         let c = theme::p();
         let row = theme::l().row_height;

@@ -96,9 +96,26 @@ pub fn shell_name() -> String {
     Path::new(&sh).file_name().map_or("sh".into(), |n| n.to_string_lossy().into_owned())
 }
 
-/// Runs a command line in `dir` through the shell, detached.
-pub fn run_shell(line: &str, dir: &Path) -> std::io::Result<()> {
+/// Runs a command line in `dir` through the shell, detached. `stay`: in a terminal that
+/// remains open.
+pub fn run_shell(line: &str, dir: &Path, stay: bool) -> std::io::Result<()> {
+    if stay {
+        let sh = std::env::var("SHELL").unwrap_or_else(|_| "sh".into());
+        let line = format!("{line}\nexec {sh}");
+        let mut last = std::io::ErrorKind::NotFound.into();
+        for (term, run) in [("x-terminal-emulator", "-e"), ("gnome-terminal", "--"), ("konsole", "-e"), ("xfce4-terminal", "-x"), ("xterm", "-e")] {
+            match detach(Command::new(term).args([run, "sh", "-c", &line]).current_dir(dir)) {
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => last = e,
+                r => return r,
+            }
+        }
+        return Err(last);
+    }
     detach(Command::new("sh").args(["-c", line]).current_dir(dir))
+}
+
+pub fn from_ansi(raw: &[u8]) -> String {
+    String::from_utf8_lossy(raw).into_owned()
 }
 
 /// No shares are mapped to letters here.

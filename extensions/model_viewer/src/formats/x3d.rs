@@ -47,7 +47,7 @@ pub fn load(b: &[u8], g: &mut Geo) -> Res {
         b
     };
     let root = if b.trim_ascii_start().starts_with(b"<") {
-        let t = super::xml::tree(b)?;
+        let t = sc_base::xml::tree(b).map_err(|_| BAD)?;
         let scene = if t.name == "X3D" { t.kid("Scene").ok_or(BAD)? } else { &t };
         from_xml(scene, &mut HashMap::new()).ok_or(BAD)?
     } else {
@@ -60,7 +60,7 @@ pub fn load(b: &[u8], g: &mut Geo) -> Res {
     Ok(Up::Y)
 }
 
-fn from_xml(x: &super::xml::Node, defs: &mut HashMap<String, Rc<Node>>) -> Option<Rc<Node>> {
+fn from_xml(x: &sc_base::xml::Node, defs: &mut HashMap<String, Rc<Node>>) -> Option<Rc<Node>> {
     if let Some(u) = x.attr("USE") {
         return defs.get(u).cloned();
     }

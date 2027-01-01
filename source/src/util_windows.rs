@@ -59,12 +59,29 @@ pub fn shell_name() -> String {
     "CMD".into()
 }
 
-/// Runs a command line in `dir` through the system shell, detached.
-pub fn run_shell(line: &str, dir: &Path) -> std::io::Result<()> {
-    use std::process::Command;
-    let mut c = Command::new("cmd");
-    c.args(["/C", line]);
-    c.current_dir(dir).spawn().map(|_| ())
+/// Runs a command line in `dir` through the system shell, detached. `stay`: its window
+/// remains open.
+pub fn run_shell(line: &str, dir: &Path, stay: bool) -> std::io::Result<()> {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NEW_CONSOLE: u32 = 0x10;
+    let mut c = std::process::Command::new("cmd");
+    // The shell reads quotes its own way: the line goes as it was typed, in one outer pair.
+    c.raw_arg(format!("/S /{} \"{line}\"", if stay { 'K' } else { 'C' }));
+    c.creation_flags(CREATE_NEW_CONSOLE).current_dir(dir).spawn().map(|_| ())
+}
+
+/// Text in the code page of this machine.
+pub fn from_ansi(raw: &[u8]) -> String {
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn MultiByteToWideChar(page: u32, flags: u32, from: *const u8, len: i32, to: *mut u16, room: i32) -> i32;
+    }
+    const CP_ACP: u32 = 0;
+    let len = raw.len().min(i32::MAX as usize);
+    let mut wide = vec![0u16; len];
+    // SAFETY: both lengths are those of the buffers.
+    let n = unsafe { MultiByteToWideChar(CP_ACP, 0, raw.as_ptr(), len as i32, wide.as_mut_ptr(), len as i32) };
+    String::from_utf16_lossy(&wide[..n.max(0) as usize])
 }
 
 /// A UNC path under a share that is mapped to a drive letter, rewritten to that

@@ -1,0 +1,10 @@
+text_viewer = Просмотр текста
+text_viewer_desc = Текст, исходный код, markdown и документы (docx, odt, rtf, epub, pdf) в быстром просмотре
+text_bad = Повреждённый файл
+text_locked = Защищён паролем
+text_no_text = Внутри только изображения, текста нет
+text_cut = Первые {0}
+text_source = Исходный текст
+text_plain = Текстовые файлы
+text_markdown = Markdown
+text_documents = Документы

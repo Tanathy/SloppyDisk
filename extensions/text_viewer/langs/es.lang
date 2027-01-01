@@ -1,0 +1,10 @@
+text_viewer = Visor de texto
+text_viewer_desc = Texto, código fuente, markdown y documentos (docx, odt, rtf, epub, pdf) en la vista rápida
+text_bad = Archivo dañado
+text_locked = Bloqueado con contraseña
+text_no_text = Solo contiene imágenes, sin texto
+text_cut = Los primeros {0}
+text_source = Código fuente
+text_plain = Archivos de texto
+text_markdown = Markdown
+text_documents = Documentos

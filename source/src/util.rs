@@ -1,3 +1,4 @@
+pub use sc_base::mask::{wild_match, Mask};
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 use std::time::SystemTime;
@@ -73,7 +74,7 @@ pub fn packaged() -> bool {
 
 pub const APP_NAME: &str = "Sloppy Disk";
 /// Shown version; Cargo needs semver, this one is the release name.
-pub const VERSION: &str = "0.96c";
+pub const VERSION: &str = "0.97a";
 pub const AUTHOR: &str = "Tanathy";
 pub const DONATE_URL: &str = "https://ko-fi.com/tanathy";
 
@@ -118,6 +119,20 @@ pub fn open_link(p: &Path) -> std::io::Result<()> {
 
 #[cfg(test)]
 thread_local!(pub static OPENED: std::cell::Cell<Option<PathBuf>> = const { std::cell::Cell::new(None) });
+
+/// `%NAME%` replaced by the variable's value; an unknown one stays.
+pub fn expand_env(s: &str) -> String {
+    let (mut out, mut rest) = (String::new(), s);
+    while let Some(a) = rest.find('%') {
+        let (head, tail) = rest.split_at(a);
+        out.push_str(head);
+        let hit = tail[1..].find('%').and_then(|b| Some((b, std::env::var(&tail[1..b + 1]).ok()?)));
+        let used = hit.as_ref().map_or(1, |(b, _)| b + 2);
+        out.push_str(hit.as_ref().map_or("%", |h| &h.1));
+        rest = &tail[used..];
+    }
+    out + rest
+}
 
 /// `<app>/extensions`: one folder per extension.
 pub fn ext_dir() -> PathBuf {
@@ -260,71 +275,6 @@ pub fn dir_size(dir: &std::path::Path) -> u64 {
     }
     total
 }
-/// File mask: "*.txt *.doc|*.bak" (include|exclude, space or ; separated).
-/// A leading '<' makes the rest a regular expression (case-insensitive).
-pub struct Mask {
-    inc: Vec<String>,
-    exc: Vec<String>,
-    re: Option<sc_base::regex::Regex>,
-    bad: bool,
-}
-
-impl Mask {
-    pub fn new(s: &str) -> Self {
-        let s = s.trim();
-        if let Some(r) = s.strip_prefix('<') {
-            let re = sc_base::regex::Regex::new(&format!("(?i){r}")).ok();
-            return Mask { inc: Vec::new(), exc: Vec::new(), bad: re.is_none(), re };
-        }
-        let (inc, exc) = s.split_once('|').unwrap_or((s, ""));
-        let pats = |s: &str| s.split([' ', ';']).filter(|p| !p.is_empty()).map(str::to_lowercase).collect::<Vec<_>>();
-        Mask { inc: pats(inc), exc: pats(exc), re: None, bad: false }
-    }
-
-    /// An invalid regular expression (it matches nothing).
-    pub fn is_bad(&self) -> bool {
-        self.bad
-    }
-
-    /// `lname`: the lower-case file name.
-    pub fn matches(&self, lname: &str) -> bool {
-        if self.bad {
-            return false;
-        }
-        if let Some(re) = &self.re {
-            return re.is_match(lname);
-        }
-        let hit = |ps: &[String]| ps.iter().any(|p| wild_match(p, lname));
-        (self.inc.is_empty() || hit(&self.inc)) && !hit(&self.exc)
-    }
-}
-
-/// DOS-style wildcard match (`*`, `?`) on lowercase names; `*.*` matches every name.
-pub fn wild_match(pat: &str, name: &str) -> bool {
-    if pat == "*.*" || pat == "*" {
-        return true;
-    }
-    let (p, n): (Vec<char>, Vec<char>) = (pat.chars().collect(), name.chars().collect());
-    let (mut pi, mut ni, mut star, mut mark) = (0, 0, None, 0);
-    while ni < n.len() {
-        if pi < p.len() && (p[pi] == '?' || p[pi] == n[ni]) {
-            pi += 1;
-            ni += 1;
-        } else if pi < p.len() && p[pi] == '*' {
-            star = Some(pi);
-            mark = ni;
-            pi += 1;
-        } else if let Some(s) = star {
-            pi = s + 1;
-            mark += 1;
-            ni = mark;
-        } else {
-            return false;
-        }
-    }
-    p[pi..].iter().all(|&c| c == '*')
-}
-
 #[cfg(test)]
 mod tests {
     #[test]
@@ -352,5 +302,12 @@ mod tests {
         let installed = list_fonts().into_iter().find(|f| *f != name && find_font(f).is_some_and(|p| !p.starts_with(exe_dir())));
         assert!(installed.is_some());
         assert_eq!((find_font(" "), find_font("no such font")), (None, None));
+    }
+
+    #[test]
+    fn variables() {
+        let (k, v) = std::env::vars().find(|(k, v)| !k.contains('=') && !v.is_empty()).unwrap();
+        assert_eq!(expand_env(&format!("%{k}%\\a %{k}% 5% %no such%")), format!("{v}\\a {v} 5% %no such%"));
+        assert_eq!(expand_env("%P %N"), "%P %N");
     }
 }

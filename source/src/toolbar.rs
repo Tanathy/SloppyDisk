@@ -1,4 +1,4 @@
-//! The button bar: a list of buttons kept in `config/toolbar.ini`. A button runs a
+//! The button bar: a list of buttons kept in `config/toolbar.ini`, the side bar in `sidebar.ini`. A button runs a
 //! named command (`command.<id>`, the ids of `ACTIONS`), opens a folder in the
 //! panel, or starts a program with arguments. Without the file the default set is used.
 //!
@@ -9,7 +9,7 @@
 use crate::i18n::{tr, trf};
 use crate::{gfx, iconcache, panel, plugin, theme, util, App, BarHit, BarOp, Cmd, Modal, PickAct};
 use guirust::geom::{pos, vec2, Color, Rect};
-use guirust::ui::Ui;
+use guirust::ui::{ScrollArea, Ui};
 use crate::util::config_file;
 use std::path::{Path, PathBuf};
 
@@ -88,19 +88,85 @@ impl Button {
 
 /// The built-in set (also what Reset restores).
 pub fn defaults() -> Vec<Button> {
-    let mut v = Vec::new();
-    for id in ["refresh", "", "view", "edit", "copy", "move", "mkdir", "delete", "", "prefs", "terminal", ""] {
-        v.push(if id.is_empty() { Button::separator() } else { Button::command(id) });
+    buttons(&["refresh", "", "view", "edit", "copy", "move", "mkdir", "delete", "", "find", "prefs", "terminal", ""])
+}
+
+/// The same of the side bar.
+pub fn side_defaults() -> Vec<Button> {
+    buttons(&["new_file", "multi_rename", "attributes", "shortcut", "", "compare_panels", "only_marked", "", "trees", "stacked", "quick_window"])
+}
+
+fn buttons(ids: &[&str]) -> Vec<Button> {
+    ids.iter().map(|id| if id.is_empty() { Button::separator() } else { Button::command(id) }).collect()
+}
+
+/// The buttons of a `[Buttonbar]` file, and how many of them have no counterpart here.
+/// `known`: the commands there are now.
+pub fn import(text: &str, known: impl Fn(&str) -> bool) -> (Vec<Button>, usize) {
+    let mut rows: std::collections::BTreeMap<u32, std::collections::HashMap<String, String>> = Default::default();
+    let mut on = false;
+    for line in text.lines() {
+        let line = line.trim_start_matches('\u{feff}').trim();
+        if line.starts_with('[') {
+            on = line.eq_ignore_ascii_case("[buttonbar]");
+        } else if let (true, Some((k, v))) = (on, line.split_once('=')) {
+            let k = k.trim().to_lowercase();
+            let name = k.trim_end_matches(|c: char| c.is_ascii_digit());
+            if let Ok(n) = k[name.len()..].parse() {
+                rows.entry(n).or_default().insert(name.into(), v.trim().into());
+            }
+        }
     }
-    v
+    let (mut v, mut lost): (Vec<Button>, usize) = (Vec::new(), 0);
+    for r in rows.values() {
+        let get = |k: &str| r.get(k).map_or("", String::as_str);
+        let cmd = get("cmd");
+        if cmd.is_empty() {
+            if v.last().is_some_and(|b| !b.separator) {
+                v.push(Button::separator());
+            }
+            continue;
+        }
+        let low = cmd.to_lowercase();
+        let known_as = include_str!("barmap.txt").lines().filter_map(|l| l.split_once(' ')).find(|m| m.0 == low).map(|m| m.1);
+        if let Some(id) = known_as.filter(|id| known(id)) {
+            v.push(Button::command(id));
+            continue;
+        }
+        if low.starts_with("cm_") || low.starts_with("em_") || low.ends_with(".bar") {
+            lost += 1;
+            continue;
+        }
+        let env = |s: &str| util::expand_env(s);
+        let mut b = Button { label: get("menu").into(), ..Default::default() };
+        if let Some(dir) = low.starts_with("cd ").then(|| &cmd[3..]) {
+            b.path = env(dir.trim().trim_matches('"'));
+        } else {
+            let run = cmd.strip_prefix('*');
+            b.admin = run.is_some();
+            b.path = env(run.unwrap_or(cmd).trim_matches('"'));
+            // A selected file comes with its folder here.
+            b.args = env(get("param")).replace("%P%S", "%S").replace("%P%N", "%S");
+            b.dir = env(get("path").trim_matches('"'));
+            if get("iconic") == "1" {
+                b.show = Show::Min;
+            }
+        }
+        v.push(b);
+    }
+    if v.last().is_some_and(|b| b.separator) {
+        v.pop();
+    }
+    (v, lost)
 }
 
-fn file() -> PathBuf {
-    config_file("toolbar.ini")
+/// `side`: of the side bar.
+fn file(side: bool) -> PathBuf {
+    config_file(if side { "sidebar.ini" } else { "toolbar.ini" })
 }
 
-pub fn load() -> Vec<Button> {
-    let Ok(text) = std::fs::read_to_string(file()) else { return defaults() };
+pub fn load(side: bool) -> Vec<Button> {
+    let Ok(text) = std::fs::read_to_string(file(side)) else { return if side { side_defaults() } else { defaults() } };
     let mut v: Vec<Button> = Vec::new();
     for line in text.lines() {
         let line = line.trim_start_matches('\u{feff}').trim();
@@ -128,7 +194,7 @@ pub fn load() -> Vec<Button> {
     v
 }
 
-pub fn save(v: &[Button]) {
+pub fn save(side: bool, v: &[Button]) {
     let mut s = String::from("# Sloppy Disk button bar (edited from the bar: right click, drop files)\n");
     for b in v {
         if b.separator {
@@ -148,7 +214,7 @@ pub fn save(v: &[Button]) {
             s.push_str("admin = 1\n");
         }
     }
-    let _ = std::fs::write(file(), s);
+    let _ = std::fs::write(file(side), s);
 }
 
 /// What %-variables stand for when a program button starts.
@@ -252,20 +318,7 @@ impl App {
         let tips: Vec<String> = self
             .tbar
             .iter()
-            .map(|b| {
-                let tip = match b.command_id() {
-                    // The user's binding, else the default one.
-                    Some(id) => self.settings.key(id).or_else(|| crate::ACTIONS.iter().find(|a| a.0 == id).map(|a| a.3)).unwrap_or("").to_string(),
-                    None if b.args.is_empty() => b.path.clone(),
-                    None => format!("{} {}", b.path, b.args),
-                };
-                // Hidden labels move into the tooltip.
-                match (labels, tip.is_empty()) {
-                    (true, _) => tip,
-                    (false, true) => Self::bar_label(b),
-                    (false, false) => format!("{}\n{tip}", Self::bar_label(b)),
-                }
-            })
+            .map(|b| self.bar_tip(b, labels))
             .collect();
         let exts: Vec<(usize, usize, String, Option<std::sync::Arc<guirust::image::Image>>)> = plugin::all()
             .iter()
@@ -318,24 +371,7 @@ impl App {
                 k += 1;
                 Rect::from_min_size(pos(strip.left() + sx - off, strip.top() + r as f32 * h), vec2(w, h))
             };
-            let button = |ui: &mut Ui, r: Rect, id: (usize, usize), img: &Option<std::sync::Arc<guirust::image::Image>>, text: &str| {
-                let resp = ui.interact(r, ui.make_id(("tb", id)), guirust::ui::Sense::CLICK_AND_DRAG);
-                let p = ui.painter().clone();
-                if resp.hovered {
-                    p.rect(r, lay.radius_button, theme::over(c.bg, c.hover));
-                }
-                let lh = gfx::line_height(&p);
-                if let Some(img) = img {
-                    let s = isz;
-                    let top = if text.is_empty() { r.center().y - s * 0.5 } else { r.top() + lay.toolbar_pad_y };
-                    p.image(Rect::from_min_size(pos(r.center().x - s * 0.5, top), vec2(s, s)), img, 255);
-                }
-                if !text.is_empty() {
-                    let y = if img.is_some() { r.bottom() - lh - lay.toolbar_pad_y + 2.0 } else { r.center().y - lh * 0.5 };
-                    gfx::text_top(&p, pos(r.center().x - gfx::width(&p, text) * 0.5, y), text, c.text);
-                }
-                resp
-            };
+            let button = |ui: &mut Ui, r: Rect, id: (usize, usize), img: &Option<std::sync::Arc<guirust::image::Image>>, text: &str| draw_button(ui, r, ("tb", id), img.as_ref(), text, isz);
             for (i, (text, img, sep)) in bar.iter().enumerate() {
                 if *sep {
                     let r = next(9.0);
@@ -396,7 +432,7 @@ impl App {
         if let Some((from, to)) = moved {
             let b = self.tbar.remove(from);
             self.tbar.insert(to, b);
-            crate::toolbar::save(&self.tbar);
+            crate::toolbar::save(false, &self.tbar);
             return None;
         }
         if jw > 0.0 {
@@ -404,15 +440,117 @@ impl App {
             ui.scope_at(jr, "toolbar-jobs", |ui| ui.right_to_left(|ui| self.jobs.tiles(ui, h)));
         }
         match hit {
-            Some(BarHit::Click(i)) => self.bar_click(i),
-            Some(BarHit::Menu(i)) => self.bar_menu(i),
+            Some(BarHit::Click(i)) => self.bar_click(false, i),
+            Some(BarHit::Menu(i)) => self.bar_menu(false, i),
             None => ext,
         }
     }
 
+    /// What the tooltip of a button says; `labels`: its text stands under it.
+    fn bar_tip(&self, b: &Button, labels: bool) -> String {
+        let tip = match b.command_id() {
+            // The user's binding, else the default one.
+            Some(id) => self.settings.key(id).or_else(|| crate::ACTIONS.iter().find(|a| a.0 == id).map(|a| a.3)).unwrap_or("").to_string(),
+            None if b.args.is_empty() => b.path.clone(),
+            None => format!("{} {}", b.path, b.args),
+        };
+        // Hidden labels move into the tooltip.
+        match (labels, tip.is_empty()) {
+            (true, _) => tip,
+            (false, true) => Self::bar_label(b),
+            (false, false) => format!("{}\n{tip}", Self::bar_label(b)),
+        }
+    }
+
+    pub(crate) fn bar(&mut self, side: bool) -> &mut Vec<Button> {
+        if side { &mut self.side_bar } else { &mut self.tbar }
+    }
+
+    /// The bar down the left side of the window, `gap` before what comes next to it.
+    pub(crate) fn side_bar_ui(&mut self, ui: &mut Ui, gap: f32) -> Option<Cmd> {
+        const SEPARATOR: f32 = 9.0;
+        let (c, lay) = (theme::p(), theme::l());
+        let isz = self.settings.toolbar_icon as f32;
+        let side = isz + lay.toolbar_pad_y * 2.0;
+        let rp = ui.repaint_handle();
+        let bar: Vec<_> = self.side_bar.clone().iter().map(|b| (b.separator, if b.separator { None } else { self.bar_icon(b, c.text, &rp) }, Self::bar_label(b), self.bar_tip(b, false))).collect();
+        // A button that has no icon shows its text.
+        let texts = bar.iter().filter(|b| !b.0 && b.1.is_none()).map(|b| gfx::width(ui.painter(), &b.2) + lay.toolbar_pad_x * 2.0);
+        let w = texts.fold(side, f32::max).min(ui.available_width() * 0.3).ceil();
+        let area = Rect::from_min_size(ui.cursor(), vec2(w, ui.available_height()));
+        self.side_bar_rect = area;
+        let drag_id = ui.make_id("sb_drag");
+        let dragging = *ui.memory().data::<Option<usize>>(drag_id);
+        let pointer = ui.input().pointer;
+        let (mut hit, mut moved, mut hits) = (None, None, Vec::new());
+        let used: f32 = bar.iter().map(|b| if b.0 { SEPARATOR } else { side + gap }).sum();
+        ui.scope_at(area, "side_bar", |ui| {
+            ScrollArea::vertical().id("side_bar_scroll").max_height(area.height()).show(ui, |ui| {
+                let all = ui.allocate(vec2(w, used.max(area.height())));
+                let mut y = all.top();
+                for (i, (separator, img, label, tip)) in bar.iter().enumerate() {
+                    let r = Rect::from_min_size(pos(all.left(), y), vec2(w, if *separator { SEPARATOR } else { side }));
+                    y += if *separator { SEPARATOR } else { side + gap };
+                    if *separator {
+                        ui.painter().hline(r.left() + 6.0, r.right() - 6.0, r.center().y.round() + 0.5, 1.0, c.cursor_inactive);
+                        if ui.interact(r, ui.make_id(("sb_sep", i)), guirust::ui::Sense::CLICK).secondary_clicked {
+                            hit = Some(BarHit::Menu(i));
+                        }
+                        continue;
+                    }
+                    hits.push((i, r));
+                    let resp = draw_button(ui, r, ("sb", (0, i)), img.as_ref(), if img.is_some() { "" } else { label }, isz);
+                    if dragging.is_none() {
+                        ui.tooltip(&resp, tip);
+                    }
+                    if resp.drag_started {
+                        *ui.memory().data::<Option<usize>>(drag_id) = Some(i);
+                    }
+                    if resp.drag_stopped {
+                        *ui.memory().data::<Option<usize>>(drag_id) = None;
+                        moved = Some(i);
+                    } else if resp.clicked && dragging.is_none() {
+                        hit = Some(BarHit::Click(i));
+                    } else if resp.secondary_clicked {
+                        hit = Some(BarHit::Menu(i));
+                    }
+                }
+                let rest = Rect::from_min_max(pos(all.left(), y.min(all.bottom())), all.max);
+                if ui.interact(rest, ui.make_id("sb_rest"), guirust::ui::Sense::CLICK).secondary_clicked {
+                    hit = Some(BarHit::Menu(usize::MAX));
+                }
+                let over = pointer.and_then(|p| hits.iter().find(|(_, r)| r.contains(p)));
+                if let (Some(from), Some((to, r))) = (dragging, over) {
+                    if *to != from {
+                        ui.painter().rect(*r, lay.radius_button, c.accent.with_alpha(40));
+                    }
+                }
+            });
+        });
+        let to = pointer.and_then(|p| hits.iter().find(|(_, r)| r.contains(p))).map(|h| h.0);
+        self.side_bar_hits = hits;
+        if let (Some(from), Some(to)) = (moved, to.filter(|t| Some(*t) != moved)) {
+            let b = self.side_bar.remove(from);
+            self.side_bar.insert(to, b);
+            save(true, &self.side_bar);
+            return None;
+        }
+        match hit? {
+            BarHit::Click(i) => self.bar_click(true, i),
+            BarHit::Menu(i) => self.bar_menu(true, i),
+        }
+    }
+
+    /// The bar under `p`: the rect of its button there, or its own.
+    pub(crate) fn bar_under(&self, p: guirust::geom::Pos) -> Option<Rect> {
+        let side = self.side_at(p);
+        let (rect, hits) = if side { (self.side_bar_rect, &self.side_bar_hits) } else { (self.tbar_rect, &self.tbar_hits) };
+        rect.contains(p).then(|| hits.iter().map(|h| h.1).find(|r| r.contains(p)).unwrap_or(rect))
+    }
+
     /// A button pressed: its command, the folder in the panel, or the program.
-    fn bar_click(&mut self, i: usize) -> Option<Cmd> {
-        let b = self.tbar.get(i)?.clone();
+    fn bar_click(&mut self, side: bool, i: usize) -> Option<Cmd> {
+        let b = self.bar(side).get(i)?.clone();
         if let Some(id) = b.command_id() {
             let cmd = Self::command(id).map(|a| a.1);
             if cmd.is_none() {
@@ -444,10 +582,10 @@ impl App {
     }
 
     /// Right click on the bar: what can be done with that button (or the empty part).
-    fn bar_menu(&mut self, i: usize) -> Option<Cmd> {
+    fn bar_menu(&mut self, side: bool, i: usize) -> Option<Cmd> {
         let mut items = Vec::new();
-        let item = |k: &'static str, op: BarOp| Some((tr(k).to_string(), PickAct::Bar(i, op)));
-        let button = i != usize::MAX && self.tbar.get(i).is_some_and(|b| !b.separator);
+        let item = |k: &'static str, op: BarOp| Some((tr(k).to_string(), PickAct::Bar(side, i, op)));
+        let button = i != usize::MAX && self.bar(side).get(i).is_some_and(|b| !b.separator);
         if button {
             items.push(item("bar_properties", BarOp::Properties));
             items.push(None);
@@ -456,47 +594,119 @@ impl App {
         items.push(item("bar_separator", BarOp::Separator));
         if i != usize::MAX {
             items.push(None);
-            items.push(item("bar_left", BarOp::Left));
-            items.push(item("bar_right", BarOp::Right));
+            items.push(item(if side { "hot_up" } else { "bar_left" }, BarOp::Left));
+            items.push(item(if side { "hot_down" } else { "bar_right" }, BarOp::Right));
             items.push(item("bar_remove", BarOp::Remove));
         }
         items.push(None);
+        items.push(item("bar_import", BarOp::Import));
         items.push(item("bar_reset", BarOp::Reset));
         self.pop = Some(crate::PopMenu { items, open_at: self.pointer });
         None
     }
 
-    pub(crate) fn bar_op(&mut self, i: usize, op: BarOp) {
-        let n = self.tbar.len();
+    /// Right click on a menu entry: puts its command on the bar, or takes it off.
+    pub(crate) fn pin_menu(&mut self, c: Cmd) {
+        let id = match c {
+            // Always on the bar, by the extension's own wish.
+            Cmd::Plugin(pi, ci) if plugin::all().get(pi).is_some_and(|p| p.toolbar().iter().any(|t| t.0 == ci)) => None,
+            Cmd::Plugin(pi, ci) => plugin::all().get(pi).and_then(|p| p.commands().get(ci).map(|c| format!("{}.{}", p.id(), c.id))),
+            c => crate::ACTIONS.iter().find(|a| a.2 == c).map(|a| a.0.to_string()),
+        };
+        let Some(id) = id else { return };
+        let label = tr(if self.pinned(false, &id) { "bar_unpin" } else { "bar_pin" });
+        let mut items = vec![Some((label.into(), PickAct::Pin(false, id.clone())))];
+        if self.settings.side_bar {
+            let label = tr(if self.pinned(true, &id) { "side_bar_unpin" } else { "side_bar_pin" });
+            items.push(Some((label.into(), PickAct::Pin(true, id))));
+        }
+        self.pop = Some(crate::PopMenu { items, open_at: self.pointer });
+    }
+
+    fn pinned(&self, side: bool, id: &str) -> bool {
+        if side { &self.side_bar } else { &self.tbar }.iter().any(|b| b.command_id() == Some(id))
+    }
+
+    pub(crate) fn pin(&mut self, side: bool, id: &str) {
+        let there = self.pinned(side, id);
+        let bar = self.bar(side);
+        if there {
+            bar.retain(|b| b.command_id() != Some(id));
+        } else {
+            bar.push(Button::command(id));
+        }
+        save(side, bar);
+    }
+
+    /// The buttons of a bar file go to the end of the bar; commands already there stay single.
+    pub(crate) fn bar_import(&mut self, side: bool, path: &Path) {
+        let bytes = match std::fs::read(path) {
+            Ok(b) => b,
+            Err(e) => {
+                self.message = Some(trf("err_open", &[&e.to_string()]));
+                return;
+            }
+        };
+        let text = String::from_utf8(bytes).unwrap_or_else(|e| util::from_ansi(e.as_bytes()));
+        let (mut v, lost) = import(&text, |id| Self::command(id).is_some());
+        v.retain(|b| b.command_id().is_none_or(|id| !self.pinned(side, id)));
+        v.dedup_by(|a, b| a.separator && b.separator);
+        let n = v.iter().filter(|b| !b.separator).count();
+        if n > 0 {
+            let bar = self.bar(side);
+            if bar.last().is_some_and(|b| !b.separator) && !v[0].separator {
+                bar.push(Button::separator());
+            }
+            bar.extend(v);
+            save(side, bar);
+        }
+        self.message = Some(trf("bar_imported", &[&n.to_string(), &lost.to_string()]));
+    }
+
+    pub(crate) fn bar_op(&mut self, side: bool, i: usize, op: BarOp) {
+        let n = self.bar(side).len();
         // New items go after the clicked button, or at the end.
         let after = if i < n { i + 1 } else { n };
         match op {
             BarOp::Properties => {
-                if let Some(b) = self.tbar.get(i).cloned() {
-                    self.open_modal(Modal::BarButton { at: i, new: false, b });
+                if let Some(b) = self.bar(side).get(i).cloned() {
+                    self.open_modal(Modal::BarButton { side, at: i, new: false, b });
                 }
                 return;
             }
             BarOp::New => {
-                self.open_modal(Modal::BarButton { at: after, new: true, b: crate::toolbar::Button::default() });
+                self.open_modal(Modal::BarButton { side, at: after, new: true, b: crate::toolbar::Button::default() });
                 return;
             }
-            BarOp::Separator => self.tbar.insert(after, crate::toolbar::Button::separator()),
-            BarOp::Remove if i < n => {
-                self.tbar.remove(i);
+            BarOp::Import => {
+                let p = self.panels[self.active].current().filter(|e| e.ext().eq_ignore_ascii_case("bar"));
+                let path = p.map_or(String::new(), |e| e.path.to_string_lossy().into_owned());
+                self.open_modal(Modal::BarImport { side, path });
+                return;
             }
-            BarOp::Left if i > 0 && i < n => self.tbar.swap(i, i - 1),
-            BarOp::Right if i + 1 < n => self.tbar.swap(i, i + 1),
-            BarOp::Reset => self.tbar = crate::toolbar::defaults(),
+            BarOp::Separator => self.bar(side).insert(after, crate::toolbar::Button::separator()),
+            BarOp::Remove if i < n => {
+                self.bar(side).remove(i);
+            }
+            BarOp::Left if i > 0 && i < n => self.bar(side).swap(i, i - 1),
+            BarOp::Right if i + 1 < n => self.bar(side).swap(i, i + 1),
+            BarOp::Reset => *self.bar(side) = if side { side_defaults() } else { defaults() },
             _ => return,
         }
-        crate::toolbar::save(&self.tbar);
+        save(side, self.bar(side));
+    }
+
+    /// On the side bar.
+    fn side_at(&self, p: guirust::geom::Pos) -> bool {
+        self.settings.side_bar && self.side_bar_rect.contains(p)
     }
 
     /// The program or folder button under `at`.
     fn bar_target(&self, at: guirust::geom::Pos) -> Option<crate::toolbar::Button> {
-        let on = self.tbar_hits.iter().find(|(_, r)| r.contains(at)).map(|(i, _)| *i);
-        on.and_then(|i| self.tbar.get(i)).filter(|b| b.command_id().is_none()).cloned()
+        let side = self.side_at(at);
+        let (bar, hits) = if side { (&self.side_bar, &self.side_bar_hits) } else { (&self.tbar, &self.tbar_hits) };
+        let on = hits.iter().find(|(_, r)| r.contains(at)).map(|(i, _)| *i);
+        on.and_then(|i| bar.get(i)).filter(|b| b.command_id().is_none()).cloned()
     }
 
     /// What dropping at `at` does, for the drag label.
@@ -509,9 +719,10 @@ impl App {
     }
 
     /// Each path becomes a button at the end of the bar (programs, folders, any file).
-    pub(crate) fn bar_add(&mut self, paths: &[std::path::PathBuf]) {
-        self.tbar.extend(paths.iter().map(|p| crate::toolbar::Button::for_path(p)));
-        crate::toolbar::save(&self.tbar);
+    pub(crate) fn bar_add(&mut self, side: bool, paths: &[std::path::PathBuf]) {
+        let bar = self.bar(side);
+        bar.extend(paths.iter().map(|p| crate::toolbar::Button::for_path(p)));
+        save(side, bar);
     }
 
     /// Files dropped on the bar: onto a program, they are its arguments; onto a
@@ -531,8 +742,28 @@ impl App {
             }
             return;
         }
-        self.bar_add(&dropped);
+        self.bar_add(self.side_at(at), &dropped);
     }
+}
+
+/// An icon with the text under it, or either alone.
+fn draw_button(ui: &mut Ui, r: Rect, id: (&str, (usize, usize)), img: Option<&std::sync::Arc<guirust::image::Image>>, text: &str, isz: f32) -> guirust::ui::Response {
+    let (c, lay) = (theme::p(), theme::l());
+    let resp = ui.interact(r, ui.make_id(id), guirust::ui::Sense::CLICK_AND_DRAG);
+    let p = ui.painter().clone();
+    if resp.hovered {
+        p.rect(r, lay.radius_button, theme::over(c.bg, c.hover));
+    }
+    let lh = gfx::line_height(&p);
+    if let Some(img) = img {
+        let top = if text.is_empty() { r.center().y - isz * 0.5 } else { r.top() + lay.toolbar_pad_y };
+        p.image(Rect::from_min_size(pos(r.center().x - isz * 0.5, top), vec2(isz, isz)), img, 255);
+    }
+    if !text.is_empty() {
+        let y = if img.is_some() { r.bottom() - lh - lay.toolbar_pad_y + 2.0 } else { r.center().y - lh * 0.5 };
+        gfx::text_top(&p, pos(r.center().x - gfx::width(&p, text) * 0.5, y), text, c.text);
+    }
+    resp
 }
 
 /// The bar button (not a separator) under `p`, from the layout slots.
@@ -552,5 +783,23 @@ mod tests {
         let sel = [PathBuf::from("C:/a b.txt"), PathBuf::from("C:/c.txt")];
         let v = Vars { dir: Path::new("C:/x y"), name: "n.txt", target: Path::new("D:/t"), selected: &sel };
         assert_eq!(expand("-o %P %n %T %S 100%% %q", &v), "-o \"C:/x y\" n.txt D:/t \"C:/a b.txt\" C:/c.txt 100% %q");
+    }
+
+    #[test]
+    fn importing_a_bar_file() {
+        let text = "\u{feff}[Buttonbar]\r\nButtoncount=12\r\nbutton1=x.dll,3\r\ncmd1=cm_RereadSource\r\nbutton2=\r\nbutton3=\r\n\
+            cmd10=cd c:\\some dir\r\nmenu10=Some\r\n\
+            cmd4=\"\"c:\\p q\\x.exe\"\"\r\nparam4=-a %P%N %T\r\npath4=c:\\p q\\\r\niconic4=1\r\n\
+            cmd5=cm_NoSuchThing\r\ncmd6=em_own\r\ncmd7=*reg.exe\r\ncmd8=c:\\more.bar\r\ncmd9=cm_FtpConnect\r\nbutton12=\r\n\
+            [Other]\r\ncmd11=cm_Copy\r\n";
+        let (v, lost) = import(text, |id| !id.starts_with("remote."));
+        assert_eq!(lost, 4);
+        let told: Vec<_> = v.iter().map(|b| if b.separator { "|".into() } else { format!("{}{} {} {}", b.command, b.path, b.args, b.label).trim().to_string() }).collect();
+        assert_eq!(told, ["command.refresh", "|", "c:\\p q\\x.exe -a %S %T", "reg.exe", "c:\\some dir  Some"]);
+        assert!(v[2].show == Show::Min && v[2].dir == "c:\\p q\\" && v[3].admin && !v[2].admin);
+        for (from, id) in include_str!("barmap.txt").lines().filter_map(|l| l.split_once(' ')) {
+            assert!(from.starts_with("cm_") && *from == from.to_lowercase(), "{from}");
+            assert!(id.contains('.') || crate::ACTIONS.iter().any(|a| a.0 == id), "{id}");
+        }
     }
 }

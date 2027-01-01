@@ -1,0 +1,10 @@
+text_viewer = Vizualizator de text
+text_viewer_desc = Text, cod sursă, markdown și documente (docx, odt, rtf, epub, pdf) în vizualizarea rapidă
+text_bad = Fișier deteriorat
+text_locked = Blocat cu parolă
+text_no_text = Conține doar imagini, fără text
+text_cut = Primii {0}
+text_source = Sursă
+text_plain = Fișiere text
+text_markdown = Markdown
+text_documents = Documente

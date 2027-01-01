@@ -22,6 +22,13 @@ pub fn fits(size: u64) -> bool {
     size <= LARGEST
 }
 
+/// The same for files that are not known to be shown by anything.
+const LARGEST_UNKNOWN: u64 = 32 << 20;
+
+pub fn worth(size: u64) -> bool {
+    size <= LARGEST_UNKNOWN
+}
+
 pub enum Found<'a> {
     File(&'a Path),
     Working,

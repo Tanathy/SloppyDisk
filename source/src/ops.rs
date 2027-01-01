@@ -23,6 +23,8 @@ pub enum JobKind {
     /// Add to / delete from an existing archive.
     Update,
     Test,
+    /// Attributes and dates.
+    Attributes,
 }
 
 #[derive(Default)]
@@ -41,8 +43,15 @@ pub fn delete(sources: Vec<PathBuf>) -> impl FnOnce(&Progress) -> io::Result<()>
     move |p| {
         let total: u64 = sources.iter().map(|s| measure(s).1).sum();
         p.total.store(total.max(1), Ordering::Relaxed);
-        each(&sources, p, remove_tree)
+        let r = each(&sources, p, remove_tree);
+        uncomment(&sources);
+        r
     }
+}
+
+/// The comments of what is gone go too.
+fn uncomment(sources: &[PathBuf]) {
+    crate::comments::follow(&sources.iter().map(|s| (s.clone(), None)).collect::<Vec<_>>());
 }
 
 /// Runs `f(source, source, p)` on every source.
@@ -79,7 +88,28 @@ pub fn copy_as(src: PathBuf, dst: PathBuf) -> impl FnOnce(&Progress) -> io::Resu
 pub fn trash(sources: Vec<PathBuf>) -> impl FnOnce(&Progress) -> io::Result<()> + Send + 'static {
     move |p| {
         p.total.store(sources.len().max(1) as u64, Ordering::Relaxed);
-        each(&sources, p, |s, root, p| split(s, root, p, &trash::trash))
+        let r = each(&sources, p, |s, root, p| split(s, root, p, &trash::trash));
+        uncomment(&sources);
+        r
+    }
+}
+
+/// Carries out `Outcome::Sync`.
+pub fn sync(copies: Vec<(PathBuf, PathBuf)>, trash: Vec<PathBuf>, prune: Vec<PathBuf>, then: Box<dyn FnOnce() + Send>) -> impl FnOnce(&Progress) -> io::Result<()> + Send + 'static {
+    move |p| {
+        let r = (|| {
+            let bytes: u64 = copies.iter().filter_map(|c| fs::metadata(&c.0).ok()).map(|m| m.len()).sum();
+            p.total.store((bytes + trash.len() as u64).max(1), Ordering::Relaxed);
+            p.engine.files_total.store(copies.len() as u64, Ordering::Relaxed);
+            crate::copy::exactly(&copies, p)?;
+            each(&trash, p, |s, root, p| split(s, root, p, &trash::trash))?;
+            for d in &prune {
+                let _ = fs::remove_dir(d);
+            }
+            Ok(())
+        })();
+        then();
+        r
     }
 }
 
@@ -124,7 +154,7 @@ pub fn remove_all(sources: &[PathBuf]) -> io::Result<()> {
 }
 
 /// Between two items: waits while the job is paused, stops it when it is cancelled.
-fn cancelled(p: &Progress) -> io::Result<()> {
+pub fn cancelled(p: &Progress) -> io::Result<()> {
     crate::copy::wait_paused(p);
     if p.cancel.load(Ordering::Relaxed) {
         Err(io::Error::new(io::ErrorKind::Interrupted, tr("err_cancelled")))
@@ -133,7 +163,7 @@ fn cancelled(p: &Progress) -> io::Result<()> {
     }
 }
 
-fn set_current(p: &Progress, path: &Path) {
+pub fn set_current(p: &Progress, path: &Path) {
     if let Ok(mut c) = p.current.lock() {
         c.clear();
         c.push_str(&path.to_string_lossy());
@@ -141,6 +171,11 @@ fn set_current(p: &Progress, path: &Path) {
 }
 
 /// Returns (bytes, item count) of a tree; unreadable parts are skipped.
+/// Files and folders in `p`, itself included.
+pub fn count(p: &Path) -> u64 {
+    measure(p).1
+}
+
 fn measure(p: &Path) -> (u64, u64) {
     let Ok(md) = fs::symlink_metadata(p) else { return (0, 0) };
     if !md.is_dir() {
@@ -266,6 +301,38 @@ mod tests {
     use super::*;
     #[cfg(windows)]
     use crate::locks::tests::{hold, stay};
+
+    #[test]
+    fn two_folders_become_the_same() {
+        let base = std::env::temp_dir().join(format!("sc_sync_{}", std::process::id()));
+        for d in ["a/deep", "b/empty", "b/kept"] {
+            fs::create_dir_all(base.join(d)).unwrap();
+        }
+        for (f, t) in [("a/one", "new"), ("a/deep/two", "2"), ("b/one", "old one"), ("b/kept/x", "x")] {
+            fs::write(base.join(f), t).unwrap();
+        }
+        let when = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_600_000_000);
+        fs::File::options().write(true).open(base.join("a/one")).unwrap().set_modified(when).unwrap();
+        let p = Progress::default();
+        let over = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let told = over.clone();
+        let pair = |f: &str| (base.join("a").join(f), base.join("b").join(f));
+        sync(vec![pair("one"), pair("gone"), pair("deep/two")], Vec::new(), vec![base.join("b/empty"), base.join("b/kept")], Box::new(move || told.store(true, Ordering::Relaxed)))(&p).unwrap();
+        assert_eq!(fs::read(base.join("b/one")).unwrap(), b"new");
+        assert_eq!(fs::metadata(base.join("b/one")).unwrap().modified().unwrap(), when);
+        assert_eq!(fs::read(base.join("b/deep/two")).unwrap(), b"2");
+        assert!(!base.join("b/empty").exists() && base.join("b/kept/x").exists());
+        assert_eq!(p.engine.report.lock().unwrap().len(), 1, "the one that is gone");
+        assert!(over.load(Ordering::Relaxed));
+        // Stopped: nothing is touched, and the one who asked still gets to know.
+        over.store(false, Ordering::Relaxed);
+        p.cancel.store(true, Ordering::Relaxed);
+        fs::write(base.join("a/one"), "third").unwrap();
+        let told = over.clone();
+        assert!(sync(vec![pair("one")], Vec::new(), Vec::new(), Box::new(move || told.store(true, Ordering::Relaxed)))(&p).is_err());
+        assert!(over.load(Ordering::Relaxed) && fs::read(base.join("b/one")).unwrap() == b"new");
+        fs::remove_dir_all(base).unwrap();
+    }
 
     /// Both ways of deleting leave only what is in use, with the program's name, and
     /// finish once it is free.

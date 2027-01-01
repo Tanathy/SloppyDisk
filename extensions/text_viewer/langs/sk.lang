@@ -1,0 +1,10 @@
+text_viewer = Prehliadač textu
+text_viewer_desc = Text, zdrojový kód, markdown a dokumenty (docx, odt, rtf, epub, pdf) v rýchlom náhľade
+text_bad = Poškodený súbor
+text_locked = Zamknuté heslom
+text_no_text = Obsahuje len obrázky, žiadny text
+text_cut = Prvých {0}
+text_source = Zdroj
+text_plain = Textové súbory
+text_markdown = Markdown
+text_documents = Dokumenty

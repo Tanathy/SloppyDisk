@@ -8,9 +8,6 @@ mod groups;
 mod hash;
 mod overview;
 mod pair;
-#[cfg_attr(windows, path = "pick_windows.rs")]
-#[cfg_attr(not(windows), path = "pick_linux.rs")]
-mod pick;
 mod results;
 mod scan;
 mod settings;

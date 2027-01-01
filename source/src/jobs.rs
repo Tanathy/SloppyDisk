@@ -345,6 +345,7 @@ impl Task {
             JobKind::Pack => tr("packing"),
             JobKind::Update => tr("updating"),
             JobKind::Test => tr("testing"),
+            JobKind::Attributes => tr("attributes"),
         }
     }
     fn state(&self) -> State {

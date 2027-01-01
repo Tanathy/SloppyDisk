@@ -13,7 +13,7 @@ use guirust::RepaintHandle;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
 
-pub use sc_api::{ColumnJob, Command, Ctx, Outcome, Pane, Plugin, Power, PreviewJob, RemoteFs, VEntry, Viewer};
+pub use sc_api::{ColumnJob, Command, Ctx, Outcome, Pane, Plugin, Power, PreviewJob, RemoteFs, VEntry, ViewKind, Viewer};
 
 /// The app's services for extensions (`sc_api::host()`), in the app and in every library.
 static HOST: sc_api::Host = sc_api::Host {
@@ -45,7 +45,15 @@ fn loaded() -> &'static Mutex<Vec<&'static dyn Plugin>> {
     })
 }
 
+static GROUP_OF: Mutex<Vec<(String, String)>> = Mutex::new(Vec::new());
+
+/// `group` of the extension's `extension.ini`.
+pub fn group(id: &str) -> String {
+    GROUP_OF.lock().unwrap_or_else(|e| e.into_inner()).iter().find(|g| g.0 == id).map(|g| g.1.clone()).unwrap_or_default()
+}
+
 fn instantiate(x: crate::extensions::Extension) -> Option<&'static dyn Plugin> {
+    GROUP_OF.lock().unwrap_or_else(|e| e.into_inner()).push((x.id.clone(), x.group.clone()));
     let p: Box<dyn Plugin> = if let crate::extensions::Kind::Native { library } = &x.kind {
         match load_native(&x.dir, library, &x.id) {
             Ok(p) => p,
@@ -179,7 +187,7 @@ pub fn preview(file: &Path, dir: &Path) -> Option<(String, PreviewJob)> {
 
 /// Files with this extension (any case) are pictures an enabled extension shows: they have thumbnails.
 pub fn picture(ext: &str) -> bool {
-    viewer_of(ext).is_some_and(|p| !p.plays())
+    viewer_of(ext).is_some_and(|p| p.view_kind() == ViewKind::Picture)
 }
 
 /// Shown by the extension that shows PNG: a program for images can open it, a 3D model not.
@@ -198,10 +206,41 @@ pub fn thumbnail(file: &Path, side: u32) -> Option<(Vec<u8>, u32, u32)> {
     enabled().filter(|p| p.view_formats().contains(&ext.as_str())).find_map(|p| p.thumbnail(file, side))
 }
 
-/// The id of the extension whose quick view shows files with this extension, and a new
-/// view unless `now` is its own already.
-pub fn viewer_for(ext: &str, now: Option<&str>) -> Option<(&'static str, Option<Box<dyn Viewer>>)> {
-    Some(view_of(viewer_of(ext)?, now))
+fn viewers(name: &str) -> Vec<&'static dyn Plugin> {
+    let name = name.to_lowercase();
+    enabled().filter(|p| p.views(&name)).collect()
+}
+
+/// How files of this name are viewed. Without `file` the name alone decides, and what the
+/// quick view shows comes before what it plays.
+pub fn view_kind(name: &str, file: Option<&Path>) -> Option<ViewKind> {
+    let all = viewers(name);
+    match file {
+        Some(f) => all.iter().find(|p| p.claims(f)).map(|p| p.view_kind()),
+        None => all.iter().map(|p| p.view_kind()).min_by_key(|k| *k == ViewKind::Media),
+    }
+}
+
+/// The id of the extension whose quick view shows files of this name, and a new view unless
+/// `now` is its own already. `file`: where its content is, once it is known; `any`: an
+/// extension that looks into all files may have it, too.
+pub fn viewer_for(name: &str, file: Option<&Path>, any: bool, now: Option<&str>) -> Option<(&'static str, Option<Box<dyn Viewer>>)> {
+    /// Asked every frame: the file is read once.
+    static CLAIMED: Mutex<Option<(PathBuf, Option<&'static str>)>> = Mutex::new(None);
+    let all = viewers(name);
+    let p = match file {
+        Some(f) if all.len() > 1 => {
+            let mut last = CLAIMED.lock().unwrap_or_else(|e| e.into_inner());
+            let known = last.as_ref().filter(|(p, id)| p == f && id.is_none_or(|id| all.iter().any(|p| p.id() == id))).map(|l| l.1);
+            let id = known.unwrap_or_else(|| all.iter().find(|p| p.claims(f)).map(|p| p.id()));
+            if known.is_none() {
+                *last = Some((f.to_path_buf(), id));
+            }
+            all.iter().find(|p| Some(p.id()) == id).copied()
+        }
+        _ => all.first().copied(),
+    };
+    Some(view_of(p.or_else(|| enabled().find(|p| any && p.views_any()))?, now))
 }
 
 /// The same for a folder of the file system.

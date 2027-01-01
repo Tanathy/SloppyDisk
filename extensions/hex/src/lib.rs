@@ -35,7 +35,7 @@ impl Plugin for Hex {
         tr("hex_desc").into()
     }
     fn commands(&self) -> Vec<Command> {
-        vec![Command { id: "open", label: "hex_open", keys: "Ctrl+F3" }]
+        vec![Command { id: "open", label: "hex_open", keys: "Ctrl+Shift+F3" }]
     }
     fn run(&self, _cmd: &str, ctx: &Ctx) -> Outcome {
         let Some(file) = ctx.file else { return Outcome::Message(tr("hex_no_file").into()) };

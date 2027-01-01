@@ -115,6 +115,11 @@ pub struct MultiRename {
     first: bool,
     /// The last run as (new path, old path), for Undo.
     undo: Vec<(PathBuf, PathBuf)>,
+    /// Folders the last run made.
+    made: Vec<PathBuf>,
+    /// The new names as a text, one in a line, in place of the masks.
+    text: Option<String>,
+    picked: std::sync::Arc<std::sync::Mutex<Option<PathBuf>>>,
     status: Option<Result<String, String>>,
     presets: Vec<(String, Masks)>,
     preset_name: String,
@@ -184,12 +189,21 @@ fn split_name(p: &Path, is_dir: bool) -> (String, String) {
 }
 
 /// Renames `plan` (from, to); in two steps when a target is another source (a→b, b→a).
-fn execute(plan: &[(PathBuf, PathBuf)]) -> Result<(), String> {
+/// Returns the folders made for it.
+fn execute(plan: &[(PathBuf, PathBuf)]) -> Result<Vec<PathBuf>, String> {
     let olds: Vec<&PathBuf> = plan.iter().map(|(a, _)| a).collect();
     let same = |a: &Path, b: &Path| a.to_string_lossy().eq_ignore_ascii_case(&b.to_string_lossy());
     for (i, (_, to)) in plan.iter().enumerate() {
         if plan[..i].iter().any(|(_, t)| same(t, to)) || (to.exists() && !olds.iter().any(|o| same(o, to))) {
             return Err(trf("err_exists", &[&to.to_string_lossy()]));
+        }
+    }
+    let mut made = Vec::new();
+    for dir in plan.iter().filter_map(|(_, to)| to.parent()) {
+        let missing: Vec<&Path> = dir.ancestors().take_while(|d| !d.exists()).collect();
+        for d in missing.into_iter().rev() {
+            std::fs::create_dir(d).map_err(|e| format!("{}: {e}", d.display()))?;
+            made.push(d.to_path_buf());
         }
     }
     let chained = plan.iter().any(|(_, to)| olds.iter().any(|o| same(o, to)));
@@ -207,7 +221,19 @@ fn execute(plan: &[(PathBuf, PathBuf)]) -> Result<(), String> {
     for (src, (_, to)) in tmp.iter().zip(plan) {
         std::fs::rename(src, to).map_err(|e| format!("{}: {e}", src.display()))?;
     }
-    Ok(())
+    crate::comments::renamed(plan);
+    Ok(made)
+}
+
+/// `full` with the separators of this system, if every part of it can be a name.
+fn checked(full: &str) -> Result<String, String> {
+    let parts: Vec<&str> = full.split(['/', '\\']).collect();
+    let bad = |p: &&str| p.trim().is_empty() || matches!(*p, "." | "..") || p.contains([':', '*', '?', '"', '<', '>', '|']);
+    if parts.iter().any(bad) { Err(tr("bad_name").to_string()) } else { Ok(parts.join(std::path::MAIN_SEPARATOR_STR)) }
+}
+
+fn several_dirs(rows: &[Row]) -> bool {
+    rows.windows(2).any(|w| w[0].path.parent() != w[1].path.parent())
 }
 
 // Where the buttons were drawn, for the scripted interaction tests.
@@ -227,15 +253,17 @@ const PLACEHOLDERS: [&str; 7] = ["[N]", "[N1-3]", "[E]", "[C]", "[P]", "[YMD]", 
 impl MultiRename {
     pub fn new(files: Vec<PathBuf>) -> Self {
         let rows: Vec<Row> = files.into_iter().map(Row::new).collect();
-        let several_dirs = rows.windows(2).any(|w| w[0].path.parent() != w[1].path.parent());
         let mut m = MultiRename {
+            several_dirs: several_dirs(&rows),
             rows,
-            several_dirs,
             m: Masks::initial(),
             preview: Vec::new(),
             key: String::new(),
             first: true,
             undo: Vec::new(),
+            made: Vec::new(),
+            text: None,
+            picked: Default::default(),
             status: None,
             presets: load_presets(),
             preset_name: String::new(),
@@ -247,11 +275,21 @@ impl MultiRename {
 
     /// Rebuilds the preview when an input changed.
     fn update(&mut self) {
-        let key = self.m.key();
+        let key = self.text.as_ref().map_or_else(|| self.m.key(), |t| format!("\u{2}{t}"));
         if key == self.key {
             return;
         }
         self.key = key;
+        if let Some(t) = &self.text {
+            let names: Vec<&str> = t.trim_end().lines().map(str::trim_end).collect();
+            self.preview = if names.len() == self.rows.len() {
+                names.into_iter().map(checked).collect()
+            } else {
+                let e = trf("mr_lines", &[&names.len().to_string(), &self.rows.len().to_string()]);
+                self.rows.iter().map(|_| Err(e.clone())).collect()
+            };
+            return;
+        }
         let m = &self.m;
         let start: i64 = m.start.trim().parse().unwrap_or(1);
         let step: i64 = m.step.trim().parse().unwrap_or(1);
@@ -271,8 +309,16 @@ impl MultiRename {
                 match &re {
                     Some(Ok(re)) => full = re.replace_all(&full, m.replace.as_str()).into_owned(),
                     Some(Err(_)) => return Err(tr("bad_regex").to_string()),
-                    None if !m.search.is_empty() => full = full.replace(&m.search, &m.replace),
-                    None => {}
+                    // `a|b` with `x|y`: each with its own.
+                    None => {
+                        let mut to = m.replace.split('|');
+                        for s in m.search.split('|') {
+                            let r = to.next().unwrap_or("");
+                            if !s.is_empty() {
+                                full = full.replace(s, r);
+                            }
+                        }
+                    }
                 }
                 full = match m.case {
                     1 => full.to_lowercase(),
@@ -283,10 +329,7 @@ impl MultiRename {
                     }
                     _ => full,
                 };
-                if full.is_empty() || full.contains(['/', '\\', ':', '*', '?', '"', '<', '>', '|']) {
-                    return Err(tr("bad_name").to_string());
-                }
-                Ok(full)
+                checked(&full)
             })
             .collect();
     }
@@ -298,6 +341,7 @@ impl MultiRename {
                 r.path = to.clone();
             }
         }
+        self.several_dirs = several_dirs(&self.rows);
         self.key.clear();
         self.update();
     }
@@ -311,7 +355,7 @@ impl MultiRename {
                 plan.push((r.path.clone(), to));
             }
         }
-        execute(&plan)?;
+        self.made = execute(&plan)?;
         self.undo = plan.iter().map(|(a, b)| (b.clone(), a.clone())).collect();
         self.moved(&plan);
         Ok(plan.len())
@@ -320,13 +364,29 @@ impl MultiRename {
     fn revert(&mut self) -> Result<usize, String> {
         let plan = std::mem::take(&mut self.undo);
         execute(&plan)?;
+        // Only where nothing else came into them.
+        for d in std::mem::take(&mut self.made).iter().rev() {
+            let _ = std::fs::remove_dir(d);
+        }
         self.moved(&plan);
         Ok(plan.len())
+    }
+
+    /// The names of a text file, one in a line.
+    fn read_names(&mut self, file: &Path) {
+        match std::fs::read(file) {
+            Ok(b) => self.text = Some(String::from_utf8(b).unwrap_or_else(|e| util::from_ansi(e.as_bytes())).trim_start_matches('\u{feff}').replace("\r\n", "\n")),
+            Err(e) => self.status = Some(Err(format!("{}: {e}", file.display()))),
+        }
     }
 
     pub fn ui(&mut self, ui: &mut Ui) -> Out {
         #[cfg(test)]
         HITS.with(|h| h.borrow_mut().clear());
+        let picked = self.picked.lock().unwrap_or_else(|e| e.into_inner()).take();
+        if let Some(f) = picked {
+            self.read_names(&f);
+        }
         let first = std::mem::take(&mut self.first);
         let refocus = std::mem::take(&mut self.refocus);
         let c = theme::p();
@@ -334,12 +394,18 @@ impl MultiRename {
         let mut open = true;
         let (mut run, mut undo) = (false, false);
         look::dialog(ui, Window::new(tr("mr_title")).id("mr_window").detached(crate::detached()).open(&mut open).width(820.0), |ui| {
+            ui.set_enabled(self.text.is_none());
             let m = &mut self.m;
             let (saved, preset_name, refocus_next) = (&mut self.presets, &mut self.preset_name, &mut self.refocus);
             let field = |ui: &mut Ui, s: &mut String, salt: &str| {
                 let w = ui.available_width();
                 // Stable ids: a form row's own id follows its position.
-                TextEdit::new(s).id(Id::new(salt)).width(w).show(ui)
+                let hint = match salt {
+                    "mr_search" => "a|b",
+                    "mr_replace" => "x|y",
+                    _ => "",
+                };
+                TextEdit::new(s).id(Id::new(salt)).hint(hint).width(w).show(ui)
             };
             look::sections(ui, &[tr("name"), tr("mr_group_replace")], |ui, i| {
                 if i == 0 {
@@ -387,7 +453,27 @@ impl MultiRename {
                     });
                 }
             });
+            ui.set_enabled(true);
+            let (rows, preview, text) = (&self.rows, &self.preview, &mut self.text);
             look::heading(ui, tr("preview"), |ui| {
+                // The heading has the colour a pressed button usually takes.
+                let lit = ui.style().surface[3];
+                let pressed = std::mem::replace(&mut ui.style_mut().active_bg, lit);
+                let b = ui.toggle_button(text.is_some(), tr("mr_as_text"));
+                ui.style_mut().active_bg = pressed;
+                hit("text", b.rect);
+                if b.clicked {
+                    *text = match text.take() {
+                        Some(_) => None,
+                        None => Some(rows.iter().zip(preview).map(|(r, n)| n.clone().unwrap_or_else(|_| r.path.file_name().unwrap_or_default().to_string_lossy().into_owned())).collect::<Vec<_>>().join("\n")),
+                    };
+                }
+                if sc_base::pick::available() && ui.button(tr("mr_load")).clicked {
+                    sc_base::pick::file(rows[0].path.parent().unwrap_or(Path::new("")), self.picked.clone(), crate::plugin::request_repaint);
+                }
+                if text.is_some() {
+                    return;
+                }
                 match presets::ui(ui, "mr", tr("mr_presets"), saved, preset_name, m) {
                     presets::Act::Load(masks) => *m = masks,
                     presets::Act::Changed => save_presets(saved),
@@ -396,7 +482,12 @@ impl MultiRename {
             });
             self.update();
             let spacing = ui.style().spacing.y;
+            let list_h = theme::l().row_height + 320.0;
             look::card_m(ui, 0.0, |ui| {
+                if let Some(t) = &mut self.text {
+                    guirust::ui::TextArea::new(t).id(Id::new("mr_text")).line_numbers(true).height(list_h).show(ui);
+                    return;
+                }
                 ui.style_mut().spacing.y = 0.0;
                 let row = theme::l().row_height;
                 // Column edges as fractions of the row: old, new, size, date (, location).
@@ -543,6 +634,55 @@ mod tests {
         let mut got: Vec<String> = std::fs::read_dir(&dir).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
         got.sort();
         assert_eq!(got, ["one.txt", "two.txt"], "Undo restores the names");
+        h.app.mrename = None;
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The names as a text, a folder out of a name, several replacements.
+    #[test]
+    fn names_as_text_and_folders() {
+        let dir = std::env::temp_dir().join(format!("sc_mr_text_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        for n in ["red fox.txt", "red owl.txt"] {
+            std::fs::write(dir.join(n), n).unwrap();
+        }
+        crate::INLINE.store(true, std::sync::atomic::Ordering::Relaxed);
+        let mut h = guirust::testing::Harness::new(crate::App::new(), (1280.0, 820.0));
+        h.app.mrename = Some(MultiRename::new(vec![dir.join("red fox.txt"), dir.join("red owl.txt")]));
+        h.step();
+        h.step();
+        let at = |id: &str| HITS.with(|v| v.borrow().iter().find(|(k, _)| k == id).map(|(_, r)| r.center())).unwrap_or_else(|| panic!("{id} not drawn"));
+        h.app.mrename.as_mut().unwrap().m.search = "red|fox|owl".into();
+        h.app.mrename.as_mut().unwrap().m.replace = "blue|cat".into();
+        h.step();
+        h.click(at("text"));
+        h.step();
+        h.step();
+        let names = |h: &guirust::testing::Harness<crate::App>| h.app.mrename.as_ref().unwrap().text.clone().unwrap();
+        assert_eq!(names(&h), "blue cat.txt\nblue .txt", "with what the masks made");
+        if let Some(d) = std::env::var_os("SC_PICTURES") {
+            h.save_png(&Path::new(&d).join("rename-text.png"));
+        }
+        let m = h.app.mrename.as_mut().unwrap();
+        m.text = Some("a/one.txt\n".into());
+        m.update();
+        assert!(m.preview.iter().all(Result::is_err), "a line for every file");
+        std::fs::write(dir.join("names"), b"\xef\xbb\xbfa/b/one.txt\r\ntwo.txt\r\n").unwrap();
+        m.read_names(&dir.join("names"));
+        h.step();
+        h.step();
+        h.click(at("start"));
+        h.step();
+        assert_eq!(std::fs::read_to_string(dir.join("a/b/one.txt")).unwrap(), "red fox.txt");
+        assert!(dir.join("two.txt").is_file());
+        h.step();
+        h.click(at("undo"));
+        h.step();
+        assert!(dir.join("red fox.txt").is_file() && dir.join("red owl.txt").is_file() && !dir.join("a").exists());
+        for bad in ["a//b", "../x", "a\\", "x:y", ""] {
+            assert!(checked(bad).is_err(), "{bad}");
+        }
         h.app.mrename = None;
         let _ = std::fs::remove_dir_all(&dir);
     }

@@ -1,0 +1,18 @@
+[package]
+workspace = "../../source"
+name = "ext_folder_sync"
+version = "0.1.0"
+edition = "2021"
+description = "Sloppy Disk extension: folder synchronization"
+
+[lib]
+name = "folder_sync"
+crate-type = ["cdylib"]
+
+[dependencies]
+sc_api = { path = "../../source/crates/sc_api" }
+sc_base = { path = "../../source/crates/sc_base" }
+guirust = { path = "../../../../GUI Systems/RUST GUI" }
+
+[dev-dependencies]
+sc_net = { path = "../../source/crates/sc_net" }

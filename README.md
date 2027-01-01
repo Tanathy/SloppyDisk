@@ -8,7 +8,11 @@ Developed and vibed by Tanathy, with Roxxy and Claude.
 
 ## Features
 
-* Copy and move on F5/F6, selection masks, quick filter, command line, tabs, hotlist.
+* Copy and move on F5/F6, selection masks, quick filter, command line, tabs, a hotlist with submenus.
+* Panels side by side or above each other, a folder tree for both or for each, quick view in a window of its own; such a layout can be saved under a name.
+* Two button bars, their buttons pinned from the menu or dropped there.
+* Comparing the two panels, comments in `descript.ion`, attributes and dates, shortcuts, file names coloured by type.
+* Multi-rename with masks, regular expressions, or the names as a text.
 * Background copy engine with verification, non-blocking conflict handling, retries, pause, speed limit and queue.
 * Built-in terminal as a third column.
 * Extensions for everything beyond file management (see below).
@@ -23,8 +27,10 @@ Developed and vibed by Tanathy, with Roxxy and Claude.
 | | |
 | --- | --- |
 | ![Thumbnails with quick view](screenshots/pictures.png)<br>Thumbnails and quick view | ![3D model in the quick view](screenshots/model.png)<br>3D models in the quick view |
+| ![Markdown in the quick view](screenshots/markdown.png)<br>Markdown | ![Source code in the quick view](screenshots/code.png)<br>Source code |
 | ![Terminal in the third column](screenshots/terminal.png)<br>Terminal | ![File operations window](screenshots/queue-dark.png)<br>File operations |
 | ![Find files](screenshots/find.png)<br>Find files | ![Multi-rename](screenshots/multi-rename.png)<br>Multi-rename |
+| ![Panels above each other](screenshots/layout.png)<br>Tree, side bar, panels above each other | |
 
 ### Settings
 
@@ -39,6 +45,8 @@ Developed and vibed by Tanathy, with Roxxy and Claude.
 | --- | --- |
 | ![API tester](screenshots/api-tester.png)<br>API tester | ![HEX editor](screenshots/hex.png)<br>HEX editor |
 | ![Remote connections](screenshots/connections.png)<br>Remote connections | ![Duplicate image finder](screenshots/duplicates.png)<br>Duplicate image finder |
+| ![Folder synchronization](screenshots/folder-sync.png)<br>Folder synchronization | ![File comparison](screenshots/file-compare.png)<br>File comparison |
+| ![Checksums](screenshots/checksums.png)<br>Checksums | ![Split file](screenshots/split.png)<br>Split and combine |
 
 ## Extensions
 
@@ -50,8 +58,13 @@ Developed and vibed by Tanathy, with Roxxy and Claude.
 | Network | Computers and shares of the local network |
 | Network scan | Devices of the local network with names, makers and services |
 | Image viewer | F3 preview for images |
+| Text viewer | Text in UTF-8, UTF-16 and the single-byte code pages, source code in colour, Markdown, docx, odt, rtf, epub and pdf, on F3 and in the quick view; which files count as text is a list |
 | 3D model viewer | 3D models in the quick view |
 | HEX editor | Binary editor in the third column |
+| Folder synchronization | Two folder trees by date, size or content, with saved pairs |
+| File comparison | Two texts side by side, editable, or byte by byte |
+| Checksums | CRC-32, MD5 and SHA files: create and verify |
+| Split and combine | A file in parts of any size, and back |
 | Folder overview | Files of a folder and its subfolders by kind, in the quick view (Ctrl+Q) |
 | Media player | Video and audio in the quick view (Ctrl+Q) |
 | File metadata | EXIF, audio, video, document, program signature and rights fields as list columns, with search |
@@ -69,11 +82,11 @@ Developed and vibed by Tanathy, with Roxxy and Claude.
 | | x86-64 | ARM64 |
 | --- | --- | --- |
 | Portable, updates itself | [tar.gz](releases/linux-x64/sloppydisk-linux-x64.tar.gz) | [tar.gz](releases/linux-arm64/sloppydisk-linux-arm64.tar.gz) |
-| Debian, Ubuntu | [deb](releases/linux-x64/sloppydisk_0.96c_amd64.deb) | [deb](releases/linux-arm64/sloppydisk_0.96c_arm64.deb) |
+| Debian, Ubuntu | [deb](releases/linux-x64/sloppydisk_0.97a_amd64.deb) | [deb](releases/linux-arm64/sloppydisk_0.97a_arm64.deb) |
 
 The portable one needs `curl`, OpenSSL (3 or 1.1.1) and `libxkbcommon`. Saved passwords need a master password on Linux, and files cannot be dragged out of the window there yet.
 
-[Release notes](RELEASE_NOTES.md)
+[Documentation](docs/en/README.md) · [Dokumentáció magyarul](docs/hu/README.md) · [Release notes](RELEASE_NOTES.md)
 
 ## Donation
 

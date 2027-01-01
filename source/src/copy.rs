@@ -470,6 +470,22 @@ impl Opts {
     fn mask(&self) -> Option<&str> {
         self.rename.as_deref().filter(|r| r.contains(['*', '?']))
     }
+
+    /// A plain new name applies to a single source (rename while copying).
+    fn plain_name(&self, name: &std::ffi::OsStr, sources: usize) -> std::ffi::OsString {
+        match &self.rename {
+            Some(r) if sources == 1 && self.mask().is_none() && !r.trim().is_empty() => r.trim().into(),
+            _ => name.to_os_string(),
+        }
+    }
+
+    /// What a file called `name` is called in the target.
+    fn target_name(&self, name: &std::ffi::OsStr, sources: usize) -> std::ffi::OsString {
+        match self.mask() {
+            Some(m) => apply_mask(m, &name.to_string_lossy()).into(),
+            None => self.plain_name(name, sources),
+        }
+    }
     fn wanted(&self, name: &str) -> bool {
         let name = name.to_lowercase();
         let mut pats = self.only.split([' ', ';', ',']).filter(|p| !p.is_empty()).peekable();
@@ -520,12 +536,39 @@ pub fn apply_mask(mask: &str, name: &str) -> String {
 pub fn job_with(sources: Vec<PathBuf>, dest: PathBuf, mv: bool, rules: RuleSet, opts: Opts) -> impl FnOnce(&Progress) -> io::Result<()> + Send + 'static {
     move |p| {
         run(&sources, &dest, mv, &rules, &opts, p);
+        let place = |s: &PathBuf| s.file_name().map(|n| dest.join(opts.target_name(n, sources.len())));
+        crate::comments::follow(&sources.iter().filter_map(|s| Some((s.clone(), Some(place(s)?)))).collect::<Vec<_>>());
         let s = &p.engine;
         if p.cancel.load(Ordering::Relaxed) && lock(&s.report).is_empty() {
             return Err(io::Error::new(io::ErrorKind::Interrupted, tr("err_cancelled")));
         }
         Ok(())
     }
+}
+
+/// Copies files over what is there: (from, to) each, the target's folder created.
+pub fn exactly(pairs: &[(PathBuf, PathBuf)], p: &Progress) -> io::Result<()> {
+    let s = &p.engine;
+    *lock(&s.tuning) = tuning();
+    if s.limit.load(Ordering::Relaxed) == 0 {
+        s.limit.store((tuning().speed_limit as u64) << 20, Ordering::Relaxed);
+    }
+    let sources: Vec<PathBuf> = pairs.iter().map(|c| c.0.clone()).collect();
+    for (root, (src, dst)) in pairs.iter().enumerate() {
+        wait_paused(p);
+        if p.cancel.load(Ordering::Relaxed) {
+            return Err(io::Error::new(io::ErrorKind::Interrupted, tr("err_cancelled")));
+        }
+        let ready = fs::symlink_metadata(src).and_then(|md| dst.parent().map_or(Ok(()), fs::create_dir_all).map(|()| md));
+        match ready {
+            Ok(md) => {
+                let it = Item { src: src.clone(), dst: dst.clone(), dir: false, size: md.len(), root, dummy: false, link: md.file_type().is_symlink() };
+                transfer(&it, dst, false, false, &sources, p);
+            }
+            Err(e) => s.problem(src, src, e.to_string()),
+        }
+    }
+    Ok(())
 }
 
 fn run(sources: &[PathBuf], dest: &Path, mv: bool, rules: &RuleSet, opts: &Opts, p: &Progress) {
@@ -590,11 +633,7 @@ fn walk(sources: &[PathBuf], dest: &Path, mv: bool, rules: &RuleSet, opts: &Opts
     let dest_canon = fs::canonicalize(dest).unwrap_or_else(|_| dest.to_path_buf());
     for (root, src) in sources.iter().enumerate() {
         let Some(name) = src.file_name() else { continue };
-        // A plain new name applies to a single source (rename while copying).
-        let name = match &opts.rename {
-            Some(r) if sources.len() == 1 && opts.mask().is_none() && !r.trim().is_empty() => std::ffi::OsString::from(r.trim()),
-            _ => name.to_os_string(),
-        };
+        let name = opts.plain_name(name, sources.len());
         let dst = dest.join(&name);
         let Ok(md) = fs::symlink_metadata(src) else {
             s.problem(src, src, tr("err_missing").into());

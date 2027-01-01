@@ -1,0 +1,10 @@
+text_viewer = Tekstweergave
+text_viewer_desc = Tekst, broncode, markdown en documenten (docx, odt, rtf, epub, pdf) in de snelle weergave
+text_bad = Beschadigd bestand
+text_locked = Vergrendeld met een wachtwoord
+text_no_text = Bevat alleen afbeeldingen, geen tekst
+text_cut = De eerste {0}
+text_source = Bron
+text_plain = Tekstbestanden
+text_markdown = Markdown
+text_documents = Documenten

@@ -1,0 +1,10 @@
+text_viewer = Tekstinkatselu
+text_viewer_desc = Teksti, lähdekoodi, markdown ja asiakirjat (docx, odt, rtf, epub, pdf) pikakatselussa
+text_bad = Vioittunut tiedosto
+text_locked = Lukittu salasanalla
+text_no_text = Sisältää vain kuvia, ei tekstiä
+text_cut = Ensimmäiset {0}
+text_source = Lähdekoodi
+text_plain = Tekstitiedostot
+text_markdown = Markdown
+text_documents = Asiakirjat

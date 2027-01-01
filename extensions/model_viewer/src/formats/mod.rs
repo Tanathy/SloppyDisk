@@ -15,7 +15,6 @@ mod stl;
 mod usd;
 mod usdc;
 mod x3d;
-mod xml;
 
 use crate::geo::{Cancelled, Geo, Model, Up};
 use std::path::Path;

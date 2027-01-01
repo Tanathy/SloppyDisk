@@ -1,0 +1,10 @@
+text_viewer = Metin görüntüleyici
+text_viewer_desc = Hızlı görünümde metin, kaynak kod, markdown ve belgeler (docx, odt, rtf, epub, pdf)
+text_bad = Bozuk dosya
+text_locked = Parolayla kilitli
+text_no_text = İçinde yalnızca resim var, metin yok
+text_cut = İlk {0}
+text_source = Kaynak
+text_plain = Metin dosyaları
+text_markdown = Markdown
+text_documents = Belgeler

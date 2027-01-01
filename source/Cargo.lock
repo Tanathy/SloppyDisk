@@ -113,7 +113,28 @@ dependencies = [
 ]
 
 [[package]]
+name = "ext_checksum"
+version = "0.1.0"
+dependencies = [
+ "guirust",
+ "sc_api",
+ "sc_base",
+ "sc_crypt",
+ "sc_net",
+]
+
+[[package]]
 name = "ext_disk_clone"
+version = "0.1.0"
+dependencies = [
+ "guirust",
+ "sc_api",
+ "sc_base",
+ "sc_net",
+]
+
+[[package]]
+name = "ext_file_compare"
 version = "0.1.0"
 dependencies = [
  "guirust",
@@ -128,6 +149,16 @@ version = "0.1.0"
 dependencies = [
  "guirust",
  "sc_api",
+ "sc_net",
+]
+
+[[package]]
+name = "ext_folder_sync"
+version = "0.1.0"
+dependencies = [
+ "guirust",
+ "sc_api",
+ "sc_base",
  "sc_net",
 ]
 
@@ -244,6 +275,27 @@ version = "0.1.0"
 dependencies = [
  "guirust",
  "sc_api",
+ "sc_net",
+]
+
+[[package]]
+name = "ext_split"
+version = "0.1.0"
+dependencies = [
+ "guirust",
+ "sc_api",
+ "sc_base",
+ "sc_net",
+]
+
+[[package]]
+name = "ext_text_viewer"
+version = "0.1.0"
+dependencies = [
+ "guirust",
+ "sc_api",
+ "sc_base",
+ "sc_crypt",
  "sc_net",
 ]
 
@@ -398,7 +450,7 @@ dependencies = [
 
 [[package]]
 name = "sc_api"
-version = "0.16.0"
+version = "0.18.0"
 dependencies = [
  "guirust",
 ]
@@ -459,7 +511,7 @@ checksum = "f8fadd59c855ef2080decdef8ff161eb6661b86933c9d82e5ba29dc602a55aba"
 
 [[package]]
 name = "sloppydisk"
-version = "0.96.0"
+version = "0.97.0"
 dependencies = [
  "guirust",
  "sc_api",

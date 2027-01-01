@@ -1,5 +1,22 @@
 # Release notes
 
+## 0.97a
+
+2027-01-01
+
+- Text viewer: source code in colour, Markdown as a page, docx, odt, rtf, epub and pdf, on F3 and in the quick view. Comes with the first start, and what counts as text is a list.
+- Folder synchronization, File comparison, Checksums, Split and combine: four new extensions, in the first download too.
+- The menus are in a new order, with a Views menu. The look of the panels can be saved there under a name.
+- Panels above each other, a folder tree beside the panels for one or both, a second button bar on the left, quick view in its own window, a list of only the marked files.
+- File names in colour by type. The list is yours to edit, and it is off at first.
+- Any menu command can be pinned to a button bar with the right button. Find files is there from the start.
+- Tabs, folder history and hotlist: tabs are kept in both panels and can be renamed, locked, dragged and reopened; the history survives a restart; the hotlist has names, order and submenus.
+- Folders refresh by themselves when another program changes them.
+- Comparing the two panels, comments in descript.ion, attributes and dates, shortcuts into the other panel, names and paths to the clipboard, Shift+Enter for a console that stays open.
+- Multi-rename: the names as an editable text or from a file, several replacements at once, folders made from the name.
+- HEX editor: its key is Ctrl+Shift+F3. Ctrl+F3 sorts by name, so the old one never worked.
+- Documentation in English and Hungarian.
+
 ## 0.96c
 
 2026-12-30

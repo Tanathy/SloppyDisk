@@ -1,0 +1,10 @@
+text_viewer = Text viewer
+text_viewer_desc = Text, source code, markdown and documents (docx, odt, rtf, epub, pdf) in the quick view
+text_bad = Damaged file
+text_locked = Locked with a password
+text_no_text = Only pictures in it, no text
+text_cut = The first {0}
+text_source = Source
+text_plain = Text files
+text_markdown = Markdown
+text_documents = Documents

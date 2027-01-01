@@ -16,6 +16,26 @@ pub fn width(p: &Painter, s: &str) -> f32 {
     p.text_width(s, theme::l().font_size, FAM)
 }
 
+/// A hairline between the groups of a menu.
+pub fn menu_line(ui: &mut Ui) {
+    let r = ui.allocate(vec2(ui.available_width(), 7.0));
+    let c = ui.style().border;
+    ui.painter().rect(Rect::from_min_size(pos(r.left(), r.top() + 3.0), vec2(r.width(), 1.0)), 0.0, c);
+}
+
+/// Before the labels of a menu whose entries can have a tick: the room for it.
+pub const TICK_ROOM: &str = "      ";
+
+/// A menu entry, ticked if `on`.
+pub fn menu_ticked(ui: &mut Ui, label: &str, key: &str, on: bool) -> Response {
+    let out = ui.menu_item(&format!("{TICK_ROOM}{label}"), key);
+    if on {
+        let (c, x) = (ui.style().text, out.rect.left() + ui.style().padding.x);
+        text_left(&ui.painter().clone(), x, out.rect.center().y, "✓", c);
+    }
+    out
+}
+
 /// Text starting at `x`, vertically centered on `cy`.
 pub fn text_left(p: &Painter, x: f32, cy: f32, s: &str, c: Color) -> Rect {
     let fs = theme::l().font_size;

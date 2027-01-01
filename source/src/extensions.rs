@@ -37,6 +37,8 @@ pub struct Extension {
     pub id: String,
     pub name: String,
     pub description: String,
+    /// Where its commands are in the Tools menu: one of `GROUPS`, or a name of its own.
+    pub group: String,
     pub kind: Kind,
     pub dir: PathBuf,
 }
@@ -67,7 +69,7 @@ pub fn load_dir(dir: &Path) -> Option<Extension> {
         let (mut name, mut description, mut typ, mut formats, mut label, mut command) =
             (id.clone(), String::new(), String::new(), Vec::new(), String::new(), String::new());
         let (mut keys, mut pane, mut root, mut list, mut button) = (String::new(), false, String::new(), String::new(), String::new());
-        let mut library = String::new();
+        let (mut library, mut group) = (String::new(), String::new());
         for line in text.lines() {
             let line = line.trim_start_matches('\u{feff}').trim();
             if line.starts_with('#') {
@@ -89,6 +91,7 @@ pub fn load_dir(dir: &Path) -> Option<Extension> {
                 "list" => list = val,
                 "button" => button = val,
                 "library" => library = val,
+                "group" => group = val,
                 _ => {}
             }
         }
@@ -100,7 +103,7 @@ pub fn load_dir(dir: &Path) -> Option<Extension> {
             "native" => Kind::Native { library: if library.is_empty() { id.clone() } else { library } },
             _ => return None,
         };
-        Some(Extension { id, name, description, kind, dir })
+        Some(Extension { id, name, description, group, kind, dir })
     }
 }
 

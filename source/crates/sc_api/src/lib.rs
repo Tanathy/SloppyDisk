@@ -73,6 +73,11 @@ pub enum Outcome {
     /// Run work in the background as a job (progress tile, Abort); `open` is opened
     /// with the system when it ends well.
     Job { label: String, open: Option<PathBuf>, work: JobWork },
+    /// Files written over others (from, to), files to the recycle bin and folders removed
+    /// where they are empty by then, as one job in this order; `then` runs when it ended.
+    Sync { label: String, copies: Vec<(PathBuf, PathBuf)>, trash: Vec<PathBuf>, prune: Vec<PathBuf>, then: Box<dyn FnOnce() + Send> },
+    /// Another extension's command (`<extension>.<command>`) on these files.
+    Command { id: &'static str, selected: Vec<PathBuf> },
     /// The computer goes to sleep or off, once no other work is running in the app.
     Power(Power),
 }
@@ -174,6 +179,17 @@ pub struct Value {
     pub order: Option<f64>,
 }
 
+/// What an extension's viewer shows.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum ViewKind {
+    /// They have thumbnails.
+    Picture,
+    /// Played in the quick view only: F3 opens them in a player.
+    Media,
+    /// F3 opens them in the text viewer from Preferences, if there is one.
+    Text,
+}
+
 pub trait Plugin: Send + Sync {
     fn id(&self) -> &'static str;
     fn name(&self) -> String;
@@ -239,6 +255,18 @@ pub trait Plugin: Send + Sync {
     fn view_formats(&self) -> &'static [&'static str] {
         &[]
     }
+    /// Its `viewer` shows files of this name (lower case).
+    fn views(&self, name: &str) -> bool {
+        name.rsplit_once('.').is_some_and(|(_, ext)| self.view_formats().contains(&ext))
+    }
+    /// `file` is what its name says; asked when more than one extension shows such names, and by F3. Reads a few bytes at most.
+    fn claims(&self, _file: &Path) -> bool {
+        true
+    }
+    /// The quick view may give its `viewer` files of any other name; what it is, `Viewer::shows` tells.
+    fn views_any(&self) -> bool {
+        false
+    }
     /// Its `viewer` shows folders of the file system, too (Ctrl+Q).
     fn views_folders(&self) -> bool {
         false
@@ -248,10 +276,8 @@ pub trait Plugin: Send + Sync {
     fn thumbnail(&self, _file: &Path, _side: u32) -> Option<(Vec<u8>, u32, u32)> {
         None
     }
-    /// Its viewer plays the files (Ctrl+Q only): they have no thumbnail, and F3 goes on
-    /// opening them in a player.
-    fn plays(&self) -> bool {
-        false
+    fn view_kind(&self) -> ViewKind {
+        ViewKind::Picture
     }
     /// A quick view for the other panel's area (None: no viewer).
     fn viewer(&self) -> Option<Box<dyn Viewer>> {
@@ -357,9 +383,13 @@ pub trait Archiver: Send + Sync {
 /// Quick view (Ctrl+Q, F3 on a viewable file): fills the other panel's area and
 /// follows the cursor of the active one.
 pub trait Viewer {
-    /// Points the view at `file`, one of `view_formats` (or a folder, see `views_folders`), or at nothing. Heavy work
+    /// Points the view at `file`, one that it `views` (or a folder, see `views_folders`), or at nothing. Heavy work
     /// (decoding) belongs on a thread that asks for a frame with `repaint` when done.
     fn set(&mut self, file: Option<&Path>, repaint: &RepaintHandle);
+    /// False: the file turned out to be nothing it can show.
+    fn shows(&self) -> bool {
+        true
+    }
     fn ui(&mut self, ui: &mut Ui);
 }
 
@@ -378,6 +408,10 @@ pub trait Pane {
     /// Work is running in the view (a scan): closing the app asks first.
     fn busy(&self) -> bool {
         false
+    }
+    /// The user closes its window. False: not yet, it asks about unsaved work first.
+    fn closing(&mut self) -> bool {
+        true
     }
     /// Something the view asks the app to do (open a folder, start a job); polled each frame it is shown.
     fn take_outcome(&mut self) -> Option<Outcome> {

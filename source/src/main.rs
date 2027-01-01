@@ -1,9 +1,11 @@
 #![cfg_attr(all(not(debug_assertions), windows), windows_subsystem = "windows")]
 
 mod archive;
+mod attrs;
 mod cache;
 mod chrome;
 mod columns;
+mod comments;
 #[cfg_attr(windows, path = "shellmenu_windows.rs")]
 #[cfg_attr(not(windows), path = "shellmenu_linux.rs")]
 mod shellmenu;
@@ -13,11 +15,13 @@ mod speedtest;
 mod copy;
 mod discover;
 mod extensions;
+mod filecolor;
 mod find;
 mod drives;
 #[cfg(test)]
 mod gallery;
 mod gfx;
+mod hotlist;
 mod i18n;
 mod iconcache;
 mod icons;
@@ -35,15 +39,19 @@ mod plugins;
 mod remote;
 mod rules_ui;
 mod settings;
+mod shortcut;
+mod tabs;
 mod theme;
 mod toolbar;
 mod tree;
 mod update;
 mod util;
 mod vault;
+mod views;
 // The icon pixels are shared with build.rs (the exe's resource icon).
 include!("appicon.rs");
 mod volume;
+mod watch;
 
 use guirust::geom::{pos, vec2, Color, Pos, Rect};
 use guirust::input::Input;
@@ -52,9 +60,10 @@ use guirust::keyboard::{Key, NamedKey};
 use guirust::Frame;
 use i18n::{tr, trf};
 use ops::JobKind;
-use sc_api::look;
+use sc_api::{look, ViewKind};
 use panel::{Filter, Panel, PanelAction, SortKey, View};
 use settings::Settings;
+use std::cell::Cell;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
@@ -141,9 +150,23 @@ enum Cmd {
     MarkAll,
     UnmarkAll,
     InvertMarks,
+    Attributes,
+    /// To the marked items, in the other panel's folder.
+    Shortcut,
+    /// Ctrl+Z: edits the comment of the file; Ctrl+Shift+F2: their column.
+    Comment,
+    Comments,
+    /// Marks what is newer or only in one panel; true: hides what both have.
+    Compare(bool),
     Sort(SortKey),
     /// Custom column view of an extension (index in `plugin::all()`).
     CustomColumn(usize),
+    /// The window with every column to choose from.
+    Columns,
+    /// A saved view: of `Settings::views`.
+    SavedView(usize),
+    SaveView,
+    DropView(usize),
     /// Native extension command: (index in `plugin::all()`, command index).
     Plugin(usize, usize),
     Pack,
@@ -172,6 +195,15 @@ enum Cmd {
     Thumbs,
     /// Ctrl+F8: folder tree in the active panel.
     TreePanel,
+    /// Ctrl+Shift+F8: a common folder tree, one for each panel, none.
+    Trees,
+    /// The button bar down the left side.
+    SideBar,
+    /// The panels above each other.
+    Stacked,
+    /// Ctrl+Shift+Q.
+    QuickWindow,
+    OnlyMarked,
     /// Alt+Enter.
     Properties,
     FilterAll,
@@ -198,6 +230,8 @@ enum Cmd {
     TabList,
     SwapTabs,
     ClipCopy,
+    CopyText(CopyText),
+    RunStay,
     ClipCut,
     ClipPaste,
     /// Ctrl+Enter; with true (Ctrl+Shift+Enter) with the full path.
@@ -209,9 +243,10 @@ enum Cmd {
 }
 
 /// Rebindable actions: (settings id, label key, command, default keys).
-const ACTIONS: [(&str, &str, Cmd, &str); 83] = [
+const ACTIONS: [(&str, &str, Cmd, &str); 101] = [
     ("refresh", "refresh", Cmd::Refresh, "Ctrl+R; F2"),
     ("quick_view", "quick_view", Cmd::QuickView, "Ctrl+Q"),
+    ("quick_window", "quick_window", Cmd::QuickWindow, "Ctrl+Shift+Q"),
     ("view", "view", Cmd::View, "F3"),
     ("edit", "edit", Cmd::Edit, "F4"),
     ("copy", "copy", Cmd::Copy, "F5"),
@@ -227,6 +262,7 @@ const ACTIONS: [(&str, &str, Cmd, &str); 83] = [
     ("quit", "quit", Cmd::Quit, "Alt+F4"),
     // Enter opens through the list itself; the id is for menus and buttons.
     ("open", "open", Cmd::Open, "Enter"),
+    ("run_stay", "run_stay", Cmd::RunStay, "Shift+Enter"),
     ("drive_left", "drive_left", Cmd::DriveMenu(0), "Alt+F1"),
     ("drive_right", "drive_right", Cmd::DriveMenu(1), "Alt+F2"),
     ("find", "find", Cmd::Find, "Alt+F7"),
@@ -243,7 +279,16 @@ const ACTIONS: [(&str, &str, Cmd, &str); 83] = [
     ("full", "full", Cmd::Full, "Ctrl+F2"),
     ("thumbs", "thumbs", Cmd::Thumbs, "Ctrl+Shift+F1"),
     ("tree_panel", "tree_panel", Cmd::TreePanel, "Ctrl+F8"),
+    ("trees", "trees", Cmd::Trees, "Ctrl+Shift+F8"),
+    ("side_bar", "side_bar", Cmd::SideBar, ""),
+    ("columns", "col_settings", Cmd::Columns, ""),
+    ("save_view", "col_save_view", Cmd::SaveView, ""),
+    ("stacked", "stacked", Cmd::Stacked, ""),
     ("properties", "properties", Cmd::Properties, "Alt+Enter"),
+    ("attributes", "attributes", Cmd::Attributes, ""),
+    ("shortcut", "shortcut", Cmd::Shortcut, "Ctrl+Shift+F5"),
+    ("comment", "comment_edit", Cmd::Comment, "Ctrl+Z"),
+    ("comments", "comments_show", Cmd::Comments, "Ctrl+Shift+F2"),
     ("sort_name", "sort_name", Cmd::Sort(SortKey::Name), "Ctrl+F3"),
     ("sort_ext", "sort_ext", Cmd::Sort(SortKey::Ext), "Ctrl+F4"),
     ("sort_date", "sort_date", Cmd::Sort(SortKey::Modified), "Ctrl+F5"),
@@ -252,6 +297,7 @@ const ACTIONS: [(&str, &str, Cmd, &str); 83] = [
     ("filter_all", "filter_all", Cmd::FilterAll, "Ctrl+F10"),
     ("filter_programs", "filter_programs", Cmd::FilterPrograms, "Ctrl+F11"),
     ("filter_custom", "filter_custom", Cmd::FilterCustom, "Ctrl+F12"),
+    ("only_marked", "only_marked", Cmd::OnlyMarked, ""),
     ("parent", "parent_dir", Cmd::Parent, "Ctrl+PageUp"),
     ("open_dir", "open_dir", Cmd::OpenDir, "Ctrl+PageDown"),
     ("open_left", "open_left", Cmd::OpenIn(0), "Ctrl+Left"),
@@ -279,6 +325,10 @@ const ACTIONS: [(&str, &str, Cmd, &str); 83] = [
     ("clip_copy", "clip_copy", Cmd::ClipCopy, "Ctrl+C"),
     ("clip_cut", "clip_cut", Cmd::ClipCut, "Ctrl+X"),
     ("clip_paste", "clip_paste", Cmd::ClipPaste, "Ctrl+V"),
+    ("copy_names", "copy_names", Cmd::CopyText(CopyText::Names), ""),
+    ("copy_paths", "copy_paths", Cmd::CopyText(CopyText::Paths), ""),
+    ("copy_details", "copy_details", Cmd::CopyText(CopyText::Details), ""),
+    ("copy_source_path", "copy_source_path", Cmd::CopyText(CopyText::Folder), ""),
     ("name_to_cmd", "name_to_cmd", Cmd::NameToLine(false), "Ctrl+Enter"),
     ("path_name_to_cmd", "path_name_to_cmd", Cmd::NameToLine(true), "Ctrl+Shift+Enter"),
     ("prev_cmd", "prev_cmd", Cmd::PrevLine, "Ctrl+E"),
@@ -287,6 +337,8 @@ const ACTIONS: [(&str, &str, Cmd, &str); 83] = [
     ("mark_all", "mark_all", Cmd::MarkAll, "Ctrl+A; Ctrl+Plus"),
     ("unmark_all", "unmark_all", Cmd::UnmarkAll, "Ctrl+Minus"),
     ("invert_marks", "invert_marks", Cmd::InvertMarks, ""),
+    ("compare_panels", "compare_panels", Cmd::Compare(false), "Shift+F2"),
+    ("compare_hide", "compare_hide", Cmd::Compare(true), ""),
     ("save_selection", "save_selection", Cmd::SaveSel, ""),
     ("load_selection", "load_selection", Cmd::LoadSel, ""),
     ("goto", "go_to", Cmd::GoTo, "Ctrl+G"),
@@ -301,16 +353,40 @@ const ACTIONS: [(&str, &str, Cmd, &str); 83] = [
 const ABOUT_TAB: usize = 8;
 
 const KEY_CATEGORIES: [(&str, &[&str]); 9] = [
-    ("kc_files", &["open", "view", "edit", "copy", "copy_same", "move", "rename", "multi_rename", "new_file", "mkdir", "mkdir_target", "delete", "delete_alt", "properties"]),
+    ("kc_files", &["open", "run_stay", "view", "edit", "copy", "copy_same", "move", "rename", "multi_rename", "new_file", "mkdir", "mkdir_target", "delete", "delete_alt", "properties", "attributes", "shortcut", "comment"]),
     ("kc_archive", &["pack", "pack_move", "unpack", "test"]),
-    ("kc_clipboard", &["clip_copy", "clip_cut", "clip_paste"]),
-    ("kc_mark", &["mark_all", "unmark_all", "invert_marks", "save_selection", "load_selection", "calc_space", "dir_sizes"]),
+    ("kc_clipboard", &["clip_copy", "clip_cut", "clip_paste", "copy_names", "copy_paths", "copy_details", "copy_source_path"]),
+    ("kc_mark", &["mark_all", "unmark_all", "invert_marks", "compare_panels", "compare_hide", "save_selection", "load_selection", "calc_space", "dir_sizes"]),
     ("kc_nav", &["refresh", "parent", "open_dir", "back", "forward", "dir_history", "hotlist", "goto", "drive_left", "drive_right", "open_left", "open_right", "target", "swap", "find", "tree", "branch", "branch_selected"]),
-    ("kc_view", &["quick_view", "brief", "full", "thumbs", "tree_panel", "sort_name", "sort_ext", "sort_date", "sort_size", "unsorted", "filter_all", "filter_programs", "filter_custom", "quick_filter", "quick_filter_last", "toggle_hidden"]),
+    ("kc_view", &["quick_view", "quick_window", "brief", "full", "comments", "thumbs", "columns", "save_view", "tree_panel", "trees", "side_bar", "stacked", "sort_name", "sort_ext", "sort_date", "sort_size", "unsorted", "filter_all", "filter_programs", "filter_custom", "only_marked", "quick_filter", "quick_filter_last", "toggle_hidden"]),
     ("kc_tabs", &["new_tab", "new_tab_bg", "close_tab", "close_other_tabs", "next_tab", "prev_tab", "tab_under", "tab_under_other", "tab_list", "swap_tabs"]),
     ("kc_cmdline", &["cmd_history", "prev_cmd", "path_to_cmd", "name_to_cmd", "path_name_to_cmd", "terminal"]),
     ("kc_app", &["context_menu", "prefs", "about", "check_updates", "quit"]),
 ];
+
+/// The menu bar, then the lists its entries open. An entry is an `ACTIONS` id, "" a line,
+/// `>` a list further down, `*` what is there only at run time (`App::menu_list`).
+const MENUS: [(&str, &[&str]); 11] = [
+    ("m_files", &["new_file", "mkdir", "", "open", "run_stay", "view", "edit", "", "copy", "copy_same", "move", "rename", "multi_rename", "shortcut", "", "delete", "delete_alt", "", ">kc_archive", "", "properties", "attributes", "comment", "", "quit"]),
+    ("m_edit", &["clip_cut", "clip_copy", "clip_paste", "", "copy_names", "copy_paths", "copy_details", "copy_source_path"]),
+    ("m_mark", &["mark_all", "unmark_all", "invert_marks", "", "compare_panels", "compare_hide", "", "save_selection", "load_selection", "", "calc_space", "dir_sizes"]),
+    ("m_go", &["back", "forward", "parent", "", "goto", "hotlist", "dir_history", "tree", "", "drive_left", "drive_right", "", "target", "swap", "", ">m_tabs"]),
+    ("m_show", &["full", "brief", "thumbs", "comments", "*columns", "columns", "", ">m_sort", ">m_filter", "", "quick_view", "quick_window", "tree_panel", "trees", "stacked", "side_bar", "", "toggle_hidden", "branch", "branch_selected", "refresh", "", "*views", "save_view", "*drop"]),
+    ("m_tools", &["find", "cmd_history", "terminal", "", "*extensions", "", "prefs"]),
+    ("m_help", &["check_updates", "about"]),
+    ("kc_archive", &["pack", "pack_move", "unpack", "test"]),
+    ("m_tabs", &["new_tab", "new_tab_bg", "close_tab", "close_other_tabs", "", "next_tab", "prev_tab", "tab_list", "swap_tabs"]),
+    ("m_sort", &["sort_name", "sort_ext", "sort_date", "sort_size", "unsorted"]),
+    ("m_filter", &["filter_all", "filter_programs", "filter_custom", "only_marked", "", "quick_filter"]),
+];
+/// How many of them are on the bar.
+const MENU_BAR: usize = 7;
+/// Those whose entries show whether they are on.
+const MENUS_CHECKED: [&str; 3] = ["m_show", "m_sort", "m_filter"];
+/// Groups of extension commands (`group` of `extension.ini`) with a name in every language.
+const GROUPS: [(&str, &str); 3] = [("files", "kc_files"), ("network", "group_network"), ("disk", "group_disk")];
+/// An extension with more commands than this has them in a list of its own.
+const GROUP_INLINE: usize = 2;
 
 /// Effective bindings per ACTIONS index: the user's override or the default.
 fn build_keymap(s: &Settings) -> Vec<Vec<keys::Combo>> {
@@ -342,11 +418,17 @@ enum Modal {
     Unpack { archives: Vec<PathBuf>, dest: String, password: String, subfolder: bool },
     Password { side: usize, pw: String },
     /// Button properties; `at` = index to replace, or insert position when `new`.
-    BarButton { at: usize, new: bool, b: toolbar::Button },
+    /// `side`: of the side bar.
+    BarButton { side: bool, at: usize, new: bool, b: toolbar::Button },
+    BarImport { side: bool, path: String },
+    Hotlist { list: Vec<hotlist::Hot>, sel: usize },
     /// Exit asked while `n` background jobs run.
     Quit { n: usize },
     /// Name for the metadata columns of panel `side`.
-    SaveView { side: usize, name: String },
+    SaveView { name: String },
+    TabName { side: usize, tab: usize, name: String },
+    Attributes(attrs::Form),
+    Comment { path: PathBuf, text: String },
     /// Every column to choose from for panel `side`; `made`: the search and the list of
     /// columns `rows` were made of.
     Columns { side: usize, query: String, sel: usize, rows: Vec<ColRow>, made: Option<(String, u64)> },
@@ -442,6 +524,13 @@ fn vault_section(ui: &mut Ui, lw: f32, pw: &mut [String; 2], msg: &mut String) {
     });
 }
 
+/// What was clicked in the menu bar: to run, or to pin to a button bar.
+#[derive(Default)]
+struct MenuOut {
+    run: Option<Cmd>,
+    pin: Option<Cmd>,
+}
+
 /// What choosing a `Modal::Pick` item does.
 #[derive(Clone)]
 enum PickAct {
@@ -449,10 +538,31 @@ enum PickAct {
     Run(Cmd),
     SetCmd(String),
     Tab(usize, usize),
+    /// An edit of tab `.1` of panel `.0`.
+    TabDo(usize, usize, TabOp),
     HotAdd(PathBuf),
     HotRemove(PathBuf),
+    HotMenu(String),
+    HotEdit,
     /// Button bar edit on button `usize` (usize::MAX: the empty part of the bar).
-    Bar(usize, BarOp),
+    /// The bool: of the side bar.
+    Bar(bool, usize, BarOp),
+    /// Puts the command on the button bar (true: the side bar), or takes it off.
+    Pin(bool, String),
+}
+
+#[derive(Clone, Copy)]
+enum TabOp {
+    Copy,
+    /// The same folder in the other panel.
+    Other,
+    Rename,
+    Lock(tabs::Lock),
+    Close,
+    CloseOthers,
+    CloseSame,
+    /// One of those closed lately.
+    Reopen(usize),
 }
 
 #[derive(Clone, Copy)]
@@ -463,6 +573,7 @@ enum BarOp {
     Left,
     Right,
     Separator,
+    Import,
     Reset,
 }
 
@@ -473,6 +584,16 @@ type IconOut = std::sync::Arc<std::sync::Mutex<Vec<(String, Option<guirust::imag
 enum BarHit {
     Click(usize),
     Menu(usize),
+}
+
+/// What goes to the clipboard as text.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum CopyText {
+    Names,
+    Paths,
+    Details,
+    /// The panel's folder.
+    Folder,
 }
 
 /// Clipboard work waiting for a `Frame`.
@@ -523,6 +644,10 @@ struct App {
     icons: icons::Icons,
     /// Button bar (config/toolbar.ini) and where it was drawn (drop target).
     tbar: Vec<toolbar::Button>,
+    /// The bar down the left side, and where it and its buttons are.
+    side_bar: Vec<toolbar::Button>,
+    side_bar_rect: Rect,
+    side_bar_hits: Vec<(usize, Rect)>,
     tbar_rect: Rect,
     /// Bar buttons as drawn last frame (index, rect): where a dropped file lands.
     tbar_hits: Vec<(usize, Rect)>,
@@ -534,6 +659,10 @@ struct App {
     cmd_caret: Option<usize>,
     /// Ctrl+Q: (panel side the preview covers, the extension that shows it and its view).
     qv: Option<(usize, Option<ViewOf>)>,
+    /// Ctrl+Shift+Q: the same in a window of its own.
+    quick: Option<QuickWindow>,
+    /// The folder tree both panels share.
+    shared_tree: Option<tree::Tree>,
     /// What the quick view shows from inside an archive.
     peek: peek::Peek,
     keymap: Vec<Vec<keys::Combo>>,
@@ -559,6 +688,8 @@ struct App {
     tree: Option<tree::Tree>,
     mrename: Option<multirename::MultiRename>,
     clip_req: Option<ClipReq>,
+    /// Text for the clipboard, set with the next frame.
+    clip_text: Option<String>,
     /// Explorer context menu waiting for the frame (it needs the window handle).
     /// Items asked a context menu for; built in the next frame (needs the window).
     shell_menu: Option<Vec<PathBuf>>,
@@ -610,7 +741,10 @@ impl App {
             langs: i18n::available(),
             styles: theme::available(),
             icons: icons::Icons::new(&settings.style),
-            tbar: toolbar::load(),
+            tbar: toolbar::load(false),
+            side_bar: toolbar::load(true),
+            side_bar_rect: Rect::NOTHING,
+            side_bar_hits: Vec::new(),
             tbar_rect: Rect::NOTHING,
             tbar_hits: Vec::new(),
             tbar_icons: Default::default(),
@@ -636,6 +770,8 @@ impl App {
             cmdline: String::new(),
             cmd_caret: None,
             qv: None,
+            quick: None,
+            shared_tree: None,
             peek: Default::default(),
             jobs: jobs::Jobs::default(),
             summary: None,
@@ -651,6 +787,7 @@ impl App {
             tree: None,
             mrename: None,
             clip_req: None,
+            clip_text: None,
             shell_menu: None,
             ctx: None,
             pop: None,
@@ -663,13 +800,32 @@ impl App {
         for i in 0..2 {
             let f = app.settings.fields[i].clone();
             app.panels[i].set_fields(f);
+            app.panels[i].restore(&app.settings.tabs[i], &app.settings.dir_history[i]);
         }
-        app.share_views();
+        app.show_trees();
+        for p in &mut app.panels {
+            p.set_colors(&app.settings);
+        }
         app
+    }
+
+    /// The marked items, or the one under the cursor, unless they are on a server.
+    fn local_targets(&self) -> Vec<PathBuf> {
+        self.panels[self.active].targets().into_iter().filter(|p| !remote::is_remote(p)).collect()
     }
 
     fn act(&mut self) -> &mut Panel {
         &mut self.panels[self.active]
+    }
+
+    /// Opens the trees the settings ask for.
+    fn show_trees(&mut self) {
+        let made = |p: &Panel| tree::Tree::new(&p.path, &self.roots, p.show_hidden);
+        self.shared_tree = (self.settings.trees == 1).then(|| made(&self.panels[self.active]));
+        let own = self.panels.each_ref().map(|p| (self.settings.trees == 2).then(|| made(p)));
+        for (p, t) in self.panels.iter_mut().zip(own) {
+            p.tree = t;
+        }
     }
 
     fn close_side(&mut self, i: usize) {
@@ -716,6 +872,12 @@ impl App {
             plugin::Outcome::View(file) => self.view_file(&file),
             plugin::Outcome::List(files) => self.act().feed(files),
             plugin::Outcome::Job { label, open, work } => self.jobs.add(JobKind::Copy, label, open, move |p| work(p)),
+            plugin::Outcome::Sync { label, copies, trash, prune, then } => self.jobs.add(JobKind::Copy, label, None, ops::sync(copies, trash, prune, then)),
+            plugin::Outcome::Command { id, selected } => {
+                if let Some((_, Cmd::Plugin(pi, ci))) = Self::command(id) {
+                    self.run_plugin_on(pi, ci, &selected);
+                }
+            }
             plugin::Outcome::Power(p) => self.power = Some(p),
         }
     }
@@ -824,13 +986,6 @@ impl App {
         }
     }
 
-    /// Saved views, for both panels' header menus.
-    fn share_views(&mut self) {
-        for p in &mut self.panels {
-            p.views = self.settings.views.clone();
-        }
-    }
-
     fn open_modal(&mut self, m: Modal) {
         // Every file operation saves the selection for Num /.
         if matches!(m, Modal::Transfer { .. } | Modal::Delete { .. } | Modal::Pack { .. }) {
@@ -891,6 +1046,10 @@ impl App {
     /// Archive files among the active panel's targets.
     fn target_archives(&self) -> Vec<PathBuf> {
         self.panels[self.active].targets().into_iter().filter(|p| p.is_file() && archive::is_archive(p)).collect()
+    }
+
+    fn keys_of(&self, id: &str) -> &[keys::Combo] {
+        ACTIONS.iter().position(|a| a.0 == id).map_or(&[], |i| &self.keymap[i])
     }
 
     fn handle_keys(&mut self, inp: &Input) -> Option<Cmd> {
@@ -1047,7 +1206,7 @@ impl App {
         let arrows = m.shift || self.panels[self.active].hstep().is_none();
         let set = |me: &mut Self, at: usize| me.cmd_caret = Some(at).filter(|&n| n < me.cmdline.len());
         match &k.key {
-            Key::Named(NamedKey::Enter) if !m.ctrl && !m.alt => self.run_cmdline(),
+            Key::Named(NamedKey::Enter) if !m.ctrl && !m.alt => self.run_cmdline(m.shift),
             Key::Named(NamedKey::Escape) => self.cmd_set(String::new()),
             Key::Named(NamedKey::Backspace) if !m.ctrl => {
                 self.cmdline.replace_range(prev..c, "");
@@ -1100,7 +1259,7 @@ impl App {
                 }
                 self.jobs.add(JobKind::Copy, name, Some(remote::temp_path(&path)), remote::fetch(path));
             }
-            Cmd::Mkdir | Cmd::Rename if in_arc => self.message = Some(tr("err_in_archive").into()),
+            Cmd::Mkdir | Cmd::Rename | Cmd::Attributes | Cmd::Shortcut | Cmd::Comment if in_arc => self.message = Some(tr("err_in_archive").into()),
             Cmd::View => self.view_current(),
             Cmd::QuickView => {
                 self.qv = match self.qv.take() {
@@ -1266,13 +1425,15 @@ impl App {
             Cmd::NewTab => self.act().new_tab(),
             Cmd::CloseTab => {
                 let p = self.act();
-                // close_tab is a no-op with a single tab.
-                let i = p.tab_index();
-                p.close_tab(i);
+                p.close_tab(p.tabs.at());
             }
             Cmd::MarkAll => self.act().mark_all(true),
             Cmd::UnmarkAll => self.act().mark_all(false),
             Cmd::InvertMarks => self.act().invert_marks(),
+            Cmd::Compare(hide) => {
+                let [a, b] = &mut self.panels;
+                panel::compare(a, b, hide);
+            }
             Cmd::Sort(k) => self.act().set_sort(k),
             Cmd::Quit => self.request_quit(),
             Cmd::Open => self.open_current(),
@@ -1321,9 +1482,73 @@ impl App {
             Cmd::Full => self.act().set_view(View::Full),
             Cmd::Thumbs => self.act().set_view(View::Thumbs),
             Cmd::CustomColumn(pi) => self.act().set_view(View::Custom(pi)),
+            Cmd::Columns => self.open_modal(Modal::Columns { side: self.active, query: String::new(), sel: 0, rows: Vec::new(), made: None }),
+            Cmd::SavedView(i) => {
+                if let Some(v) = self.settings.views.get(i).cloned() {
+                    self.show_saved(&v);
+                }
+            }
+            Cmd::SaveView => self.open_modal(Modal::SaveView { name: String::new() }),
+            Cmd::DropView(i) => {
+                if i < self.settings.views.len() {
+                    self.settings.views.remove(i);
+                    self.settings.save();
+                }
+            }
             Cmd::TreePanel => {
                 let roots = self.roots.clone();
                 self.act().toggle_tree(&roots);
+            }
+            Cmd::Trees => {
+                self.settings.trees = (self.settings.trees + 1) % 3;
+                self.settings.save();
+                self.show_trees();
+            }
+            Cmd::SideBar => {
+                self.settings.side_bar ^= true;
+                self.settings.save();
+            }
+            Cmd::Stacked => {
+                self.settings.stacked ^= true;
+                self.settings.save();
+            }
+            Cmd::QuickWindow => {
+                self.quick = match self.quick.take() {
+                    Some(_) => None,
+                    None => Some(QuickWindow::default()),
+                };
+            }
+            Cmd::OnlyMarked => self.act().only_marked(),
+            Cmd::Attributes => {
+                let sources = self.local_targets();
+                if !sources.is_empty() {
+                    self.open_modal(Modal::Attributes(attrs::Form::new(sources)));
+                }
+            }
+            Cmd::Shortcut => {
+                let dir = self.panels[self.active ^ 1].path.clone();
+                for s in self.local_targets() {
+                    if let Err(e) = shortcut::create(&s, &dir) {
+                        self.message = Some(trf("err_create", &[&e.to_string()]));
+                        break;
+                    }
+                }
+                self.panels[self.active ^ 1].refresh();
+            }
+            Cmd::Comment => {
+                let path = self.act().current().filter(|e| !e.is_parent && !remote::is_remote(&e.path)).map(|e| e.path.clone());
+                if let Some(path) = path {
+                    self.open_modal(Modal::Comment { text: comments::get(&path), path });
+                }
+            }
+            Cmd::Comments => {
+                let p = self.act();
+                let mut f = p.fields.clone();
+                f.retain(|k| k != comments::FIELD);
+                if f.len() == p.fields.len() {
+                    f.insert(0, comments::FIELD.into());
+                }
+                p.set_fields(f);
             }
             Cmd::Properties => {
                 let p = &self.panels[self.active];
@@ -1375,13 +1600,14 @@ impl App {
             Cmd::Hotlist => {
                 let side = self.active;
                 let cur = self.panels[side].path.clone();
-                let mut items: Vec<(String, PickAct)> = self.settings.hotlist.iter().map(|h| (h.clone(), PickAct::Go(side, PathBuf::from(h)))).collect();
+                let mut items = hotlist::items(&self.settings.hotlist, "", side);
                 let here = cur.to_string_lossy().into_owned();
-                if self.settings.hotlist.contains(&here) {
+                if self.settings.hotlist.iter().any(|h| h.path == here) {
                     items.push((trf("hot_remove", &[&here]), PickAct::HotRemove(cur)));
                 } else {
                     items.push((trf("hot_add", &[&here]), PickAct::HotAdd(cur)));
                 }
+                items.push((tr("hot_edit").into(), PickAct::HotEdit));
                 self.open_modal(Modal::Pick { title: tr("hotlist").into(), items, sel: 0, letters: false });
             }
             Cmd::Target => {
@@ -1426,7 +1652,7 @@ impl App {
                 let p = self.act().path.clone();
                 self.act().open_tab(p, false);
             }
-            Cmd::CloseOtherTabs => self.act().close_other_tabs(),
+            Cmd::CloseOtherTabs => self.act().tabs.close_others(),
             Cmd::CycleTab(d) => self.act().cycle_tab(d),
             Cmd::TabUnder(other) => {
                 let p = &self.panels[self.active];
@@ -1436,13 +1662,32 @@ impl App {
             }
             Cmd::TabList => {
                 let side = self.active;
-                let items = self.panels[side].tabs().iter().enumerate().map(|(i, t)| (t.to_string_lossy().into_owned(), PickAct::Tab(side, i))).collect();
-                self.open_modal(Modal::Pick { title: tr("tab_list").into(), items, sel: self.panels[side].tab_index(), letters: false });
+                let items = self.panels[side].tabs.list().iter().enumerate().map(|(i, t)| (t.path.to_string_lossy().into_owned(), PickAct::Tab(side, i))).collect();
+                self.open_modal(Modal::Pick { title: tr("tab_list").into(), items, sel: self.panels[side].tabs.at(), letters: false });
             }
             Cmd::ClipCopy | Cmd::ClipCut => {
                 let t = self.act().targets();
                 if !t.is_empty() && !in_arc {
                     self.clip_req = Some(ClipReq::Set(t, cmd == Cmd::ClipCut));
+                }
+            }
+            Cmd::CopyText(what) => {
+                let t = self.panels[self.active].text_of(what);
+                if !t.is_empty() {
+                    self.clip_text = Some(t);
+                    if let Some(rp) = &self.repaint {
+                        rp.request();
+                    }
+                }
+            }
+            Cmd::RunStay => {
+                let p = &self.panels[self.active];
+                match p.current().filter(|e| !e.is_dir && !remote::is_remote(&e.path) && p.arc.is_none()) {
+                    Some(e) => {
+                        let (line, dir) = (format!("\"{}\"", e.path.display()), p.path.clone());
+                        self.report(util::run_shell(&line, &dir, true));
+                    }
+                    None => self.open_current(),
                 }
             }
             Cmd::ClipPaste => self.clip_req = Some(ClipReq::Paste),
@@ -1532,73 +1777,133 @@ impl App {
             PickAct::Run(c) => self.run_cmd(c),
             PickAct::SetCmd(s) => self.cmd_set(s),
             PickAct::Tab(side, i) => self.panels[side].select_tab(i),
+            PickAct::TabDo(side, i, op) => self.tab_op(side, i, op),
             PickAct::HotAdd(p) => {
-                self.settings.hotlist.push(p.to_string_lossy().into_owned());
+                self.settings.hotlist.push(hotlist::Hot { path: p.to_string_lossy().into_owned(), ..Default::default() });
                 self.settings.save();
             }
             PickAct::HotRemove(p) => {
                 let s = p.to_string_lossy().into_owned();
-                self.settings.hotlist.retain(|h| *h != s);
+                self.settings.hotlist.retain(|h| h.path != s);
                 self.settings.save();
             }
-            PickAct::Bar(i, op) => self.bar_op(i, op),
+            PickAct::HotMenu(menu) => {
+                let items = hotlist::items(&self.settings.hotlist, &menu, self.active);
+                self.open_modal(Modal::Pick { title: menu, items, sel: 0, letters: false });
+            }
+            PickAct::HotEdit => {
+                let list = self.settings.hotlist.clone();
+                self.open_modal(Modal::Hotlist { list, sel: 0 });
+            }
+            PickAct::Bar(side, i, op) => self.bar_op(side, i, op),
+            PickAct::Pin(side, id) => self.pin(side, &id),
         }
     }
 
-    /// An enabled viewer extension lists this extension (lower case).
-    fn viewable(&self, ext: &str) -> bool {
-        plugin::picture(ext)
+    /// Right click on a tab.
+    fn tab_menu(&mut self, side: usize, i: usize) {
+        use tabs::Lock;
+        let t = &self.panels[side].tabs;
+        let Some(tab) = t.list().get(i) else { return };
+        let item = |label: String, op: TabOp| Some((label, PickAct::TabDo(side, i, op)));
+        let lock = |l: Lock, key: &'static str| if tab.lock == l { item(tr("tab_unlock").into(), TabOp::Lock(Lock::Free)) } else { item(tr(key).into(), TabOp::Lock(l)) };
+        let mut items = vec![
+            item(tr("tab_copy").into(), TabOp::Copy),
+            item(tr("tab_other").into(), TabOp::Other),
+            item(tr("tab_rename").into(), TabOp::Rename),
+            None,
+            lock(Lock::Fixed, "tab_lock"),
+            lock(Lock::Home, "tab_lock_home"),
+        ];
+        if t.list().len() > 1 {
+            items.push(None);
+            if tab.lock == Lock::Free {
+                items.push(item(tr("close_tab").into(), TabOp::Close));
+            }
+            items.push(item(tr("close_other_tabs").into(), TabOp::CloseOthers));
+            items.push(item(tr("tab_close_same").into(), TabOp::CloseSame));
+        }
+        if !t.closed().is_empty() {
+            items.push(None);
+            items.extend(t.closed().iter().enumerate().map(|(k, c)| item(trf("tab_reopen", &[&c.path.to_string_lossy()]), TabOp::Reopen(k))));
+        }
+        self.pop = Some(PopMenu { items, open_at: self.pointer });
     }
 
-    /// Preferences name a program for such files.
-    fn external_viewer(&self, ext: &str) -> bool {
-        self.settings.viewer_use_external && !self.settings.viewer_path.trim().is_empty() && plugin::image(ext)
+    fn tab_op(&mut self, side: usize, i: usize, op: TabOp) {
+        let p = &mut self.panels[side];
+        let Some(path) = p.tabs.list().get(i).map(|t| t.path.clone()) else { return };
+        match op {
+            TabOp::Copy => p.open_tab(path, true),
+            TabOp::Other => self.panels[side ^ 1].open_tab(path, true),
+            TabOp::Rename => {
+                let name = p.tabs.list()[i].name.clone();
+                self.open_modal(Modal::TabName { side, tab: i, name });
+            }
+            TabOp::Lock(l) => p.tabs.lock(i, l),
+            TabOp::Close => p.close_tab(i),
+            TabOp::CloseOthers => {
+                p.select_tab(i);
+                p.tabs.close_others();
+            }
+            TabOp::CloseSame => p.tabs.close_same(),
+            TabOp::Reopen(k) => p.reopen_tab(k),
+        }
+    }
+
+    /// The program F3 starts for a file, with its parameters; None: the quick view shows it.
+    /// An empty one: the OS default application.
+    fn view_program(&self, kind: Option<ViewKind>, ext: &str) -> Option<(&str, &str)> {
+        let s = &self.settings;
+        let (prog, args) = match kind {
+            Some(ViewKind::Picture) if s.viewer_use_external && plugin::image(ext) => (&s.viewer_path, &s.viewer_args),
+            Some(ViewKind::Picture) => return None,
+            Some(ViewKind::Text) => (&s.text_path, &s.text_args),
+            _ if VIDEOS.contains(&ext.to_lowercase().as_str()) => (&s.video_path, &s.video_args),
+            _ => (&s.text_path, &s.text_args),
+        };
+        let inside = matches!(kind, Some(ViewKind::Picture | ViewKind::Text));
+        (!inside || !prog.trim().is_empty()).then_some((prog.trim(), args))
     }
 
     /// F3 in an archive: the quick view for what it can show there, else the same as Enter.
     fn view_in_archive(&mut self) {
-        let shows = self.act().current().filter(|e| !e.is_dir && peek::fits(e.size)).map(|e| e.ext().to_string());
-        if !shows.is_some_and(|x| self.viewable(&x) && !self.external_viewer(&x)) {
+        let p = &self.panels[self.active];
+        let shows = p.current().is_some_and(|e| !e.is_dir && peek::fits(e.size) && self.view_program(plugin::view_kind(&e.name, None), e.ext()).is_none());
+        if !shows {
             self.open_current();
         } else if self.qv.is_none() {
             self.qv = Some((self.active ^ 1, None));
         }
     }
 
-    /// F3: images go to the external viewer from Preferences, if there is one, other
-    /// viewable files to the built-in quick view; anything else opens in the OS default application.
+    /// F3: a program from Preferences, if there is one for such files, else the built-in quick
+    /// view; what that does not show opens in the OS default application.
     fn view_current(&mut self) {
         let p = &self.panels[self.active];
         let Some(e) = p.current().filter(|e| !e.is_dir) else { return };
-        let (file, ext) = (e.path.clone(), e.ext().to_string());
-        self.view(&file, &ext);
+        let (file, name, ext) = (e.path.clone(), e.name.clone(), e.ext().to_string());
+        self.view(&file, &name, &ext);
     }
 
     /// F3 on `file`: the quick view follows the cursor, so the panel goes there.
     fn view_file(&mut self, file: &Path) {
         let (Some(dir), Some(name)) = (file.parent(), file.file_name()) else { return };
-        let ext = file.extension().unwrap_or_default().to_string_lossy().into_owned();
-        if self.act().load(dir, Some(&name.to_string_lossy())).is_ok() {
-            self.view(file, &ext);
+        let (name, ext) = (name.to_string_lossy(), file.extension().unwrap_or_default().to_string_lossy());
+        if self.act().load(dir, Some(&name)).is_ok() {
+            self.view(file, &name, &ext);
         }
     }
 
-    fn view(&mut self, file: &Path, ext: &str) {
-        let p = &self.panels[self.active];
-        if !self.viewable(ext) {
-            // Video player / text viewer from Preferences, else the OS default.
-            let s = &self.settings;
-            let (prog, args) = if VIDEOS.contains(&ext.to_lowercase().as_str()) { (&s.video_path, &s.video_args) } else { (&s.text_path, &s.text_args) };
-            let r = if prog.trim().is_empty() { util::open_system(file) } else { extensions::run_program(prog, args, file, &p.path, &self.panels[self.active ^ 1].path, &[]) };
-            self.report(r);
-            return;
-        }
-        if self.external_viewer(ext) {
-            let s = &self.settings;
-            let r = extensions::run_program(&s.viewer_path, &s.viewer_args, file, &p.path, &self.panels[self.active ^ 1].path, &[]);
-            self.report(r);
-        } else if self.qv.is_none() {
-            self.qv = Some((self.active ^ 1, None));
+    fn view(&mut self, file: &Path, name: &str, ext: &str) {
+        let (dir, other) = (&self.panels[self.active].path, &self.panels[self.active ^ 1].path);
+        match self.view_program(plugin::view_kind(name, Some(file)), ext) {
+            Some((prog, args)) => {
+                let r = if prog.is_empty() { util::open_system(file) } else { extensions::run_program(prog, args, file, dir, other, &[]) };
+                self.report(r);
+            }
+            None if self.qv.is_none() => self.qv = Some((self.active ^ 1, None)),
+            None => {}
         }
     }
 
@@ -1650,11 +1955,11 @@ impl App {
         // Within a result list the files come from elsewhere, but it is still the same panel.
         let target = self.drop_at(at).filter(|(side, dest, _)| (*side != from || *dest != self.panels[from].path) && !not_there(paths, dest).is_empty());
         // Real files onto the button bar: buttons (or a button's program / folder).
-        let on_bar = at.filter(|p| self.tbar_rect.contains(*p) && self.panels[from].arc.is_none() && !remote::is_remote(&self.panels[from].path));
+        let on_bar = at.filter(|p| self.bar_under(*p).is_some() && self.panels[from].arc.is_none() && !remote::is_remote(&self.panels[from].path));
         if down {
             let what = if n == 1 { paths[0].file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default() } else { trf("n_items", &[&n.to_string()]) };
             let (label, rect) = match on_bar {
-                Some(p) => (self.bar_drop_label(p), Some(self.tbar_hits.iter().find(|(_, r)| r.contains(p)).map_or(self.tbar_rect, |(_, r)| *r))),
+                Some(p) => (self.bar_drop_label(p), self.bar_under(p)),
                 None if target.is_none() => (what, None),
                 None => (format!("{} {what}", if shift { tr("move") } else { tr("copy") }), target.as_ref().map(|t| t.2)),
             };
@@ -1732,7 +2037,7 @@ impl App {
                                 pick = Some(act.clone());
                             }
                         }
-                        None => drop(ui.separator()),
+                        None => gfx::menu_line(ui),
                     }
                 }
                 pick
@@ -1786,7 +2091,7 @@ impl App {
                 if ui.menu_item(tr("bar_add"), "").clicked {
                     pick = Some(CtxPick::AddToBar);
                 }
-                ui.separator();
+                gfx::menu_line(ui);
                 for (label, pi, ci) in ext {
                     if ui.menu_item(label, "").clicked {
                         pick = Some(CtxPick::Ext(*pi, *ci));
@@ -1794,7 +2099,7 @@ impl App {
                 }
                 if let Some(s) = shell {
                     if !ext.is_empty() && !s.items.is_empty() {
-                        ui.separator();
+                        gfx::menu_line(ui);
                     }
                     shell_items(ui, &s.items, &mut pick, true);
                 }
@@ -1808,7 +2113,7 @@ impl App {
                 let m = self.ctx.take().unwrap();
                 match pick {
                     CtxPick::Ext(pi, ci) => self.run_plugin_on(pi, ci, &m.targets),
-                    CtxPick::AddToBar => self.bar_add(&m.targets),
+                    CtxPick::AddToBar => self.bar_add(false, &m.targets),
                     CtxPick::Shell(id) => match m.shell.as_ref().map(|s| s.invoke(id)) {
                         Some(Ok(true)) => self.panels.iter_mut().for_each(Panel::refresh),
                         Some(Err(e)) => self.message = Some(trf("err_shell_menu", &[&e])),
@@ -1833,7 +2138,7 @@ impl App {
     }
 
     fn dropped(&mut self, at: Option<Pos>, dropped: Vec<PathBuf>) {
-        if let Some(p) = at.filter(|p| self.tbar_rect.contains(*p)) {
+        if let Some(p) = at.filter(|p| self.bar_under(*p).is_some()) {
             self.bar_drop(p, dropped);
             return;
         }
@@ -1874,7 +2179,8 @@ impl App {
     }
 
     /// Command line: `cd <dir>` navigates the active panel, anything else runs in the shell.
-    fn run_cmdline(&mut self) {
+    /// `stay`: the command's window remains open.
+    fn run_cmdline(&mut self, stay: bool) {
         let line = std::mem::take(&mut self.cmdline);
         self.cmd_caret = None;
         let line = line.trim();
@@ -1888,7 +2194,7 @@ impl App {
         settings::remember(&mut self.settings.cmd_history, line, 50);
         self.settings.save();
         let dir = self.act().path.clone();
-        let r = util::run_shell(line, &dir);
+        let r = util::run_shell(line, &dir, stay);
         self.report(r);
     }
 
@@ -2007,6 +2313,10 @@ impl App {
                 self.settings.save();
                 self.act().set_filter(Filter::Mask(mask));
             }
+            Modal::BarImport { side, path } => {
+                let path = self.resolve(&path);
+                self.bar_import(side, &path);
+            }
             Modal::SelFile { save, path } => {
                 let path = self.resolve(&path);
                 if save {
@@ -2098,6 +2408,7 @@ impl App {
                 }
                 match std::fs::rename(&from, &to) {
                     Ok(()) => {
+                        comments::renamed(&[(from, to)]);
                         let dir = self.act().path.clone();
                         let _ = self.act().load(&dir, Some(name));
                         let other = &mut self.panels[self.active ^ 1];
@@ -2113,14 +2424,23 @@ impl App {
                 let _ = self.act().load(&p, None);
             }
             Modal::Quit { .. } => self.quit = true,
-            Modal::SaveView { side, name } => {
+            Modal::TabName { side, tab, name } => self.panels[side].tabs.rename(tab, &name),
+            Modal::Attributes(form) => self.jobs.add(JobKind::Attributes, job_label(&form.sources), None, form.job()),
+            Modal::Comment { path, text } => {
+                if let Err(e) = comments::set(&path, &text) {
+                    self.message = Some(trf("err_create", &[&e.to_string()]));
+                }
+                self.panels.iter_mut().for_each(Panel::reread_fields);
+            }
+            Modal::SaveView { name } => {
                 let name = name.trim().replace('|', "/");
                 if !name.is_empty() {
-                    let f = self.panels[side].fields.clone();
-                    self.settings.views.retain(|v| v.0 != name);
-                    self.settings.views.push((name, f));
+                    let v = self.view_now(name);
+                    match self.settings.views.iter_mut().find(|o| o.name == v.name) {
+                        Some(old) => *old = v,
+                        None => self.settings.views.push(v),
+                    }
                     self.settings.save();
-                    self.share_views();
                 }
             }
             Modal::Vault { pw, .. } => {
@@ -2128,13 +2448,19 @@ impl App {
                     self.open_modal(Modal::Vault { pw: String::new(), err });
                 }
             }
-            Modal::BarButton { at, new, b } => {
+            Modal::BarButton { side, at, new, b } => {
+                let bar = self.bar(side);
                 if new {
-                    self.tbar.insert(at.min(self.tbar.len()), b);
-                } else if let Some(slot) = self.tbar.get_mut(at) {
+                    bar.insert(at.min(bar.len()), b);
+                } else if let Some(slot) = bar.get_mut(at) {
                     *slot = b;
                 }
-                toolbar::save(&self.tbar);
+                toolbar::save(side, bar);
+            }
+            Modal::Hotlist { mut list, .. } => {
+                list.retain(|h| !h.path.trim().is_empty());
+                self.settings.hotlist = list;
+                self.settings.save();
             }
             Modal::SelectGroup { on, dirs, mask } => {
                 settings::remember(&mut self.settings.mask_history, &mask, 20);
@@ -2150,7 +2476,8 @@ impl App {
             Modal::Transfer { sources, .. } => transfer_title(sources, &self.panels),
             Modal::Pack { sources, .. } => summary(sources),
             Modal::Unpack { archives, .. } => summary(archives),
-            Modal::Rename { from, .. } | Modal::CopySame { from, .. } => summary(std::slice::from_ref(from)),
+            Modal::Rename { from, .. } | Modal::CopySame { from, .. } | Modal::Comment { path: from, .. } => summary(std::slice::from_ref(from)),
+            Modal::Attributes(f) => summary(&f.sources),
             _ => return (self.modal_name().to_string(), None),
         };
         let full = format!("{}: {about}", self.modal_name());
@@ -2160,7 +2487,7 @@ impl App {
 
     fn modal_width(&self) -> f32 {
         match self.modal {
-            Modal::Pack { .. } | Modal::Unpack { .. } | Modal::BarButton { .. } => 640.0,
+            Modal::Pack { .. } | Modal::Unpack { .. } | Modal::BarButton { .. } | Modal::Hotlist { .. } => 640.0,
             Modal::Columns { .. } => 520.0,
             _ => 460.0,
         }
@@ -2179,6 +2506,7 @@ impl App {
             Modal::Filter { .. } => tr("filter_custom"),
             Modal::SelFile { save: true, .. } => tr("save_selection"),
             Modal::SelFile { .. } => tr("load_selection"),
+            Modal::BarImport { .. } => tr("bar_import"),
             Modal::Pick { title, .. } => title,
             Modal::Rename { .. } => tr("rename"),
             Modal::GoTo { .. } => tr("go_to"),
@@ -2188,9 +2516,13 @@ impl App {
             Modal::Unpack { .. } => tr("unpack"),
             Modal::Password { .. } => tr("password"),
             Modal::BarButton { .. } => tr("bar_properties"),
+            Modal::Hotlist { .. } => tr("hotlist"),
             Modal::Quit { .. } => tr("quit"),
             Modal::Vault { .. } => tr("vault_unlock_title"),
             Modal::SaveView { .. } => tr("col_save_view"),
+            Modal::TabName { .. } => tr("tab_rename"),
+            Modal::Attributes(_) => tr("attributes"),
+            Modal::Comment { .. } => tr("comment"),
             Modal::Columns { .. } => tr("col_settings"),
         }
     }
@@ -2296,7 +2628,7 @@ impl App {
                 Modal::CopySame { name, .. } | Modal::Rename { name, .. } => look::field(ui, tr("new_name"), |ui| field(ui, name, "name", false)),
                 Modal::NewFile { name } => look::field(ui, tr("file_name"), |ui| field(ui, name, "name", false)),
                 Modal::Filter { mask } | Modal::SelectGroup { mask, .. } => look::field(ui, tr("mask"), |ui| field_h(ui, mask, "mask", false, masks)),
-                Modal::SelFile { path, .. } => look::field(ui, tr("file_name"), |ui| field(ui, path, "path", false)),
+                Modal::SelFile { path, .. } | Modal::BarImport { path, .. } => look::field(ui, tr("file_name"), |ui| field(ui, path, "path", false)),
                 Modal::Pick { .. } | Modal::Columns { .. } => {}
                 Modal::GoTo { path } => look::field(ui, tr("folder"), |ui| field(ui, path, "path", false)),
                 Modal::Pack { sources, dir, name, format, level, password, move_files, vol } => {
@@ -2385,6 +2717,41 @@ impl App {
                     let name = panels[*side].path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
                     look::field(ui, &trf("password_for", &[&name]), |ui| field(ui, pw, "pw", true));
                 }
+                Modal::Attributes(f) => {
+                    for row in 0..f.bits.len().div_ceil(2) {
+                        pair(ui, &mut |ui, i| {
+                            let k = row * 2 + i;
+                            let Some(v) = f.bits.get_mut(k) else { return };
+                            let name = |v: Option<bool>| tr(match v {
+                                None => "mr_case_keep",
+                                Some(true) => "attr_on",
+                                Some(false) => "verify_off",
+                            });
+                            look::field(ui, &attrs::label(k), |ui| {
+                                let w = ui.available_width();
+                                ui.combo_box(&format!("modal_attr{k}"), name(*v), w, |ui| {
+                                    for o in [None, Some(true), Some(false)] {
+                                        ui.selectable_value(v, o, name(o));
+                                    }
+                                });
+                            });
+                        });
+                    }
+                    look::field(ui, tr("modified"), |ui| {
+                        ui.right_to_left(|ui| {
+                            if ui.button(tr("attr_now")).clicked {
+                                f.date = attrs::now();
+                            }
+                            let w = ui.available_width();
+                            TextEdit::new(&mut f.date).id(ui.make_id("modal_date")).hint("2026-12-31 23:59:59").width(w).show(ui);
+                        });
+                    });
+                    if f.sources.iter().any(|s| s.is_dir()) {
+                        ui.checkbox(&mut f.deep, tr("attr_deep"));
+                    }
+                }
+                Modal::Comment { text, .. } => look::field(ui, tr("comment"), |ui| field(ui, text, "comment", false)),
+                Modal::TabName { name, .. } => look::field(ui, tr("name"), |ui| field(ui, name, "tab_name", false)),
                 Modal::SaveView { name, .. } => look::field(ui, tr("name"), |ui| field(ui, name, "view_name", false)),
                 Modal::Vault { pw, err } => {
                     look::field(ui, tr("vault_unlock_text"), |ui| field(ui, pw, "vault_pw", true));
@@ -2398,6 +2765,7 @@ impl App {
                         ui.label_wrapped(w);
                     }
                 }
+                Modal::Hotlist { list, sel } => hotlist::ui(ui, list, sel),
                 Modal::BarButton { b, .. } => {
                     let line = |ui: &mut Ui, label: &str, s: &mut String, salt: &str, hint: &str| {
                         look::field(ui, label, |ui| {
@@ -2463,7 +2831,9 @@ impl App {
                     Modal::Unpack { .. } => tr("unpack"),
                     _ => tr("ok"),
                 };
-                ok |= look::main_button(ui, ok_label, true).clicked;
+                let ready = if let Modal::Attributes(f) = &self.modal { f.ready() } else { true };
+                ok |= look::main_button(ui, ok_label, ready).clicked;
+                ok &= ready;
                 cancel |= ui.button(tr("cancel")).clicked;
             });
         });
@@ -2848,6 +3218,7 @@ impl App {
             p.left_mode = s.left_button;
             p.space_moves = s.space_moves;
             p.dirs_first = s.dirs_first;
+            p.set_colors(s);
             // Reload: hidden filter, sort order and display strings are baked in at load.
             p.refresh();
         }
@@ -3011,6 +3382,7 @@ impl App {
                             ui.form_row(tr("show_hidden"), LW, |ui| changed |= ui.checkbox(&mut s.show_hidden, "").changed);
                             ui.form_row(tr("dirs_first"), LW, |ui| changed |= ui.checkbox(&mut s.dirs_first, "").changed);
                         });
+                        changed |= filecolor::ui(ui, s);
                     }
                     "pref_fonts" => {
                         // Scanned once, when the tab is first shown.
@@ -3349,126 +3721,139 @@ impl App {
     }
 
     fn menu_bar(&mut self, ui: &mut Ui) -> Option<Cmd> {
-        let mut cmd = None;
-        let keymap = &self.keymap;
+        let mut out = MenuOut::default();
         ui.menu_bar(|ui| {
-            let mut raw = |ui: &mut Ui, label: &str, c: Cmd| {
-                let key = ACTIONS.iter().position(|a| a.2 == c).map(|i| keys::list_label(&keymap[i])).unwrap_or_else(|| plugin_key(c));
-                if ui.menu_item(label, &key).clicked {
-                    cmd = Some(c);
-                }
-            };
-            // Menu entries name their command (`command.<id>`), like buttons and keys.
-            let mut item = |ui: &mut Ui, e: Option<(String, Cmd)>| {
-                if let Some((label, c)) = e {
-                    raw(ui, &label, c);
-                }
-            };
-            // File: create, open, archives, settings, quit. Edit: what changes files.
-            ui.menu_button(tr("m_files"), |ui| {
-                item(ui, App::command("new_file"));
-                item(ui, App::command("mkdir"));
-                ui.separator();
-                item(ui, App::command("view"));
-                item(ui, App::command("edit"));
-                item(ui, App::command("properties"));
-                ui.separator();
-                item(ui, App::command("pack"));
-                item(ui, App::command("pack_move"));
-                item(ui, App::command("unpack"));
-                item(ui, App::command("test"));
-                ui.separator();
-                item(ui, App::command("prefs"));
-                ui.separator();
-                item(ui, App::command("quit"));
-            });
-            ui.menu_button(tr("m_edit"), |ui| {
-                item(ui, App::command("copy"));
-                item(ui, App::command("copy_same"));
-                item(ui, App::command("move"));
-                item(ui, App::command("rename"));
-                item(ui, App::command("multi_rename"));
-                ui.separator();
-                item(ui, App::command("delete"));
-                item(ui, App::command("delete_alt"));
-                ui.separator();
-                item(ui, App::command("clip_cut"));
-                item(ui, App::command("clip_copy"));
-                item(ui, App::command("clip_paste"));
-            });
-            ui.menu_button(tr("m_mark"), |ui| {
-                item(ui, App::command("mark_all"));
-                item(ui, App::command("unmark_all"));
-                item(ui, App::command("invert_marks"));
-                ui.separator();
-                item(ui, App::command("save_selection"));
-                item(ui, App::command("load_selection"));
-                ui.separator();
-                item(ui, App::command("calc_space"));
-                item(ui, App::command("dir_sizes"));
-            });
-            ui.menu_button(tr("m_commands"), |ui| {
-                item(ui, App::command("find"));
-                item(ui, App::command("tree"));
-                item(ui, App::command("hotlist"));
-                item(ui, App::command("dir_history"));
-                item(ui, App::command("cmd_history"));
-                item(ui, App::command("branch"));
-                ui.separator();
-                item(ui, App::command("refresh"));
-                item(ui, App::command("goto"));
-                item(ui, App::command("swap"));
-                item(ui, App::command("terminal"));
-                ui.separator();
-                ui.submenu(tr("m_tabs"), |ui| {
-                    item(ui, App::command("new_tab"));
-                    item(ui, App::command("close_tab"));
-                    item(ui, App::command("tab_list"));
-                    item(ui, App::command("swap_tabs"));
-                });
-                // Each enabled extension's commands in a submenu under its name.
-                for p in plugin::all().iter().filter(|p| plugin::enabled().any(|e| e.id() == p.id())) {
-                    let cmds = p.commands();
-                    if cmds.is_empty() {
-                        continue;
-                    }
-                    ui.submenu(&p.name(), |ui| {
-                        for c in cmds.iter() {
-                            item(ui, App::command(&format!("{}.{}", p.id(), c.id)));
-                        }
-                    });
-                }
-            });
-            ui.menu_button(tr("m_show"), |ui| {
-                item(ui, App::command("brief"));
-                item(ui, App::command("full"));
-                for (pi, p) in plugin::all().iter().enumerate().filter(|(_, p)| plugin::enabled().any(|e| e.id() == p.id())) {
-                    if let Some(label) = p.column() {
-                        item(ui, Some((trf("custom_column", &[label]), Cmd::CustomColumn(pi))));
-                    }
-                }
-                item(ui, App::command("thumbs"));
-                item(ui, App::command("tree_panel"));
-                item(ui, App::command("quick_view"));
-                item(ui, App::command("toggle_hidden"));
-                ui.separator();
-                item(ui, App::command("sort_name"));
-                item(ui, App::command("sort_ext"));
-                item(ui, App::command("sort_date"));
-                item(ui, App::command("sort_size"));
-                item(ui, App::command("unsorted"));
-                ui.separator();
-                item(ui, App::command("filter_all"));
-                item(ui, App::command("filter_programs"));
-                item(ui, App::command("filter_custom"));
-                item(ui, App::command("quick_filter"));
-            });
-            ui.menu_button(tr("m_help"), |ui| {
-                item(ui, App::command("check_updates"));
-                item(ui, App::command("about"));
-            });
+            for (title, list) in &MENUS[..MENU_BAR] {
+                ui.menu_button(tr(title), |ui| self.menu_list(ui, title, list, &mut out));
+            }
         });
-        cmd
+        if let Some(c) = out.pin {
+            self.pin_menu(c);
+        }
+        out.run
+    }
+
+    /// The entries of one of `MENUS`.
+    fn menu_list(&self, ui: &mut Ui, title: &str, list: &[&str], out: &mut MenuOut) {
+        let checked = MENUS_CHECKED.contains(&title);
+        let room = if checked { gfx::TICK_ROOM } else { "" };
+        let enabled = |id: &str| plugin::enabled().any(|e| e.id() == id);
+        // A line is drawn once something follows it: entries can be missing.
+        let (line, any) = (Cell::new(false), Cell::new(false));
+        let next = |ui: &mut Ui| {
+            if line.replace(false) && any.get() {
+                gfx::menu_line(ui);
+            }
+            any.set(true);
+        };
+        for id in list {
+            match id.split_at(id.len().min(1)) {
+                ("", _) => line.set(true),
+                (">", sub) => {
+                    let Some((name, list)) = MENUS.iter().find(|m| m.0 == sub) else { continue };
+                    if list.iter().any(|id| App::command(id).is_some()) {
+                        next(ui);
+                        ui.submenu(&format!("{room}{}", tr(name)), |ui| self.menu_list(ui, name, list, out));
+                    }
+                }
+                ("*", "columns") => {
+                    for (pi, p) in plugin::all().iter().enumerate().filter(|(_, p)| enabled(p.id())) {
+                        if let Some(label) = p.column() {
+                            next(ui);
+                            self.menu_entry(ui, &trf("custom_column", &[label]), Cmd::CustomColumn(pi), checked, out);
+                        }
+                    }
+                }
+                ("*", "views") => {
+                    for (i, v) in self.settings.views.iter().enumerate() {
+                        next(ui);
+                        self.menu_entry(ui, &v.name, Cmd::SavedView(i), checked, out);
+                    }
+                }
+                ("*", "drop") => {
+                    if !self.settings.views.is_empty() {
+                        ui.submenu(&format!("{room}{}", tr("col_delete_view")), |ui| {
+                            for (i, v) in self.settings.views.iter().enumerate() {
+                                self.menu_entry(ui, &v.name, Cmd::DropView(i), false, out);
+                            }
+                        });
+                    }
+                }
+                ("*", _) => {
+                    let all = plugin::all();
+                    let of = |g: &str| all.iter().filter(|p| enabled(p.id()) && !p.commands().is_empty() && plugin::group(p.id()) == g).collect::<Vec<_>>();
+                    let mut groups: Vec<(String, String)> = GROUPS.iter().map(|(g, name)| (g.to_string(), tr(name).to_string())).collect();
+                    for g in all.iter().map(|p| plugin::group(p.id())).filter(|g| !g.is_empty()) {
+                        if !groups.iter().any(|o| o.0 == g) {
+                            groups.push((g.clone(), g));
+                        }
+                    }
+                    for (g, name) in groups {
+                        let of = of(&g);
+                        if !of.is_empty() {
+                            next(ui);
+                            ui.submenu(&name, |ui| of.iter().for_each(|p| self.menu_extension(ui, **p, out)));
+                        }
+                    }
+                    for p in of("") {
+                        next(ui);
+                        self.menu_extension(ui, *p, out);
+                    }
+                }
+                _ => {
+                    if let Some((label, c)) = App::command(id) {
+                        next(ui);
+                        self.menu_entry(ui, &label, c, checked, out);
+                    }
+                }
+            }
+        }
+    }
+
+    fn menu_extension(&self, ui: &mut Ui, p: &dyn sc_api::Plugin, out: &mut MenuOut) {
+        let cmds: Vec<_> = p.commands().iter().filter_map(|c| App::command(&format!("{}.{}", p.id(), c.id))).collect();
+        let mut entries = |ui: &mut Ui| cmds.iter().for_each(|(label, c)| self.menu_entry(ui, label, *c, false, out));
+        if cmds.len() > GROUP_INLINE {
+            ui.submenu(&p.name(), entries);
+        } else {
+            entries(ui);
+        }
+    }
+
+    fn menu_entry(&self, ui: &mut Ui, label: &str, c: Cmd, checked: bool, out: &mut MenuOut) {
+        let key = ACTIONS.iter().position(|a| a.2 == c).map(|i| keys::list_label(&self.keymap[i])).unwrap_or_else(|| plugin_key(c));
+        let r = if checked { gfx::menu_ticked(ui, label, &key, self.is_on(c)) } else { ui.menu_item(label, &key) };
+        if r.clicked {
+            out.run = Some(c);
+        } else if r.secondary_clicked {
+            out.pin = Some(c);
+        }
+    }
+
+    /// Whether what a command switches is on now.
+    fn is_on(&self, c: Cmd) -> bool {
+        let p = &self.panels[self.active];
+        match c {
+            Cmd::Full => p.view == View::Full,
+            Cmd::Brief => p.view == View::Brief,
+            Cmd::Thumbs => p.view == View::Thumbs,
+            Cmd::CustomColumn(pi) => p.view == View::Custom(pi),
+            Cmd::Comments => p.fields.iter().any(|f| f == comments::FIELD),
+            Cmd::Sort(k) => p.sort == k,
+            Cmd::FilterAll => p.filter == Filter::All,
+            Cmd::FilterPrograms => p.filter == Filter::Programs,
+            Cmd::FilterCustom => matches!(p.filter, Filter::Mask(_)),
+            Cmd::OnlyMarked => matches!(p.filter, Filter::Only(..)),
+            Cmd::QuickView => self.qv.is_some(),
+            Cmd::QuickWindow => self.quick.is_some(),
+            Cmd::TreePanel => p.tree.is_some(),
+            Cmd::Trees => self.settings.trees > 0,
+            Cmd::Stacked => self.settings.stacked,
+            Cmd::SideBar => self.settings.side_bar,
+            Cmd::ToggleHidden => self.settings.show_hidden,
+            Cmd::SavedView(i) => self.settings.views.get(i).is_some_and(|v| *v == self.view_now(v.name.clone())),
+            _ => false,
+        }
     }
 
     /// The command registry: label and command of an id (`command.` prefix optional):
@@ -3550,6 +3935,9 @@ impl App {
     }
 
     fn cmdline_ui(&mut self, ui: &mut Ui) {
+        if let Some(t) = self.clip_text.take() {
+            ui.memory().clipboard_set(&t);
+        }
         let mut run = false;
         ui.horizontal(|ui| {
             let prompt = format!("{}>", self.panels[self.active].path.display());
@@ -3567,7 +3955,7 @@ impl App {
             }
         });
         if run {
-            self.run_cmdline();
+            self.run_cmdline(ui.input().mods.shift);
         }
     }
 }
@@ -3712,9 +4100,54 @@ fn summary(sources: &[PathBuf]) -> String {
     }
 }
 
+const QUICK_WINDOW: &str = "quick_window";
+
+/// Ctrl+Shift+Q.
+#[derive(Default)]
+struct QuickWindow {
+    viewer: Option<ViewOf>,
+    /// The item it is about, and whether there is something to show of it.
+    title: String,
+    shows: bool,
+}
+
+/// Turns a quick view to the item under the cursor of `panel`; false: nothing to show.
+fn aim(viewer: &mut Option<ViewOf>, panel: &Panel, peek: &mut peek::Peek, repaint: &guirust::RepaintHandle) -> bool {
+    let now = viewer.as_ref().map(|v| v.0);
+    let item = panel.current().filter(|e| !e.is_parent);
+    let any = item.is_some_and(|e| panel.arc.is_none() || peek::worth(e.size));
+    // Where the item can be read; the inner None: not extracted yet.
+    let file = match (item, &panel.arc) {
+        (Some(e), Some(arc)) if !e.is_dir && plugin::viewer_for(&e.name, None, any, now).is_some() => match peek.at(arc, e, repaint) {
+            peek::Found::File(file) => Some(Some(file)),
+            peek::Found::Working => Some(None),
+            peek::Found::Nothing => None,
+        },
+        (e, arc) => {
+            peek.leave();
+            e.filter(|_| arc.is_none()).map(|e| Some(e.path.as_path()))
+        }
+    };
+    let found = item.zip(file).and_then(|(e, file)| match e.is_dir {
+        false => plugin::viewer_for(&e.name, file, any, now),
+        // Not in what extensions list: those are no folders of the file system.
+        true if e.path.is_absolute() && !remote::is_remote(&e.path) => plugin::folder_viewer(now),
+        true => None,
+    });
+    let shows = found.is_some();
+    if let Some((id, Some(v))) = found {
+        *viewer = Some((id, v));
+    }
+    viewer.as_mut().is_some_and(|(_, v)| {
+        v.set(file.flatten().filter(|_| shows), repaint);
+        shows && v.shows()
+    })
+}
+
 impl guirust::App for App {
     fn on_exit(&mut self) {
         self.qv = None;
+        self.quick = None;
         self.peek.close();
         // Extensions clean up (temp caches) before the window goes.
         for p in plugin::all() {
@@ -3770,12 +4203,30 @@ impl guirust::App for App {
             let close = chrome::tool_bar(f, &title);
             f.central_panel_m(guirust::Margins { left: 1.0, top: 1.0, right: 1.0, bottom: 1.0 }, |ui| self.ext_windows[i].1.ui(ui));
             chrome::outline(f);
-            if close {
+            if close && self.ext_windows[i].1.closing() {
                 self.ext_windows.remove(i);
             }
             if self.poll_panes() || close {
                 f.request_repaint();
             }
+            return;
+        }
+        if f.viewport() == QUICK_WINDOW {
+            theme::apply(&mut f.style());
+            let (title, keys) = (self.quick.as_ref().map_or(String::new(), |q| q.title.clone()), self.keys_of("quick_window"));
+            let pressed = f.input().keys.iter().any(|k| k.key == Key::Named(NamedKey::Escape) || keys::Combo::from_press(k).is_some_and(|c| keys.contains(&c)));
+            if chrome::tool_bar(f, &title) || pressed {
+                self.quick = None;
+                if let Some(h) = &self.repaint {
+                    h.request();
+                }
+            }
+            let quick = &mut self.quick;
+            f.central_panel_m(guirust::Margins { left: 1.0, top: 1.0, right: 1.0, bottom: 1.0 }, |ui| match quick {
+                Some(QuickWindow { viewer: Some((_, v)), shows: true, .. }) => v.ui(ui),
+                _ => nothing_to_show(ui),
+            });
+            chrome::outline(f);
             return;
         }
         // Preferences: own window, own title bar and frame (no OS decoration).
@@ -3801,9 +4252,15 @@ impl guirust::App for App {
             self.prefs_open = false;
             self.capture = None;
         }
-        self.ext_windows.retain(|w| !w.1.closed() && !f.viewport_closed(&w.0));
+        self.ext_windows.retain_mut(|w| !w.1.closed() && !(f.viewport_closed(&w.0) && w.1.closing()));
         for (id, v) in &self.ext_windows {
             f.show_viewport(id, guirust::ViewportOptions { title: v.title(), size: v.size(), min_size: Some((420.0, 320.0)), resizable: true, placement: if theme::l().popup_center { guirust::Placement::OverMain } else { guirust::Placement::Os }, decorations: false, modal: false, ..Default::default() });
+        }
+        if f.viewport_closed(QUICK_WINDOW) {
+            self.quick = None;
+        }
+        if self.quick.is_some() {
+            f.show_viewport(QUICK_WINDOW, guirust::ViewportOptions { title: tr("quick_view").into(), size: (760.0, 600.0), min_size: Some((320.0, 240.0)), resizable: true, decorations: false, modal: false, ..Default::default() });
         }
         if self.prefs_open {
             f.show_viewport("prefs", guirust::ViewportOptions { title: tr("preferences").into(), size: (760.0, 600.0), min_size: None, resizable: false, placement: if theme::l().popup_center { guirust::Placement::OverMain } else { guirust::Placement::Os }, decorations: false, modal: true, ..Default::default() });
@@ -3812,6 +4269,8 @@ impl guirust::App for App {
         if let Some(h) = &self.repaint {
             plugin::set_repaint(h);
         }
+        #[cfg(not(test))]
+        watch::set_active(f.input().focused);
         // An extension finished a background scan or a device came or went:
         // re-list (marks and cursor stay).
         let g = plugin::generation();
@@ -3852,6 +4311,9 @@ impl guirust::App for App {
         let idle = !f.memory().wants_keyboard() && (detached() || (matches!(self.modal, Modal::None) && self.find.is_none() && self.tree.is_none() && self.mrename.is_none()));
         if idle {
             cmd = self.handle_keys(f.input());
+        } else if self.qv.is_some() && f.input().keys.iter().filter_map(keys::Combo::from_press).any(|k| self.keys_of("quick_view").contains(&k)) {
+            // Also with the caret in the view.
+            cmd = Some(Cmd::QuickView);
         }
 
         // Every way out goes through request_quit: our close button, the OS close
@@ -3893,41 +4355,29 @@ impl guirust::App for App {
         let mut qv_shows = false;
         if let Some((side, viewer)) = &mut self.qv {
             *side = self.active ^ 1;
-            let (panel, now) = (&self.panels[self.active], viewer.as_ref().map(|v| v.0));
-            let item = panel.current().filter(|e| !e.is_parent);
-            let found = item.and_then(|e| match e.is_dir {
-                false => plugin::viewer_for(e.ext(), now),
-                // Not in archives, nor in what extensions list: those are no folders of the file system.
-                true if panel.arc.is_none() && e.path.is_absolute() && !remote::is_remote(&e.path) => plugin::folder_viewer(now),
-                true => None,
-            });
-            qv_shows = found.is_some();
-            if let Some((id, Some(v))) = found {
-                *viewer = Some((id, v));
+            qv_shows = aim(viewer, &self.panels[self.active], &mut self.peek, &f.repaint_handle());
+        }
+        if let Some(q) = &mut self.quick {
+            let panel = &self.panels[self.active];
+            let shows = aim(&mut q.viewer, panel, &mut self.peek, &f.repaint_handle());
+            let title = panel.current().filter(|e| !e.is_parent).map_or(String::new(), |e| e.name.clone());
+            // Its window draws on its own.
+            if shows != q.shows || title != q.title {
+                (q.shows, q.title) = (shows, title);
+                f.request_repaint();
+                f.repaint_handle().request();
             }
-            if let Some((_, v)) = viewer {
-                let repaint = f.repaint_handle();
-                let file = match (item.filter(|_| qv_shows), &panel.arc) {
-                    (Some(e), Some(arc)) => match self.peek.at(arc, e, &repaint) {
-                        peek::Found::File(file) => Some(file),
-                        peek::Found::Working => None,
-                        peek::Found::Nothing => {
-                            qv_shows = false;
-                            None
-                        }
-                    },
-                    (e, _) => {
-                        self.peek.leave();
-                        e.map(|e| e.path.as_path())
-                    }
-                };
-                v.set(file, &repaint);
-            }
-        } else {
+        }
+        if self.qv.is_none() && self.quick.is_none() {
             self.peek.leave();
         }
         // No bottom margin: the gap above the command line is cmdline_gap alone.
         f.central_panel_m(guirust::Margins { left: pad, top: pad, right: pad, bottom: 0.0 }, |ui| {
+            if self.settings.side_bar {
+                if let Some(x) = self.side_bar_ui(ui, lay.gap) {
+                    cmd = Some(x);
+                }
+            }
             let mut close_tab = None;
             let (panels, roots, actions, scratch, icons, active, qv, side, side_tab, settings) = (
                 &mut self.panels,
@@ -3941,10 +4391,33 @@ impl guirust::App for App {
                 &mut self.side_tab,
                 &mut self.settings,
             );
+            let (shared, bar_right) = (&mut self.shared_tree, self.side_bar_rect.right());
             let gap = lay.gap;
             ui.style_mut().spacing = vec2(gap, gap);
-            let fracs: &mut [f32] = if !side.is_empty() { &mut settings.split3 } else { &mut settings.split2 };
-            let (rects, done) = split_columns(ui, fracs, gap);
+            let mut area = ui.available_rect();
+            if settings.side_bar {
+                area.min.x = bar_right + gap;
+            }
+            if let Some(t) = shared {
+                let w = (area.width() * 0.2).clamp(140.0, 320.0).round();
+                let r = guirust::geom::Rect::from_min_size(area.min, vec2(w, area.height()));
+                area.min.x = r.right() + gap;
+                ui.painter().rect(r, lay.radius, theme::p().panel);
+                let p = &panels[active];
+                let to = t.column(ui, (r.shrink(lay.padding), 2), &p.path, roots, p.show_hidden, true);
+                actions.extend(to.map(|p| (active, PanelAction::Navigate(p))));
+            }
+            let (mut rects, mut done) = match (side.is_empty(), settings.stacked) {
+                (true, false) => split(ui, area, &mut settings.split2, gap, false),
+                (false, false) => split(ui, area, &mut settings.split3, gap, false),
+                (true, true) => (vec![area], false),
+                (false, true) => split(ui, area, &mut settings.split3[1..], gap, false),
+            };
+            if settings.stacked {
+                let (two, moved) = split(ui, rects[0], &mut settings.split_rows, gap, true);
+                rects.splice(..1, two);
+                done |= moved;
+            }
             if done {
                 settings.save();
             }
@@ -3998,12 +4471,10 @@ impl guirust::App for App {
                     self.settings.fields[i] = f;
                     self.settings.save();
                 }
-                PanelAction::Columns => self.open_modal(Modal::Columns { side: i, query: String::new(), sel: 0, rows: Vec::new(), made: None }),
-                PanelAction::SaveView => self.open_modal(Modal::SaveView { side: i, name: String::new() }),
-                PanelAction::DeleteView(n) => {
-                    self.settings.views.retain(|v| v.0 != n);
-                    self.settings.save();
-                    self.share_views();
+                PanelAction::TabMenu(t) => self.tab_menu(i, t),
+                PanelAction::Columns => {
+                    self.active = i;
+                    self.run_cmd(Cmd::Columns);
                 }
                 PanelAction::ColWidths(w) => {
                     // One set of widths for both panels.
@@ -4073,6 +4544,8 @@ impl guirust::App for App {
             self.remember_drive_path(0);
             self.remember_drive_path(1);
             self.settings.paths = self.panels.iter().map(|p| p.path.to_string_lossy().into_owned()).collect();
+            self.settings.tabs = self.panels.each_ref().map(|p| p.tabs.lines());
+            self.settings.dir_history = self.panels.each_ref().map(|p| p.history().iter().rev().map(|d| d.to_string_lossy().into_owned()).collect());
             self.settings.save();
             f.close();
         }
@@ -4089,20 +4562,23 @@ fn nothing_to_show(ui: &mut guirust::ui::Ui) {
     gfx::text_left(&p, r.center().x - gfx::width(&p, s) * 0.5, r.center().y, s, c.text_dim);
 }
 
-/// Column rects from boundary fractions, with a draggable splitter in each gap.
-/// Double-click on a splitter resets to equal widths. Returns true when a change is finished.
-fn split_columns(ui: &mut guirust::ui::Ui, fracs: &mut [f32], gap: f32) -> (Vec<guirust::geom::Rect>, bool) {
+/// The parts of `a` between the boundaries `fracs`, side by side or as `rows`, with a
+/// draggable splitter in each gap. Double-click on a splitter resets to equal parts.
+/// Returns true when a change is finished.
+fn split(ui: &mut guirust::ui::Ui, a: guirust::geom::Rect, fracs: &mut [f32], gap: f32, rows: bool) -> (Vec<guirust::geom::Rect>, bool) {
     use guirust::geom::{pos, Rect};
-    let a = ui.available_rect();
-    let w = a.width().max(1.0);
+    use guirust::window::CursorIcon;
+    let (start, size) = if rows { (a.top(), a.height()) } else { (a.left(), a.width()) };
+    let size = size.max(1.0);
+    let part = |from: f32, to: f32| if rows { Rect::from_min_max(pos(a.left(), from), pos(a.right(), to)) } else { Rect::from_min_max(pos(from, a.top()), pos(to, a.bottom())) };
     let n = fracs.len() + 1;
     let mut done = false;
     for k in 0..fracs.len() {
-        let x = a.left() + fracs[k] * w;
-        let hit = Rect::from_min_max(pos(x - gap.max(6.0) / 2.0, a.top()), pos(x + gap.max(6.0) / 2.0, a.bottom()));
-        let r = ui.interact(hit, ui.make_id(("split", k)), guirust::ui::Sense::CLICK_AND_DRAG);
+        let x = start + fracs[k] * size;
+        let half = gap.max(6.0) / 2.0;
+        let r = ui.interact(part(x - half, x + half), ui.make_id(("split", rows, k)), guirust::ui::Sense::CLICK_AND_DRAG);
         if r.hovered || r.dragged {
-            ui.set_cursor_icon(guirust::window::CursorIcon::ColResize);
+            ui.set_cursor_icon(if rows { CursorIcon::RowResize } else { CursorIcon::ColResize });
         }
         if r.double_clicked {
             for (j, f) in fracs.iter_mut().enumerate() {
@@ -4111,24 +4587,24 @@ fn split_columns(ui: &mut guirust::ui::Ui, fracs: &mut [f32], gap: f32) -> (Vec<
             done = true;
         } else if r.dragged {
             if let Some(p) = ui.input().pointer {
-                // Every column keeps at least 10% of the width.
+                // Every part keeps at least 10%.
                 let lo = if k == 0 { 0.1 } else { fracs[k - 1] + 0.1 };
                 let hi = if k + 1 < fracs.len() { fracs[k + 1] - 0.1 } else { 0.9 };
-                fracs[k] = ((p.x - a.left()) / w).clamp(lo, hi.max(lo));
+                fracs[k] = ((if rows { p.y } else { p.x } - start) / size).clamp(lo, hi.max(lo));
             }
         }
         done |= r.drag_stopped;
     }
     let edge = |i: usize| match i {
-        0 => a.left(),
-        i if i == n => a.right(),
-        i => a.left() + fracs[i - 1] * w,
+        0 => start,
+        i if i == n => start + size,
+        i => start + fracs[i - 1] * size,
     };
     let rects = (0..n)
         .map(|i| {
-            let l = edge(i) + if i > 0 { gap / 2.0 } else { 0.0 };
-            let r = edge(i + 1) - if i + 1 < n { gap / 2.0 } else { 0.0 };
-            Rect::from_min_max(pos(l.round(), a.top()), pos(r.round().max(l.round()), a.bottom()))
+            let l = (edge(i) + if i > 0 { gap / 2.0 } else { 0.0 }).round();
+            let r = (edge(i + 1) - if i + 1 < n { gap / 2.0 } else { 0.0 }).round();
+            part(l, r.max(l))
         })
         .collect();
     (rects, done)
@@ -4297,7 +4773,7 @@ enum CtxPick {
 fn shell_items(ui: &mut Ui, items: &[shellmenu::Item], pick: &mut Option<CtxPick>, top: bool) {
     for it in items {
         if it.label.is_empty() {
-            ui.separator();
+            gfx::menu_line(ui);
         } else if !it.sub.is_empty() {
             if top {
                 ui.submenu(&it.label, |ui| shell_items(ui, &it.sub, pick, false));
@@ -4950,6 +5426,240 @@ mod find_and_bar_tests {
         dir
     }
 
+    /// The tab menu, its dialog, a drag, and what locking changes, by mouse and keys.
+    #[test]
+    fn panels_are_compared() {
+        INLINE.store(true, std::sync::atomic::Ordering::Relaxed);
+        let dir = tree("compare");
+        let day = |n: u64| std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000 + n * 86400);
+        let put = |f: &str, text: &str, n: u64| {
+            let p = dir.join(f);
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(&p, text).unwrap();
+            std::fs::File::options().write(true).open(&p).unwrap().set_modified(day(n)).unwrap();
+        };
+        for (f, text, n) in [("l/same", "x", 1), ("r/same", "x", 1), ("l/newer", "x", 2), ("r/newer", "x", 1), ("l/older", "x", 1), ("r/older", "x", 2), ("l/left", "x", 1), ("r/right", "x", 1), ("l/size", "xx", 1), ("r/size", "x", 1)] {
+            put(f, text, n);
+        }
+        std::fs::create_dir_all(dir.join("l/sub")).unwrap();
+        let mut h = guirust::testing::Harness::new(App::new(), (1280.0, 820.0));
+        h.app.panels[0].load(&dir.join("l"), None).unwrap();
+        h.app.panels[1].load(&dir.join("r"), None).unwrap();
+        h.step();
+        h.key(Key::Named(NamedKey::F2), guirust::input::Mods { shift: true, ..Default::default() });
+        type H = guirust::testing::Harness<App>;
+        let marked = |h: &H, k: usize| {
+            let mut v: Vec<String> = h.app.panels[k].entries.iter().filter(|e| e.marked).map(|e| e.name.clone()).collect();
+            v.sort();
+            v
+        };
+        assert_eq!((marked(&h, 0), marked(&h, 1)), (vec!["left".into(), "newer".into(), "size".into()], vec!["older".into(), "right".into(), "size".into()]));
+        h.app.run_cmd(Cmd::Compare(true));
+        h.step();
+        let listed = |h: &H, k: usize, n: &str| h.app.panels[k].entries.iter().any(|e| e.name == n);
+        assert!(!listed(&h, 0, "same") && !listed(&h, 1, "same") && listed(&h, 0, "older") && listed(&h, 0, "sub"));
+        assert_eq!(marked(&h, 0), ["left", "newer", "size"]);
+        // Once it is no longer the same, it is there again.
+        put("l/same", "xyz", 3);
+        h.app.panels[0].refresh();
+        assert!(listed(&h, 0, "same"));
+        h.app.run_cmd(Cmd::FilterAll);
+        h.app.active ^= 1;
+        h.app.run_cmd(Cmd::FilterAll);
+        h.step();
+        assert!(listed(&h, 1, "same") && listed(&h, 0, "same"));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// Through the real library: both marked files, and a window that does not close over
+    /// unsaved work.
+    #[test]
+    fn two_files_side_by_side() {
+        INLINE.store(true, std::sync::atomic::Ordering::Relaxed);
+        let dir = tree("side_by_side");
+        std::fs::write(dir.join("first.txt"), "one\ntwo\n").unwrap();
+        std::fs::write(dir.join("second.txt"), "one\nthree\n").unwrap();
+        let mut h = guirust::testing::Harness::new(App::new(), (1280.0, 820.0));
+        h.app.active = 0;
+        h.app.panels[0].load(&dir, None).unwrap();
+        h.step();
+        h.app.panels[0].mark_mask("first.txt second.txt", true, false);
+        let open = "file_compare.open";
+        h.app.run_cmd(App::command(open).expect("built and on").1);
+        let (win, size) = (h.app.ext_windows[0].0.clone(), (1200.0, 760.0));
+        for _ in 0..100 {
+            if h.viewport_texts(&win, size).iter().any(|t| t == "three") {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        if let Some(d) = std::env::var_os("SC_PICTURES") {
+            h.save_viewport_png(&win, size, &PathBuf::from(d).join("compare.png"));
+        }
+        let to_right = h.viewport_texts(&win, size).into_iter().find(|t| t.ends_with(" →")).unwrap();
+        let at = h.viewport_text_rects(&win, size, &to_right)[0].center();
+        h.viewport_click(&win, size, at);
+        assert!(!h.viewport_texts(&win, size).iter().any(|t| t == "three"));
+        assert!(h.app.ext_windows[0].1.busy() && !h.app.ext_windows[0].1.closing() && !h.app.running_work().is_empty());
+        assert_eq!(std::fs::read_to_string(dir.join("second.txt")).unwrap(), "one\nthree\n");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// Comments by hand, as a column, and after a copy; a shortcut; attributes and a date.
+    #[test]
+    fn what_files_carry() {
+        INLINE.store(true, std::sync::atomic::Ordering::Relaxed);
+        let dir = tree("carry");
+        std::fs::create_dir_all(dir.join("to")).unwrap();
+        std::fs::write(dir.join("noted.txt"), "x").unwrap();
+        let mut h = guirust::testing::Harness::new(App::new(), (1280.0, 820.0));
+        h.app.active = 0;
+        h.app.panels[0].load(&dir, Some("noted.txt")).unwrap();
+        h.app.panels[1].load(&dir.join("to"), None).unwrap();
+        h.step();
+        type H = guirust::testing::Harness<App>;
+        let until = |h: &mut H, what: &dyn Fn(&H) -> bool| {
+            for _ in 0..200 {
+                h.step();
+                if what(h) {
+                    return;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            panic!("never came: {:?}", h.texts());
+        };
+        let ctrl = |shift| guirust::input::Mods { ctrl: true, shift, ..Default::default() };
+        h.key(Key::Character("z".into()), ctrl(false));
+        h.step();
+        h.type_text("Mine to keep");
+        h.named(NamedKey::Enter);
+        h.key(Key::Named(NamedKey::F2), ctrl(true));
+        until(&mut h, &|h| h.texts().iter().any(|t| t == "Mine to keep"));
+        h.key(Key::Named(NamedKey::F2), ctrl(true));
+        h.step();
+        assert!(!h.texts().iter().any(|t| t == "Mine to keep"));
+        h.app.jobs.add_transfer(JobKind::Copy, "copy".into(), vec![dir.join("noted.txt")], dir.join("to"), Default::default());
+        until(&mut h, &|h| h.app.jobs.is_empty());
+        assert_eq!(comments::get(&dir.join("to/noted.txt")), "Mine to keep");
+        h.key(Key::Named(NamedKey::F5), ctrl(true));
+        h.step();
+        assert!(h.app.panels[1].entries.iter().any(|e| e.name.starts_with("noted.txt") && e.name != "noted.txt"), "the shortcut");
+        h.app.run_cmd(Cmd::Attributes);
+        h.step();
+        h.step();
+        if let Some(d) = std::env::var_os("SC_PICTURES") {
+            h.save_png(&PathBuf::from(d).join("attributes.png"));
+        }
+        if let Modal::Attributes(f) = &mut h.app.modal {
+            f.date = "2001-02-03".into();
+        }
+        h.named(NamedKey::Enter);
+        until(&mut h, &|h| h.app.jobs.is_empty());
+        assert_eq!(std::fs::metadata(dir.join("noted.txt")).unwrap().modified().ok(), attrs::parse_time("2001-02-03"));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn tabs_by_hand() {
+        use tabs::Lock;
+        INLINE.store(true, std::sync::atomic::Ordering::Relaxed);
+        let dir = tree("tabs_hand");
+        for d in ["one", "two", "three"] {
+            std::fs::create_dir_all(dir.join(d)).unwrap();
+        }
+        let mut h = guirust::testing::Harness::new(App::new(), (1280.0, 820.0));
+        h.step();
+        h.app.active = 0;
+        h.app.panels[0].tabs = Default::default();
+        h.app.panels[0].load(&dir.join("one"), None).unwrap();
+        h.app.panels[0].open_tab(dir.join("two"), true);
+        h.app.panels[0].open_tab(dir.join("three"), true);
+        h.step();
+        type H = guirust::testing::Harness<App>;
+        let names = |h: &H| h.app.panels[0].tabs.list().iter().map(|t| t.label()).collect::<Vec<_>>();
+        // The tabs are the topmost texts of their names.
+        let at = |h: &H, name: &str| h.text_rects(name).into_iter().filter(|r| r.left() < 640.0).min_by(|a, b| a.top().total_cmp(&b.top())).unwrap().center();
+        let choose = |h: &mut H, tab: &str, key: &'static str| {
+            h.right_click(at(h, tab));
+            h.step();
+            h.step();
+            let r = h.text_rects(tr(key)).into_iter().next_back().unwrap_or_else(|| panic!("{key}"));
+            h.click(r.center());
+            h.step();
+            h.step();
+        };
+        assert_eq!(names(&h), ["one", "two", "three"]);
+        let (a, b) = (at(&h, "one"), at(&h, "three"));
+        h.drag(a, b + guirust::geom::vec2(12.0, 0.0));
+        h.step();
+        assert_eq!(names(&h), ["two", "three", "one"]);
+        choose(&mut h, "three", "tab_rename");
+        h.type_text("Mine");
+        h.named(NamedKey::Enter);
+        h.step();
+        assert_eq!(names(&h), ["two", "Mine", "one"]);
+        choose(&mut h, "two", "tab_lock");
+        assert_eq!(h.app.panels[0].tabs.list()[0].lock, Lock::Fixed);
+        let shown = h.app.panels[0].tabs.at();
+        h.click(at(&h, "*two"));
+        h.step();
+        assert!(shown != 0 && h.app.panels[0].path == dir.join("two"));
+        h.app.panels[0].go_parent();
+        h.step();
+        assert_eq!(names(&h).len(), 4, "the locked one keeps its folder");
+        assert_eq!((h.app.panels[0].tabs.at(), h.app.panels[0].path.clone()), (1, dir.clone()));
+        choose(&mut h, "one", "close_other_tabs");
+        assert_eq!(names(&h), ["*two", "one"]);
+        assert_eq!(h.app.panels[0].path, dir.join("one"));
+        // The panel's folders and tabs are there again after a restart.
+        let (lines, seen) = (h.app.panels[0].tabs.lines(), h.app.panels[0].history());
+        let mut p = Panel::new(dir.join("one"), &h.app.settings);
+        p.restore(&lines, &seen.iter().rev().map(|d| d.to_string_lossy().into_owned()).collect::<Vec<_>>());
+        assert_eq!(p.tabs.lines(), lines);
+        assert_eq!(p.history(), seen);
+        p.history_step(-1);
+        assert_eq!(p.path, seen[1]);
+        choose(&mut h, "one", "tab_other");
+        assert_eq!(h.app.panels[1].path, dir.join("one"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn names_as_text() {
+        let dir = tree("as_text");
+        let mut h = guirust::testing::Harness::new(App::new(), (1280.0, 820.0));
+        h.app.active = 0;
+        h.app.panels[0].load(&dir, Some("b.log")).unwrap();
+        let got = |h: &mut guirust::testing::Harness<App>, what| {
+            h.app.run_cmd(Cmd::CopyText(what));
+            h.app.clip_text.take().unwrap()
+        };
+        assert_eq!(got(&mut h, CopyText::Names), "b.log");
+        assert_eq!(got(&mut h, CopyText::Folder), dir.to_string_lossy());
+        h.app.panels[0].mark_all(true);
+        let lines = |s: String| s.lines().map(String::from).collect::<Vec<_>>();
+        assert!(lines(got(&mut h, CopyText::Names)).ends_with(&["a.txt".into(), "b.log".into()]));
+        assert!(lines(got(&mut h, CopyText::Paths)).contains(&dir.join("a.txt").to_string_lossy().into_owned()));
+        assert!(lines(got(&mut h, CopyText::Details)).iter().any(|l| l.starts_with("a.txt\t11") && l.split('\t').count() == 4));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A program with spaces in its path and an argument with quotes.
+    #[cfg(windows)]
+    #[test]
+    fn a_typed_line_reaches_the_shell_unchanged() {
+        let dir = tree("as typed");
+        std::fs::write(dir.join("say it.cmd"), "@echo %~1> \"%~2\"\r\n").unwrap();
+        let out = dir.join("o u t.txt");
+        util::run_shell(&format!("\"{}\" \"x  y\" \"{}\"", dir.join("say it.cmd").display(), out.display()), &dir, false).unwrap();
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        while std::fs::read_to_string(&out).unwrap_or_default().is_empty() && std::time::Instant::now() < end {
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        assert_eq!(std::fs::read_to_string(&out).unwrap_or_default().trim_end(), "x  y");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn bar_separator_shows_and_labels_can_go() {
         INLINE.store(true, std::sync::atomic::Ordering::Relaxed);
@@ -4960,10 +5670,10 @@ mod find_and_bar_tests {
         // Right click on the empty part of the bar: the menu offers the separator.
         h.right_click(guirust::geom::pos(strip.right() - 40.0, strip.center().y));
         h.step();
-        let offered = h.app.pop.as_ref().is_some_and(|m| m.items.iter().flatten().any(|(t, a)| t == tr("bar_separator") && matches!(a, PickAct::Bar(_, BarOp::Separator))));
+        let offered = h.app.pop.as_ref().is_some_and(|m| m.items.iter().flatten().any(|(t, a)| t == tr("bar_separator") && matches!(a, PickAct::Bar(_, _, BarOp::Separator))));
         assert!(offered, "the bar menu offers a separator");
         h.app.pop = None;
-        h.app.bar_op(usize::MAX, BarOp::Separator);
+        h.app.bar_op(false, usize::MAX, BarOp::Separator);
         h.step();
         assert!(h.app.tbar.last().is_some_and(|b| b.separator));
         // The separator is drawn: a line right of the only button, where the bar is otherwise empty.
@@ -4976,6 +5686,137 @@ mod find_and_bar_tests {
         h.step();
         h.step();
         assert!(h.app.tbar_rect.height() < tall, "without labels the bar is lower");
+    }
+
+    /// The bar is kept in one file for all tests.
+    static BAR: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    /// Right click on a menu entry, also in a submenu: on the bar, and off it again.
+    #[test]
+    fn menu_entries_are_pinned_to_the_bar() {
+        let _bar = BAR.lock().unwrap_or_else(|e| e.into_inner());
+        INLINE.store(true, std::sync::atomic::Ordering::Relaxed);
+        assert!(toolbar::defaults().iter().any(|b| b.command_id() == Some("find")));
+        let mut h = guirust::testing::Harness::new(App::new(), (1280.0, 820.0));
+        let keep = h.app.tbar.clone();
+        h.app.tbar = vec![toolbar::Button::command("refresh")];
+        h.step();
+        let on = |h: &guirust::testing::Harness<App>, t: &str| h.text_rects(t).first().unwrap_or_else(|| panic!("{t}: {:?}", h.texts())).center();
+        for (path, label, id) in [(vec![tr("m_tools")], tr("find"), "find"), (vec![tr("m_go"), tr("m_tabs")], tr("new_tab"), "new_tab")] {
+            for (pinned, offer) in [(true, tr("bar_pin")), (false, tr("bar_unpin"))] {
+                for p in &path {
+                    let at = on(&h, p);
+                    h.click(at);
+                    h.step();
+                    h.step();
+                }
+                // A command on the bar has the same text there.
+                let at = *h.text_rects(label).last().unwrap();
+                h.right_click(at.center());
+                h.step();
+                assert!(h.text_rects(tr("tree")).is_empty() && h.text_rects(tr("cmd_history")).is_empty(), "the menu gives way");
+                let at = on(&h, offer);
+                h.click(at);
+                h.step();
+                assert!(h.app.pop.is_none());
+                let ids: Vec<_> = h.app.tbar.iter().filter_map(|b| b.command_id()).collect();
+                assert_eq!(ids, if pinned { vec!["refresh", id] } else { vec!["refresh"] });
+                assert_eq!(toolbar::load(false).len(), ids.len(), "kept");
+            }
+        }
+        toolbar::save(false, &keep);
+        // Whatever can be pinned has an icon; other tests install tools of their own.
+        let ours = |id: &str| Path::new(env!("CARGO_MANIFEST_DIR")).join("../extensions").join(id).is_dir();
+        let mut ids: Vec<String> = ACTIONS.iter().map(|a| a.0.to_string()).collect();
+        ids.extend(plugin::all().iter().filter(|p| ours(p.id())).flat_map(|p| p.commands().iter().map(|c| format!("{}.{}", p.id(), c.id)).collect::<Vec<_>>()));
+        let bare: Vec<_> = ids.iter().filter(|id| h.app.icons.named(&App::command_icon(id)).is_none()).collect();
+        assert!(bare.is_empty(), "no icon: {bare:?}");
+    }
+
+    #[test]
+    fn menus_hold_known_commands_once() {
+        let mut seen = std::collections::HashSet::new();
+        for id in MENUS.iter().flat_map(|m| m.1).filter(|id| !id.is_empty()) {
+            assert!(seen.insert(*id), "{id} is there twice");
+            match id.split_at(1) {
+                (">", sub) => assert!(MENUS[MENU_BAR..].iter().any(|m| m.0 == sub), "{id}"),
+                ("*", kind) => assert!(["columns", "views", "drop", "extensions"].contains(&kind), "{id}"),
+                _ => assert!(ACTIONS.iter().any(|a| a.0 == *id), "{id}"),
+            }
+        }
+        for (name, _) in &MENUS[MENU_BAR..] {
+            assert!(seen.contains(format!(">{name}").as_str()), "{name} cannot be reached");
+        }
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../extensions");
+        for p in plugin::all().iter().filter(|p| dir.join(p.id()).is_dir() && !p.commands().is_empty()) {
+            assert!(GROUPS.iter().any(|g| g.0 == plugin::group(p.id())), "{} has no group", p.id());
+        }
+    }
+
+    /// View menu: a view is saved under a name, called back, shown as the present one, deleted.
+    #[test]
+    fn a_saved_view_comes_back() {
+        let dir = tree("savedview");
+        INLINE.store(true, std::sync::atomic::Ordering::Relaxed);
+        let mut h = guirust::testing::Harness::new(App::new(), (1280.0, 820.0));
+        (h.app.settings.trees, h.app.settings.stacked, h.app.settings.side_bar) = (0, false, false);
+        h.app.settings.views.clear();
+        h.app.active = 0;
+        h.app.panels[0].load(&dir, None).unwrap();
+        h.step();
+        let choose = |h: &mut guirust::testing::Harness<App>, path: &[&str]| {
+            for p in path {
+                let mut at = h.text_rects(&format!("{}{p}", gfx::TICK_ROOM));
+                at.extend(h.text_rects(p));
+                let at = at.last().unwrap_or_else(|| panic!("{p}: {:?}", h.texts())).center();
+                h.click(at);
+                h.step();
+                h.step();
+            }
+        };
+        let view = tr("m_show");
+        choose(&mut h, &[view, tr("thumbs")]);
+        choose(&mut h, &[view, tr("m_sort"), tr("sort_size")]);
+        choose(&mut h, &[view, tr("stacked")]);
+        choose(&mut h, &[view, tr("tree_panel")]);
+        assert!([Cmd::Thumbs, Cmd::Sort(SortKey::Size), Cmd::Stacked, Cmd::TreePanel].iter().all(|c| h.app.is_on(*c)));
+        choose(&mut h, &[view, tr("col_save_view")]);
+        let Modal::SaveView { name } = &mut h.app.modal else { panic!("it asks for a name") };
+        *name = "Fox".into();
+        h.step();
+        let ok = h.text_rects(tr("ok")).last().unwrap().center();
+        h.click(ok);
+        h.step();
+        assert_eq!(h.app.settings.views.len(), 1);
+        assert!(h.app.is_on(Cmd::SavedView(0)));
+        choose(&mut h, &[view, tr("brief")]);
+        choose(&mut h, &[view, tr("m_sort"), tr("sort_name")]);
+        choose(&mut h, &[view, tr("stacked")]);
+        choose(&mut h, &[view, tr("tree_panel")]);
+        assert!(!h.app.is_on(Cmd::SavedView(0)));
+        choose(&mut h, &[view]);
+        if let Some(d) = std::env::var_os("SC_PICTURES") {
+            h.save_png(&Path::new(&d).join("menu-view.png"));
+        }
+        assert_eq!(h.text_rects("✓").len(), 1, "the list mode");
+        choose(&mut h, &["Fox"]);
+        assert!(h.app.is_on(Cmd::SavedView(0)));
+        assert!(h.app.settings.stacked && h.app.panels[0].view == View::Thumbs && h.app.panels[0].tree.is_some());
+        assert!(h.app.panels[0].order() == (SortKey::Size, "", true));
+        choose(&mut h, &[view, tr("col_delete_view"), "Fox"]);
+        assert!(h.app.settings.views.is_empty());
+        if let Some(d) = std::env::var_os("SC_PICTURES") {
+            for (menu, file) in [("m_files", "menu-file.png"), ("m_go", "menu-go.png"), ("m_tools", "menu-tools.png")] {
+                choose(&mut h, &[tr(menu)]);
+                if menu == "m_tools" {
+                    choose(&mut h, &[tr("group_network")]);
+                }
+                h.save_png(&Path::new(&d).join(file));
+                h.key(Key::Named(NamedKey::Escape), Default::default());
+                h.step();
+            }
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -5027,6 +5868,261 @@ mod find_and_bar_tests {
         h.app.run_cmd(Cmd::TreePanel);
         h.step();
         assert!(h.app.panels[0].tree_selected().is_none());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Ctrl+Shift+F8: a tree both panels share, then one for each, then none.
+    #[test]
+    fn a_common_tree_serves_the_active_panel() {
+        let dir = tree("sharedtree");
+        INLINE.store(true, std::sync::atomic::Ordering::Relaxed);
+        let mut h = guirust::testing::Harness::new(App::new(), (1280.0, 820.0));
+        h.app.settings.trees = 0;
+        h.app.show_trees();
+        h.app.active = 1;
+        for p in &mut h.app.panels {
+            p.load(&dir, None).unwrap();
+        }
+        let press = |h: &mut guirust::testing::Harness<App>| h.key(Key::Named(NamedKey::F8), Mods { ctrl: true, shift: true, ..Default::default() });
+        press(&mut h);
+        h.step();
+        let left = |h: &guirust::testing::Harness<App>| h.app.panels[0].full_rect.left();
+        assert!(h.app.shared_tree.as_ref().is_some_and(|t| t.selected() == Some(dir.as_path())) && left(&h) > 140.0);
+        // The + of the folder's row opens it; the row of the sub-folder goes there.
+        let row = *h.text_rects(&dir.file_name().unwrap().to_string_lossy()).iter().min_by(|a, b| a.left().total_cmp(&b.left())).unwrap();
+        h.click(pos(row.left() - 12.0, row.center().y));
+        h.step();
+        let sub = *h.text_rects("sub").iter().find(|r| r.right() < left(&h)).expect("the sub-folder in the tree");
+        h.click(sub.center());
+        h.step();
+        assert_eq!((&h.app.panels[0].path, &h.app.panels[1].path), (&dir, &dir.join("sub")));
+        h.app.active = 0;
+        h.step();
+        assert_eq!(h.app.shared_tree.as_ref().unwrap().selected(), Some(dir.as_path()), "the other panel's folder");
+        press(&mut h);
+        h.step();
+        assert!(h.app.shared_tree.is_none() && h.app.panels.iter().all(|p| p.tree.is_some()));
+        press(&mut h);
+        h.step();
+        assert!(h.app.panels.iter().all(|p| p.tree.is_none()) && left(&h) < 20.0);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn panels_above_each_other() {
+        INLINE.store(true, std::sync::atomic::Ordering::Relaxed);
+        let mut h = guirust::testing::Harness::new(App::new(), (1280.0, 820.0));
+        h.app.settings.stacked = false;
+        h.app.settings.split_rows = [0.5];
+        h.app.run_cmd(Cmd::Stacked);
+        h.step();
+        let at = |h: &guirust::testing::Harness<App>| [0, 1].map(|i| h.app.panels[i].full_rect);
+        let [a, b] = at(&h);
+        assert!(a.bottom() <= b.top() && a.left() == b.left() && a.width() > 1200.0, "{a:?} {b:?}");
+        let gap = pos(600.0, (a.bottom() + b.top()) / 2.0);
+        h.drag(gap, pos(600.0, gap.y + 100.0));
+        h.step();
+        assert!((at(&h)[0].bottom() - a.bottom() - 100.0).abs() < 3.0, "the boundary moves");
+        h.app.run_cmd(Cmd::Terminal);
+        h.step();
+        let [a, b] = at(&h);
+        assert!(a.bottom() <= b.top() && a.width() == b.width() && a.width() < 1000.0, "the third column stays beside them");
+        h.app.side.clear();
+        h.app.run_cmd(Cmd::Stacked);
+        h.step();
+        let [a, b] = at(&h);
+        assert!(a.right() <= b.left() && a.top() == b.top());
+    }
+
+    /// The second bar: shown, a button pressed, dragged elsewhere, a command pinned to it.
+    #[test]
+    fn side_bar_beside_the_panels() {
+        INLINE.store(true, std::sync::atomic::Ordering::Relaxed);
+        let mut h = guirust::testing::Harness::new(App::new(), (1280.0, 820.0));
+        h.app.settings.side_bar = false;
+        let keep = h.app.side_bar.clone();
+        h.app.side_bar = ["refresh", "stacked", "side_bar"].map(toolbar::Button::command).to_vec();
+        h.app.settings.stacked = false;
+        h.app.run_cmd(Cmd::SideBar);
+        h.step();
+        let at = |h: &guirust::testing::Harness<App>, i: usize| h.app.side_bar_hits[i].1.center();
+        let (bar, left) = (h.app.side_bar_rect, h.app.panels[0].full_rect);
+        assert!(bar.left() < 3.0 && bar.right() <= left.left() && left.left() < 60.0 && bar.top() == left.top(), "{bar:?} {left:?}");
+        let p = at(&h, 1);
+        h.click(p);
+        h.step();
+        assert!(h.app.settings.stacked, "its command ran");
+        h.app.settings.stacked = false;
+        let (a, b) = (at(&h, 0), at(&h, 2));
+        h.drag(a, b);
+        h.step();
+        let ids = |h: &guirust::testing::Harness<App>| h.app.side_bar.iter().filter_map(|b| b.command_id().map(String::from)).collect::<Vec<_>>();
+        assert_eq!(ids(&h), ["stacked", "side_bar", "refresh"]);
+        let main = h.app.tbar.len();
+        h.app.pin_menu(Cmd::Edit);
+        assert_eq!(h.app.pop.as_ref().unwrap().items.len(), 2);
+        h.app.pop = None;
+        h.app.pick_act(PickAct::Pin(true, "edit".into()));
+        assert_eq!((ids(&h).last().map(String::as_str), h.app.tbar.len()), (Some("edit"), main));
+        h.right_click(b);
+        h.step();
+        assert!(matches!(h.app.pop.as_ref().unwrap().items[0], Some((_, PickAct::Bar(true, 2, BarOp::Properties)))));
+        h.app.pop = None;
+        h.app.dropped(Some(pos(b.x, bar.bottom() - 4.0)), vec![test_dir()]);
+        assert!(h.app.side_bar.last().is_some_and(|b| b.command_id().is_none()) && h.app.tbar.len() == main, "dropped on it");
+        h.app.run_cmd(Cmd::SideBar);
+        h.step();
+        assert!(h.app.panels[0].full_rect.left() < 3.0);
+        toolbar::save(true, &keep);
+    }
+
+    /// Ctrl+D: a submenu, and the editor with its buttons.
+    #[test]
+    fn hotlist_with_names_and_submenus() {
+        let dir = tree("hotlist");
+        INLINE.store(true, std::sync::atomic::Ordering::Relaxed);
+        let mut h = guirust::testing::Harness::new(App::new(), (1280.0, 820.0));
+        h.app.active = 0;
+        h.app.settings.hotlist = vec![hotlist::Hot { menu: "Work".into(), name: "Fox".into(), path: dir.to_string_lossy().into_owned() }, hotlist::Hot::parse("C:\\x")];
+        h.key(Key::Character("d".into()), Mods { ctrl: true, ..Default::default() });
+        h.step();
+        h.step();
+        h.named(NamedKey::Enter);
+        h.step();
+        h.step();
+        assert!(h.texts().iter().any(|t| t == "Fox"), "the submenu: {:?}", h.texts());
+        h.named(NamedKey::Enter);
+        h.step();
+        assert_eq!(h.app.panels[0].path, dir);
+        h.app.pick_act(PickAct::HotEdit);
+        h.step();
+        h.step();
+        let press = |h: &mut guirust::testing::Harness<App>, t: &str| {
+            let r = *h.text_rects(t).last().unwrap_or_else(|| panic!("{t}: {:?}", h.texts()));
+            h.click(r.center());
+            h.step();
+        };
+        press(&mut h, tr("hot_down"));
+        press(&mut h, tr("hot_new"));
+        let Modal::Hotlist { list, sel } = &mut h.app.modal else { panic!("the editor") };
+        assert_eq!((list.len(), *sel, list[1].name.as_str(), list[2].menu.as_str()), (3, 2, "Fox", "Work"), "the new one is in the same submenu");
+        list[2].name = "nowhere".into();
+        h.step();
+        if let Some(d) = std::env::var_os("SC_PICTURES") {
+            h.save_png(&Path::new(&d).join("hotlist.png"));
+        }
+        press(&mut h, tr("ok"));
+        let names: Vec<_> = h.app.settings.hotlist.iter().map(|h| h.name.as_str()).collect();
+        assert_eq!(names, ["", "Fox"], "one without a folder is not kept");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Preferences → Display: a mask and its colour, seen on the names in the list.
+    #[test]
+    fn names_take_the_colour_of_their_mask() {
+        const TALL: (f32, f32) = (760.0, 1000.0);
+        let dir = tree("filecolors");
+        // No drive has this name.
+        std::fs::write(dir.join("fox.txt"), "").unwrap();
+        INLINE.store(true, std::sync::atomic::Ordering::Relaxed);
+        let mut h = guirust::testing::Harness::new(App::new(), (1280.0, 820.0));
+        (h.app.settings.file_colors_on, h.app.settings.file_colors) = (false, None);
+        h.app.active = 1;
+        h.app.panels[0].load(&dir, None).unwrap();
+        (h.app.prefs_open, h.app.prefs_tab) = (true, 1);
+        let find = |h: &mut guirust::testing::Harness<App>, t: &str| h.viewport_text_rects("prefs", TALL, t);
+        assert!(find(&mut h, tr("rule_add_pattern")).is_empty(), "nothing to set while it is off");
+        let title = find(&mut h, tr("sec_file_colors"))[0];
+        h.viewport_click("prefs", TALL, pos(TALL.0 - 21.0, title.center().y));
+        assert!(h.app.settings.file_colors_on && h.app.settings.file_colors.is_none());
+        let n = filecolor::defaults().len();
+        if let Some(d) = std::env::var_os("SC_PICTURES") {
+            h.save_viewport_png("prefs", TALL, &Path::new(&d).join("filecolors.png"));
+        }
+        let add = find(&mut h, tr("rule_add_pattern"))[0];
+        h.viewport_click("prefs", TALL, add.center());
+        let list = h.app.settings.file_colors.as_mut().expect("a list of one's own");
+        assert_eq!(list.len(), n + 1);
+        list[n] = filecolor::FileColor { name: "Mine".into(), masks: "fox.* sub\\".into(), color: guirust::geom::Color::rgb(1, 2, 3) };
+        // The first that matches decides: the new one goes above the documents.
+        for at in (1..=n).rev() {
+            let up = find(&mut h, "↑")[at];
+            h.viewport_click("prefs", TALL, up.center());
+        }
+        assert_eq!(h.app.settings.file_colors.as_ref().unwrap()[0].name, "Mine");
+        // Its swatch opens the picker; a drag there reaches the list at the release.
+        let up = find(&mut h, "↑")[0];
+        h.viewport_click("prefs", TALL, pos(up.left() - 32.0, up.center().y));
+        assert!(!find(&mut h, "HEX").is_empty(), "the picker is open");
+        h.viewport_click("prefs", TALL, pos(up.left() - 32.0, up.bottom() + 100.0));
+        let own = h.app.settings.file_colors.as_ref().unwrap()[0].color;
+        assert!(own != guirust::geom::Color::rgb(1, 2, 3) && own.a == 255, "{own:?}");
+        h.step();
+        assert_eq!(h.entries_text_color("fox"), Some(own));
+        assert_eq!(h.entries_text_color("[sub]"), Some(own));
+        h.app.prefs_open = false;
+        h.app.panels[0].entries.iter_mut().filter(|e| e.name == "fox.txt").for_each(|e| e.marked = true);
+        h.step();
+        assert!(h.entries_text_color("fox") != Some(own), "a marked one is red");
+        h.app.settings.file_colors_on = false;
+        h.app.apply_settings();
+        h.step();
+        assert!(h.entries_text_color("[sub]") != Some(own));
+        h.app.settings.file_colors = None;
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn only_the_marked_ones_stay() {
+        let dir = tree("onlymarked");
+        INLINE.store(true, std::sync::atomic::Ordering::Relaxed);
+        let mut h = guirust::testing::Harness::new(App::new(), (1280.0, 820.0));
+        h.app.active = 0;
+        h.app.panels[0].load(&dir, None).unwrap();
+        let names = |h: &guirust::testing::Harness<App>| h.app.panels[0].entries.iter().filter(|e| !e.is_parent).map(|e| e.name.clone()).collect::<Vec<_>>();
+        let all = names(&h);
+        h.app.run_cmd(Cmd::OnlyMarked);
+        assert_eq!(names(&h), all, "nothing marked: nothing happens");
+        h.app.panels[0].entries.iter_mut().filter(|e| e.name == "a.txt").for_each(|e| e.marked = true);
+        h.app.run_cmd(Cmd::OnlyMarked);
+        h.step();
+        assert_eq!(names(&h), ["a.txt"]);
+        assert!(h.app.panels[0].entries.iter().any(|e| e.marked), "and it stays marked");
+        h.app.panels[0].load(&dir.join("sub"), None).unwrap();
+        assert!(!names(&h).is_empty(), "another folder is not filtered");
+        h.app.panels[0].load(&dir, None).unwrap();
+        h.app.run_cmd(Cmd::FilterAll);
+        assert_eq!(names(&h), all);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Ctrl+Shift+Q: a window that follows the cursor; both panels stay.
+    #[test]
+    fn quick_view_in_its_own_window() {
+        const SIZE: (f32, f32) = (760.0, 600.0);
+        let dir = tree("quickwindow");
+        INLINE.store(true, std::sync::atomic::Ordering::Relaxed);
+        let mut h = guirust::testing::Harness::new(App::new(), (1280.0, 820.0));
+        h.app.active = 0;
+        h.app.panels[0].load(&dir, Some("a.txt")).unwrap();
+        let press = |h: &mut guirust::testing::Harness<App>| h.key(Key::Character("q".into()), Mods { ctrl: true, shift: true, ..Default::default() });
+        press(&mut h);
+        let seen = |h: &mut guirust::testing::Harness<App>, t: &str| {
+            (0..500).any(|_| {
+                h.step();
+                std::thread::sleep(std::time::Duration::from_millis(5));
+                h.viewport_texts(QUICK_WINDOW, SIZE).iter().any(|x| x == t)
+            })
+        };
+        assert!(seen(&mut h, "needle here") && seen(&mut h, "a.txt"));
+        assert!(h.app.qv.is_none());
+        h.app.panels[0].cursor = 0;
+        assert!(seen(&mut h, tr("nothing_to_show")), "on ..");
+        h.viewport_named(QUICK_WINDOW, SIZE, NamedKey::Escape);
+        assert!(h.app.quick.is_none());
+        press(&mut h);
+        press(&mut h);
+        assert!(h.app.quick.is_none(), "the key puts it away too");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -5188,13 +6284,41 @@ mod find_and_bar_tests {
         h.step();
         assert!(!empty(&h));
         h.key(Key::Character("q".into()), Mods { ctrl: true, ..Default::default() });
+        let wait = |h: &mut guirust::testing::Harness<App>, what: &str, f: &dyn Fn(&guirust::testing::Harness<App>) -> bool| {
+            for _ in 0..500 {
+                h.step();
+                if f(h) {
+                    return;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            panic!("{what}: {:?}", h.texts());
+        };
+        let says = |h: &guirust::testing::Harness<App>, s: &str| h.texts().iter().any(|t| t == s);
+        wait(&mut h, "a text", &|h| says(h, "needle here") && !empty(h));
+        // A click into the text takes the keys; the one that opened the view still closes it.
+        let at = h.text_rects("needle here")[0].center();
+        h.click(at);
+        h.key(Key::Character("q".into()), Mods { ctrl: true, ..Default::default() });
         h.step();
-        assert!(empty(&h), "no extension shows text files");
+        assert!(h.app.qv.is_none());
+        h.app.panels[0].cursor = 0;
+        h.named(NamedKey::ArrowDown);
+        assert_eq!(h.app.panels[0].cursor, 1, "the panel has the keys again");
+        h.app.panels[0].load(&dir, Some("a.txt")).unwrap();
+        h.key(Key::Character("q".into()), Mods { ctrl: true, ..Default::default() });
+        // Whatever it is called, the content decides.
+        std::fs::write(dir.join("words.xyz"), "some words").unwrap();
+        std::fs::write(dir.join("noise.xyz"), [0, 1, 2, 255, 0, 156, 7]).unwrap();
+        h.app.panels[0].load(&dir, Some("words.xyz")).unwrap();
+        wait(&mut h, "an unknown text", &|h| says(h, "some words") && !empty(h));
+        h.app.panels[0].load(&dir, Some("noise.xyz")).unwrap();
+        wait(&mut h, "no text", &empty);
         h.app.panels[0].load(&dir, Some("p.png")).unwrap();
         h.step();
         h.step();
-        assert_eq!(empty(&h), !plugin::viewer_for("PNG", None).is_some(), "a picture is shown when an extension can");
-        assert_eq!(plugin::thumbnail(&png, 96).map(|t| (t.0.len(), t.1, t.2)), plugin::viewer_for("png", None).is_some().then_some((96 * 96 * 4, 96, 96)));
+        assert_eq!(empty(&h), !plugin::view_kind("P.PNG", None).is_some(), "a picture is shown when an extension can");
+        assert_eq!(plugin::thumbnail(&png, 96).map(|t| (t.0.len(), t.1, t.2)), plugin::view_kind("p.png", None).is_some().then_some((96 * 96 * 4, 96, 96)));
         assert!(plugin::thumbnail(&dir.join("a.txt"), 96).is_none());
         h.key(Key::Character("q".into()), Mods { ctrl: true, ..Default::default() });
         h.step();
@@ -5214,6 +6338,7 @@ mod find_and_bar_tests {
         std::fs::copy(concat!(env!("CARGO_MANIFEST_DIR"), "/src/icon.png"), pics.join("a.png")).unwrap();
         std::fs::copy(pics.join("a.png"), pics.join("b.png")).unwrap();
         std::fs::write(pics.join("c.txt"), b"text").unwrap();
+        std::fs::write(pics.join("d.bin"), [0, 1, 2, 255, 0, 156, 7]).unwrap();
         for (ext, password) in [("zip", ""), ("zip", "secret"), ("7z", ""), ("tar.gz", "")] {
             let arc = dir.join(format!("x{password}.{ext}"));
             let o = archive::PackOpts { format: ext.into(), level: 1, password: password.into(), volumes: archive::Volumes::One };
@@ -5265,8 +6390,9 @@ mod find_and_bar_tests {
             assert!(b != a && b.is_file());
             wait(&mut h, "the first file goes", &|_| !a.parent().unwrap().exists());
             go(&mut h, "c.txt");
-            assert!(empty(&h), "no extension shows text files");
-            assert!(file(&h).is_none());
+            wait(&mut h, "a text", &|h| h.texts().iter().any(|t| t == "text") && !empty(h));
+            go(&mut h, "d.bin");
+            wait(&mut h, "nothing that can be shown", &|h| empty(h) && file(h).is_some());
             // Left before it came: nothing is extracted, or what was goes.
             go(&mut h, "a.png");
             let hasty = h.app.peek.file_to_be().unwrap();
@@ -5316,12 +6442,39 @@ mod find_and_bar_tests {
         // Not there: the failed start is what tells that it was meant to run.
         h.app.settings.viewer_path = dir.join("no_such_viewer.exe").to_string_lossy().into_owned();
         for (name, external) in [("p.png", true), ("m.stl", false), ("m.GLB", false)] {
-            assert!(plugin::viewer_for(name.rsplit('.').next().unwrap(), None).is_some(), "build the workspace first: {name}");
+            assert!(plugin::view_kind(name, None).is_some(), "build the workspace first: {name}");
             std::fs::write(dir.join(name), b"x").unwrap();
             (h.app.message, h.app.qv) = (None, None);
             h.app.panels[0].load(&dir, Some(name)).unwrap();
             h.app.view_current();
             assert_eq!((h.app.message.is_some(), h.app.qv.is_none()), (external, external), "{name}");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// F3 on texts: the quick view, or the program set for them. Of `.ts` the content tells
+    /// whether it is a source file or a video.
+    #[test]
+    fn f3_shows_texts() {
+        let dir = tree("f3_text");
+        let mut h = guirust::testing::Harness::new(App::new(), (1280.0, 820.0));
+        h.app.active = 0;
+        let (text, video) = (dir.join("no_text.exe"), dir.join("no_video.exe"));
+        h.app.settings.video_path = video.to_string_lossy().into_owned();
+        std::fs::write(dir.join("code.ts"), "let a = 1;").unwrap();
+        let mut packets = vec![0xffu8; 188 * 3];
+        (0..3).for_each(|i| packets[i * 188] = 0x47);
+        std::fs::write(dir.join("film.ts"), packets).unwrap();
+        for program in [false, true] {
+            h.app.settings.text_path = if program { text.to_string_lossy().into_owned() } else { String::new() };
+            for (name, starts) in [("a.txt", program), ("code.ts", program), ("film.ts", true)] {
+                (h.app.message, h.app.qv) = (None, None);
+                h.app.panels[0].load(&dir, Some(name)).unwrap();
+                h.app.view_current();
+                assert_eq!((h.app.message.is_some(), h.app.qv.is_none()), (starts, starts), "{name}");
+                let of = h.app.view_program(plugin::view_kind(name, Some(&dir.join(name))), "ts").map(|p| PathBuf::from(p.0));
+                assert_eq!(of, if name == "film.ts" { Some(video.clone()) } else { program.then(|| text.clone()) }, "{name}");
+            }
         }
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -5403,22 +6556,22 @@ mod find_and_bar_tests {
         h.app.panels[0].load(&dir, None).unwrap();
         h.step();
         let plus = |h: &guirust::testing::Harness<App>| *h.app.panels[0].tab_rects.last().unwrap();
-        assert_eq!(h.app.panels[0].tabs().len(), 1);
+        assert_eq!(h.app.panels[0].tabs.list().len(), 1);
         h.click(plus(&h).center());
         h.step();
-        assert_eq!(h.app.panels[0].tabs(), [dir.clone(), dir.clone()], "+ opens a tab of the folder");
-        assert_eq!(h.app.panels[0].tab_index(), 1);
+        assert!(h.app.panels[0].tabs.list().len() == 2 && h.app.panels[0].tabs.list().iter().all(|t| t.path == dir), "+ opens a tab of the folder");
+        assert_eq!(h.app.panels[0].tabs.at(), 1);
         h.click(plus(&h).center());
         h.step();
-        assert_eq!(h.app.panels[0].tabs().len(), 3);
+        assert_eq!(h.app.panels[0].tabs.list().len(), 3);
         // The cross sits at the right end of a tab.
         let first = h.app.panels[0].tab_rects[0];
         h.click(guirust::geom::pos(first.right() - 12.0, first.center().y));
         h.step();
-        assert_eq!(h.app.panels[0].tabs().len(), 2, "the cross closes the tab");
+        assert_eq!(h.app.panels[0].tabs.list().len(), 2, "the cross closes the tab");
         h.click(h.app.panels[0].tab_rects[0].center());
         h.step();
-        assert_eq!(h.app.panels[0].tab_index(), 0, "a click selects the tab");
+        assert_eq!(h.app.panels[0].tabs.at(), 0, "a click selects the tab");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -5482,6 +6635,7 @@ mod find_and_bar_tests {
 
     #[test]
     fn drag_from_panel_onto_the_bar_adds_a_button() {
+        let _bar = BAR.lock().unwrap_or_else(|e| e.into_inner());
         let dir = tree("barui");
         INLINE.store(true, std::sync::atomic::Ordering::Relaxed);
         let mut h = guirust::testing::Harness::new(App::new(), (1280.0, 820.0));
@@ -5502,10 +6656,10 @@ mod find_and_bar_tests {
         assert_eq!(h.app.tbar.len(), n + 1, "dropping a file on the bar adds a button");
         assert_eq!(h.app.tbar.last().map(|b| PathBuf::from(&b.path)), Some(dir.join("a.txt")));
         // The context menu's "Add to button bar" does the same.
-        h.app.bar_add(&[dir.join("sub")]);
+        h.app.bar_add(false, &[dir.join("sub")]);
         assert_eq!(h.app.tbar.last().map(|b| PathBuf::from(&b.path)), Some(dir.join("sub")));
         h.app.tbar = keep;
-        toolbar::save(&h.app.tbar);
+        toolbar::save(false, &h.app.tbar);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -5594,21 +6748,21 @@ mod key_category_tests {
     use super::*;
 
     #[test]
+    fn no_default_key_is_taken_twice() {
+        let mut taken: Vec<(String, keys::Combo)> = ACTIONS.iter().flat_map(|a| keys::parse_list(a.3).into_iter().map(|k| (a.0.to_string(), k))).collect();
+        taken.extend(plugin::all().iter().flat_map(|p| p.commands().into_iter().map(|c| (format!("{}.{}", p.id(), c.id), c.keys))).flat_map(|(id, k)| keys::parse_list(k).into_iter().map(move |k| (id.clone(), k))));
+        for (i, (id, key)) in taken.iter().enumerate() {
+            let other = taken[..i].iter().find(|t| t.1 == *key);
+            assert!(other.is_none(), "{} is the key of {id} and {}", key.label(), other.unwrap().0);
+        }
+    }
+
+    #[test]
     fn every_action_in_one_category() {
         for (id, ..) in ACTIONS {
             let n = KEY_CATEGORIES.iter().filter(|(_, ids)| ids.contains(&id)).count();
             assert_eq!(n, 1, "{id} is in {n} categories");
         }
-        // Menus, context menu and F-keys name commands by id: each must resolve,
-        // or its entry silently disappears.
-        let src = include_str!("main.rs");
-        let mut n = 0;
-        for part in src.split("App::command(\"").skip(1) {
-            let id = part.split('"').next().unwrap_or("");
-            assert!(ACTIONS.iter().any(|a| a.0 == id), "menu id {id} is not a command");
-            n += 1;
-        }
-        assert!(n > 50, "menu ids not found: {n}");
         for (cat, ids) in KEY_CATEGORIES {
             for id in ids {
                 assert!(ACTIONS.iter().any(|a| a.0 == *id), "{cat}: unknown id {id}");

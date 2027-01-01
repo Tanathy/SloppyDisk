@@ -1,9 +1,9 @@
 //! Collada (.dae). A skinned mesh is shown as it was bound.
 
-use super::xml::{tree, Node};
-use super::{nums, Res};
+use super::{nums, Res, BAD};
 use crate::geo::{Geo, Up};
 use crate::math::{M4, V3};
+use sc_base::xml::{tree, Node};
 use std::collections::HashMap;
 
 struct Doc<'a> {
@@ -18,7 +18,7 @@ impl<'a> Doc<'a> {
 }
 
 pub fn load(b: &[u8], g: &mut Geo) -> Res {
-    let root = tree(b)?;
+    let root = tree(b).map_err(|_| BAD)?;
     let mut ids = HashMap::new();
     root.each(&mut |n| {
         if let Some(id) = n.attr("id") {

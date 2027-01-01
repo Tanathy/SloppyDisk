@@ -123,6 +123,25 @@ pub fn langs(ext: &str) -> Vec<(String, std::collections::HashMap<String, String
         .collect()
 }
 
+/// The extension in folder `ext` has every text in every language, and uses each of them.
+/// Its keys start with `prefix`, other names in its sources with one of `not`.
+pub fn texts_match(ext: &str, prefix: &str, not: &[&str]) {
+    use std::collections::BTreeSet;
+    let langs = langs(ext);
+    let en = langs.iter().find(|l| l.0 == "en").unwrap().1.clone();
+    assert_eq!(langs.len(), 24);
+    for (code, t) in &langs {
+        assert_eq!(t.keys().collect::<BTreeSet<_>>(), en.keys().collect(), "{code}");
+        for (k, v) in t {
+            let of = |s: &str| (0..4).filter(|i| s.contains(&format!("{{{i}}}"))).collect::<Vec<_>>();
+            assert_eq!(of(v), of(&en[k]), "{code} {k}");
+        }
+    }
+    let src: String = std::fs::read_dir(Path::new(ext).join("src")).unwrap().flatten().map(|e| std::fs::read_to_string(e.path()).unwrap()).collect();
+    let used: BTreeSet<&str> = src.split('"').filter(|s| s.starts_with(prefix) && *s != prefix && !not.iter().any(|n| s.starts_with(n)) && s.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')).collect();
+    assert_eq!(used, en.keys().map(String::as_str).collect());
+}
+
 /// Runs `ui` for one frame at `w` × `h`.
 pub fn draw(size: (f32, f32), ui: &mut dyn FnMut(&mut guirust::ui::Ui)) {
     guirust::testing::Harness::new(App(ui), size).step();

@@ -4,7 +4,7 @@
 //! Images and misses are cached, so the per-frame cost is a hash lookup.
 
 use crate::theme::BASE_STYLE;
-use crate::util::data_dir;
+use crate::util::{data_dir, ext_dir};
 use guirust::geom::Color;
 use guirust::image::Image;
 use std::collections::HashMap;
@@ -53,10 +53,9 @@ impl Icons {
     }
 
     fn load(&self, name: &str) -> Option<Image> {
-        self.dirs.iter().find_map(|d| {
-            let bytes = std::fs::read(d.join(format!("{name}.png"))).ok()?;
-            Image::from_png(&bytes).ok()
-        })
+        // "tb_<extension>.<command>": the extension brings its own, a style may replace it.
+        let own = name.strip_prefix("tb_").and_then(|n| n.split_once('.')).map(|(ext, cmd)| ext_dir().join(ext).join("icons").join(format!("{cmd}.png")));
+        self.dirs.iter().map(|d| d.join(format!("{name}.png"))).chain(own).find_map(|f| Image::from_png(&std::fs::read(f).ok()?).ok())
     }
 
     fn get(&mut self, name: &str) -> Icon {

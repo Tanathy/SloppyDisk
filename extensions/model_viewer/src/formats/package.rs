@@ -1,9 +1,9 @@
 //! 3MF and AMF, with their zip package.
 
-use super::xml::{walk, Tag};
 use super::{nums, triples, Res, BAD, TOO_LARGE};
 use crate::geo::{Geo, Up};
 use crate::math::M4;
+use sc_base::xml::{walk, Attrs, Tag};
 use sc_base::zip;
 use std::collections::HashMap;
 use std::io::{Cursor, Read};
@@ -54,7 +54,7 @@ pub fn load_3mf(b: &[u8], g: &mut Geo) -> Res {
     let mut builds: Vec<(String, Vec<Part>)> = Vec::new();
     for (file, b) in &files {
         let (mut ob, mut id, mut build, mut n) = (Object::default(), 0, Vec::new(), 0usize);
-        let part = |a: &super::xml::Attrs| {
+        let part = |a: &Attrs| {
             let path = a.get("path").map_or_else(|| file.clone(), |p| p.trim_start_matches('/').to_lowercase());
             Some((path, a.num("objectid")?, placement(a.get("transform"))))
         };
@@ -78,7 +78,8 @@ pub fn load_3mf(b: &[u8], g: &mut Geo) -> Res {
                 _ => {}
             }
             Ok(())
-        })?;
+        })
+        .map_err(|_| BAD)?;
         builds.push((file.clone(), build));
     }
     let build = builds.iter().find(|x| x.0 == "3d/3dmodel.model" && !x.1.is_empty()).or_else(|| builds.iter().find(|x| !x.1.is_empty()));
@@ -164,7 +165,8 @@ pub fn load_amf(b: &[u8], g: &mut Geo) -> Res {
             }
         }
         Ok(())
-    })?;
+    })
+    .map_err(|_| BAD)?;
     if depth != 0 {
         return Err(BAD);
     }
